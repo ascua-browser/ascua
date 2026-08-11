@@ -1,25 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Kaze — prototipo de layout (Fase 1, Q6/R4):
-//! ventana winit/eframe + franja egui arriba + WebView2 como child HWND debajo.
-//! Valida: creación COM, bounds/resize/DPI, navegación básica.
+//! Kaze — Fase 1: multi-tab con restauración de sesión (SQLite),
+//! barra URL estilo browser (click = seleccionar todo, Ctrl+L) y atajos base.
 
-use std::sync::mpsc;
+mod engine;
+mod storage;
+mod tabs;
+
+use std::time::Duration;
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment,
-};
-use webview2_com::{
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-};
-use windows::core::{Error as WinError, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
-const HOME_URL: &str = "https://github.com";
+use engine::Engine;
+use storage::Storage;
+use tabs::TabManager;
+
+const HOME_URL: &str = "https://duckduckgo.com";
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -37,68 +36,37 @@ fn main() -> eframe::Result {
 
 #[derive(Default)]
 struct KazeApp {
+    initialized: bool,
+    engine: Option<Engine>,
+    storage: Option<Storage>,
+    tabs: TabManager,
     url_input: String,
-    webview: Option<WebView>,
-    init_error: Option<String>,
+    bar_has_focus: bool,
+    focus_bar_next_frame: bool,
     last_bounds: Option<RECT>,
+    last_session_snapshot: String,
+    init_error: Option<String>,
     hwnd: Option<HWND>,
-}
-
-struct WebView {
-    #[allow(dead_code)] // se usará para Close()/zoom en cuanto pasemos de prototipo
-    controller: ICoreWebView2Controller,
-    core: ICoreWebView2,
 }
 
 impl eframe::App for KazeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        ui.horizontal(|ui| {
-            if ui.button("←").clicked() {
-                if let Some(wv) = &self.webview {
-                    unsafe {
-                        let _ = wv.core.GoBack();
-                    }
-                }
-            }
-            if ui.button("→").clicked() {
-                if let Some(wv) = &self.webview {
-                    unsafe {
-                        let _ = wv.core.GoForward();
-                    }
-                }
-            }
-            if ui.button("⟳").clicked() {
-                if let Some(wv) = &self.webview {
-                    unsafe {
-                        let _ = wv.core.Reload();
-                    }
-                }
-            }
-            let go_width = 40.0;
-            let resp = ui.add_sized(
-                [ui.available_width() - go_width, 24.0],
-                egui::TextEdit::singleline(&mut self.url_input),
-            );
-            // WebView2 roba el foco de teclado Win32 al completar una navegación:
-            // egui muestra el caret pero las teclas van a la página. Al ganar foco
-            // la barra, devolvemos el foco Win32 a nuestra ventana.
-            if resp.gained_focus() || resp.clicked() {
-                if let Some(hwnd) = self.hwnd {
-                    unsafe {
-                        let _ = SetFocus(Some(hwnd));
-                    }
-                }
-            }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Ir").clicked() || enter {
-                self.navigate_from_input();
-            }
-        });
+        // El contenido de la página cambia sin producir eventos egui: refrescar solo.
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+
+        if !self.initialized {
+            self.init(frame);
+        }
+
+        let mut pending: Vec<Action> = Vec::new();
+        self.collect_shortcuts(ui, &mut pending);
+        self.draw_tabstrip(ui, &mut pending);
+        self.draw_toolbar(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
         }
 
-        // Área restante = donde vive el WebView2 (child HWND), en píxeles físicos.
+        // Área restante = child HWND del WebView2, en píxeles físicos.
         let content = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
         let bounds = RECT {
@@ -108,30 +76,218 @@ impl eframe::App for KazeApp {
             bottom: (content.bottom() * ppp).round() as i32,
         };
 
-        if self.webview.is_none() && self.init_error.is_none() {
-            self.hwnd = hwnd_from(frame);
-            match create_webview(frame, bounds) {
-                Ok(wv) => {
-                    self.webview = Some(wv);
-                    self.url_input = HOME_URL.to_owned();
-                    self.last_bounds = Some(bounds);
-                }
-                Err(e) => self.init_error = Some(format!("WebView2 init falló: {e}")),
-            }
-        } else if let Some(wv) = &self.webview {
-            if self.last_bounds.map(|b| !rect_eq(b, bounds)).unwrap_or(true) {
-                unsafe {
-                    let _ = wv.controller.SetBounds(bounds);
-                }
-                self.last_bounds = Some(bounds);
+        self.apply_actions(pending, bounds);
+
+        if self.last_bounds.map(|b| !rect_eq(b, bounds)).unwrap_or(true) {
+            self.tabs.set_bounds_active(bounds);
+            self.last_bounds = Some(bounds);
+        }
+
+        // Sincronizar url/título desde el engine; la barra refleja la tab activa
+        // salvo mientras el usuario la edita.
+        self.tabs.sync_active();
+        if !self.bar_has_focus {
+            if let Some(tab) = self.tabs.active_tab() {
+                self.url_input = tab.url.clone();
             }
         }
+
+        self.persist_session_if_changed();
     }
 }
 
+enum Action {
+    NewTab,
+    CloseTab(usize),
+    ActivateTab(usize),
+    Navigate,
+    Back,
+    Forward,
+    Reload,
+}
+
 impl KazeApp {
-    fn navigate_from_input(&mut self) {
-        let Some(wv) = &self.webview else { return };
+    fn init(&mut self, frame: &eframe::Frame) {
+        self.initialized = true;
+        self.hwnd = hwnd_from(frame);
+        let Some(hwnd) = self.hwnd else {
+            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            return;
+        };
+        match Engine::new(hwnd) {
+            Ok(engine) => self.engine = Some(engine),
+            Err(e) => {
+                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                return;
+            }
+        }
+        match Storage::new() {
+            Ok(s) => self.storage = Some(s),
+            Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
+        }
+
+        let (mut restored, active) = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.load_session().ok())
+            .unwrap_or_default();
+        if restored.is_empty() {
+            restored = vec![(HOME_URL.to_owned(), String::new())];
+        }
+        for (url, title) in &restored {
+            self.tabs.tabs.push(tabs::Tab::restored(url, title));
+        }
+        // Bounds provisionales del primer frame; el pase de bounds del final del
+        // frame los corrige con el layout real.
+        let bounds = RECT {
+            left: 0,
+            top: 80,
+            right: 1200,
+            bottom: 800,
+        };
+        if let Some(engine) = &self.engine {
+            self.tabs.activate(active.min(restored.len() - 1), engine, bounds);
+        }
+        if let Some(tab) = self.tabs.active_tab() {
+            self.url_input = tab.url.clone();
+        }
+    }
+
+    fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let (new_tab, close_tab, next_tab, focus_bar, reload) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
+            )
+        });
+        if new_tab {
+            pending.push(Action::NewTab);
+        }
+        if close_tab {
+            pending.push(Action::CloseTab(self.tabs.active));
+        }
+        if next_tab && !self.tabs.tabs.is_empty() {
+            pending.push(Action::ActivateTab(
+                (self.tabs.active + 1) % self.tabs.tabs.len(),
+            ));
+        }
+        if focus_bar {
+            self.focus_bar_next_frame = true;
+        }
+        if reload {
+            pending.push(Action::Reload);
+        }
+    }
+
+    fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            for (i, tab) in self.tabs.tabs.iter().enumerate() {
+                let selected = i == self.tabs.active;
+                if ui.selectable_label(selected, tab.label()).clicked() && !selected {
+                    pending.push(Action::ActivateTab(i));
+                }
+                if ui.small_button("✕").clicked() {
+                    pending.push(Action::CloseTab(i));
+                }
+                ui.separator();
+            }
+            if ui.button("+").clicked() {
+                pending.push(Action::NewTab);
+            }
+        });
+    }
+
+    fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            if ui.button("←").clicked() {
+                pending.push(Action::Back);
+            }
+            if ui.button("→").clicked() {
+                pending.push(Action::Forward);
+            }
+            if ui.button("⟳").clicked() {
+                pending.push(Action::Reload);
+            }
+
+            let go_width = 40.0;
+            let output = egui::TextEdit::singleline(&mut self.url_input)
+                .desired_width(ui.available_width() - go_width)
+                .show(ui);
+            let resp = &output.response;
+
+            if self.focus_bar_next_frame {
+                self.focus_bar_next_frame = false;
+                resp.request_focus();
+            }
+
+            if resp.gained_focus() {
+                // WebView2 roba el foco de teclado Win32 al navegar; recuperarlo.
+                if let Some(hwnd) = self.hwnd {
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                }
+                // Comportamiento Brave/Firefox: al entrar a la barra, todo seleccionado.
+                let mut state = output.state.clone();
+                let end = self.url_input.chars().count();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )));
+                state.store(ui.ctx(), resp.id);
+            }
+            self.bar_has_focus = resp.has_focus();
+
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Ir").clicked() || enter {
+                pending.push(Action::Navigate);
+            }
+        });
+    }
+
+    fn apply_actions(&mut self, pending: Vec<Action>, bounds: RECT) {
+        let Some(engine) = &self.engine else { return };
+        for action in pending {
+            match action {
+                Action::NewTab => {
+                    self.tabs.new_tab(engine, bounds, HOME_URL);
+                    self.focus_bar_next_frame = true;
+                }
+                Action::CloseTab(i) => self.tabs.close(i, engine, bounds, HOME_URL),
+                Action::ActivateTab(i) => self.tabs.activate(i, engine, bounds),
+                Action::Navigate => self.navigate_from_input(),
+                Action::Back => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.GoBack();
+                        }
+                    }
+                }
+                Action::Forward => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.GoForward();
+                        }
+                    }
+                }
+                Action::Reload => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.Reload();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn navigate_from_input(&self) {
+        let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) else {
+            return;
+        };
         let mut url = self.url_input.trim().to_owned();
         if url.is_empty() {
             return;
@@ -143,9 +299,26 @@ impl KazeApp {
                 url = format!("https://duckduckgo.com/?q={}", url.replace(' ', "+"));
             }
         }
-        let h = HSTRING::from(url);
-        unsafe {
-            let _ = wv.core.Navigate(PCWSTR(h.as_ptr()));
+        engine::navigate(&wv.core, &url);
+    }
+
+    fn persist_session_if_changed(&mut self) {
+        let snapshot_tabs = self.tabs.snapshot();
+        let key = format!(
+            "{}|{}",
+            self.tabs.active,
+            snapshot_tabs
+                .iter()
+                .map(|(u, _)| u.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        if key != self.last_session_snapshot {
+            if let Some(storage) = &mut self.storage {
+                if storage.save_session(&snapshot_tabs, self.tabs.active).is_ok() {
+                    self.last_session_snapshot = key;
+                }
+            }
         }
     }
 }
@@ -159,57 +332,4 @@ fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut core::ffi::c_void)),
         _ => None,
     }
-}
-
-fn create_webview(frame: &eframe::Frame, bounds: RECT) -> Result<WebView, webview2_com::Error> {
-    let hwnd = hwnd_from(frame)
-        .ok_or_else(|| webview2_com::Error::WindowsError(WinError::from(E_POINTER)))?;
-
-    let data_dir = format!(
-        "{}\\kaze\\webview2-data",
-        std::env::var("APPDATA").unwrap_or_default()
-    );
-    let data_dir = HSTRING::from(data_dir);
-
-    let (tx, rx) = mpsc::channel();
-    CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &data_dir, None, &handler)
-                .map_err(Into::into)
-        }),
-        Box::new(move |error_code, environment| {
-            error_code?;
-            tx.send(environment.ok_or_else(|| WinError::from(E_POINTER)))
-                .expect("send environment");
-            Ok(())
-        }),
-    )?;
-    let environment: ICoreWebView2Environment = rx.recv().expect("recv environment")?;
-
-    let (tx, rx) = mpsc::channel();
-    let env = environment.clone();
-    CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            env.CreateCoreWebView2Controller(hwnd, &handler).map_err(Into::into)
-        }),
-        Box::new(move |error_code, controller| {
-            error_code?;
-            tx.send(controller.ok_or_else(|| WinError::from(E_POINTER)))
-                .expect("send controller");
-            Ok(())
-        }),
-    )?;
-    let controller: ICoreWebView2Controller = rx.recv().expect("recv controller")?;
-
-    let core = unsafe {
-        controller.SetBounds(bounds)?;
-        controller.SetIsVisible(true)?;
-        controller.CoreWebView2()?
-    };
-    let home = HSTRING::from(HOME_URL);
-    unsafe {
-        core.Navigate(PCWSTR(home.as_ptr()))?;
-    }
-
-    Ok(WebView { controller, core })
 }
