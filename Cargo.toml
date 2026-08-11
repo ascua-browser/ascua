@@ -1,0 +1,21 @@
+[package]
+name = "kaze"
+version = "0.1.0"
+edition = "2024"
+description = "Kaze (風) — lightweight personal browser for Windows: Rust shell over the system WebView2 runtime, with native adblock"
+license = "PolyForm-Small-Business-1.0.0"
+repository = ""
+
+[dependencies]
+eframe = "0.36"
+raw-window-handle = "0.6"
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = true
+strip = true
