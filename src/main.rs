@@ -17,6 +17,7 @@ use webview2_com::{
 };
 use windows::core::{Error as WinError, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 const HOME_URL: &str = "https://github.com";
 
@@ -40,6 +41,7 @@ struct KazeApp {
     webview: Option<WebView>,
     init_error: Option<String>,
     last_bounds: Option<RECT>,
+    hwnd: Option<HWND>,
 }
 
 struct WebView {
@@ -77,6 +79,16 @@ impl eframe::App for KazeApp {
                 [ui.available_width() - go_width, 24.0],
                 egui::TextEdit::singleline(&mut self.url_input),
             );
+            // WebView2 roba el foco de teclado Win32 al completar una navegación:
+            // egui muestra el caret pero las teclas van a la página. Al ganar foco
+            // la barra, devolvemos el foco Win32 a nuestra ventana.
+            if resp.gained_focus() || resp.clicked() {
+                if let Some(hwnd) = self.hwnd {
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                }
+            }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button("Ir").clicked() || enter {
                 self.navigate_from_input();
@@ -97,6 +109,7 @@ impl eframe::App for KazeApp {
         };
 
         if self.webview.is_none() && self.init_error.is_none() {
+            self.hwnd = hwnd_from(frame);
             match create_webview(frame, bounds) {
                 Ok(wv) => {
                     self.webview = Some(wv);
