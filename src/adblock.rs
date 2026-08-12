@@ -182,7 +182,16 @@ impl Adblock {
         let Some(engine) = guard.as_ref() else {
             return String::new();
         };
-        engine.url_cosmetic_resources(url).injected_script
+        let res = engine.url_cosmetic_resources(url);
+        if url.contains("youtube.com") || url.contains("youtu.be") {
+            log_line(&format!(
+                "youtube scriptlets: {} bytes, {} hide_selectors, {} procedural",
+                res.injected_script.len(),
+                res.hide_selectors.len(),
+                res.procedural_actions.len()
+            ));
+        }
+        res.injected_script
     }
 
     fn host_whitelisted(&self, url: &str) -> bool {
