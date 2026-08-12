@@ -132,6 +132,8 @@ struct KazeApp {
     show_history: bool,
     history_query: String,
     scroll_to_active: bool,
+    editing_group: Option<u32>,
+    group_name_buf: String,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -190,6 +192,14 @@ enum Action {
     Back,
     Forward,
     Reload,
+    NewGroup(usize),
+    AddToGroup(usize, u32),
+    UngroupTab(usize),
+    ToggleGroup(u32),
+    DeleteGroup(u32),
+    RecolorGroup(u32, [u8; 3]),
+    RenameGroup(u32, String),
+    BeginRenameGroup(u32),
 }
 
 impl KazeApp {
@@ -237,11 +247,16 @@ impl KazeApp {
             .as_ref()
             .and_then(|s| s.load_session().ok())
             .unwrap_or_default();
-        if restored.is_empty() {
-            restored = vec![(HOME_URL.to_owned(), String::new())];
+        if let Some(storage) = &self.storage {
+            self.tabs.restore_groups(storage.load_groups());
         }
-        for (url, title) in &restored {
-            self.tabs.tabs.push(tabs::Tab::restored(url, title));
+        if restored.is_empty() {
+            restored = vec![(HOME_URL.to_owned(), String::new(), None)];
+        }
+        for (url, title, group) in &restored {
+            let mut tab = tabs::Tab::restored(url, title);
+            tab.group = *group;
+            self.tabs.tabs.push(tab);
         }
         let bounds = RECT {
             left: 0,
@@ -408,40 +423,99 @@ impl KazeApp {
 
     fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            // "+" fijo a la derecha; las tabs viven en un scroll horizontal para
-            // que con muchas abiertas todas sigan alcanzables (no se salen de pantalla).
-            let plus_w = 40.0;
-            let active = self.tabs.active;
-            let just_switched = self.scroll_to_active;
-            self.scroll_to_active = false;
 
+        // Datos de render en locales para no tener self.tabs prestado dentro del
+        // closure del ScrollArea (ahí se llama self.icon, que toma &self).
+        let active = self.tabs.active;
+        let just_switched = self.scroll_to_active;
+        self.scroll_to_active = false;
+        let rows: Vec<(usize, String, Option<u32>, bool)> = self
+            .tabs
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.label(), t.group, i == active))
+            .collect();
+        let groups = self.tabs.groups_snapshot();
+        let close_icon = self.icon(ICON_CLOSE, "x");
+        let add_icon = self.icon(ICON_ADD, "+");
+
+        ui.horizontal(|ui| {
+            let plus_w = 40.0;
             egui::ScrollArea::horizontal()
                 .max_width(ui.available_width() - plus_w)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
-                        for (i, tab) in self.tabs.tabs.iter().enumerate() {
-                            let selected = i == active;
-                            let text = if selected {
-                                egui::RichText::new(tab.label()).strong()
+                        let mut shown_pill: std::collections::HashSet<u32> =
+                            std::collections::HashSet::new();
+                        for (i, label, group, selected) in &rows {
+                            // Pill del grupo, una vez, en su primera tab.
+                            let collapsed = if let Some(gid) = group {
+                                if !shown_pill.contains(gid) {
+                                    shown_pill.insert(*gid);
+                                    if let Some(g) = groups.iter().find(|g| g.id == *gid) {
+                                        draw_group_pill(ui, g, count_group(&rows, *gid), pending);
+                                    }
+                                }
+                                groups
+                                    .iter()
+                                    .find(|g| g.id == *gid)
+                                    .map(|g| g.collapsed)
+                                    .unwrap_or(false)
                             } else {
-                                egui::RichText::new(tab.label())
+                                false
                             };
-                            let resp = ui.selectable_label(selected, text);
-                            if resp.clicked() && !selected {
-                                pending.push(Action::ActivateTab(i));
+                            // Grupo colapsado: no dibujar sus tabs (salvo overlay activo).
+                            if collapsed {
+                                continue;
                             }
-                            // Al cambiar de tab, desplazar el scroll para verla.
-                            if selected && just_switched {
+
+                            let text = if *selected {
+                                egui::RichText::new(label).strong()
+                            } else {
+                                egui::RichText::new(label)
+                            };
+                            let resp = ui.selectable_label(*selected, text);
+                            if resp.clicked() && !*selected {
+                                pending.push(Action::ActivateTab(*i));
+                            }
+                            if *selected && just_switched {
                                 resp.scroll_to_me(Some(egui::Align::Center));
                             }
+                            // Menú contextual (click derecho) para agrupar.
+                            let idx = *i;
+                            let cur_group = *group;
+                            resp.context_menu(|ui| {
+                                if ui.button("Nuevo grupo con esta pestaña").clicked() {
+                                    pending.push(Action::NewGroup(idx));
+                                    ui.close();
+                                }
+                                if !groups.is_empty() {
+                                    ui.menu_button("Añadir a grupo", |ui| {
+                                        for g in &groups {
+                                            if Some(g.id) != cur_group
+                                                && ui.button(&g.name).clicked()
+                                            {
+                                                pending.push(Action::AddToGroup(idx, g.id));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                if cur_group.is_some()
+                                    && ui.button("Quitar del grupo").clicked()
+                                {
+                                    pending.push(Action::UngroupTab(idx));
+                                    ui.close();
+                                }
+                            });
                             if ui
-                                .small_button(self.icon(ICON_CLOSE, "x"))
+                                .small_button(close_icon.clone())
                                 .on_hover_text("Cerrar tab (Ctrl+W)")
                                 .clicked()
                             {
-                                pending.push(Action::CloseTab(i));
+                                pending.push(Action::CloseTab(*i));
                             }
                             ui.add_space(2.0);
                         }
@@ -449,13 +523,32 @@ impl KazeApp {
                 });
 
             if ui
-                .button(self.icon(ICON_ADD, "+"))
+                .button(add_icon)
                 .on_hover_text("Nueva tab (Ctrl+T)")
                 .clicked()
             {
                 pending.push(Action::NewTab);
             }
         });
+
+        // Editor de nombre de grupo (fuera del tabstrip para evitar conflictos de borrow).
+        if let Some(gid) = self.editing_group {
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label("Nombre del grupo:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("OK").clicked() || enter {
+                    pending.push(Action::RenameGroup(gid, self.group_name_buf.clone()));
+                    self.editing_group = None;
+                }
+                if ui.button("Cancelar").clicked() {
+                    self.editing_group = None;
+                }
+            });
+        }
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
@@ -733,6 +826,46 @@ impl KazeApp {
                         }
                     }
                 }
+                Action::NewGroup(i) => {
+                    let gid = self.tabs.create_group(i);
+                    self.editing_group = Some(gid);
+                    self.group_name_buf = self
+                        .tabs
+                        .group(gid)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_default();
+                }
+                Action::AddToGroup(i, gid) => self.tabs.assign_group(i, gid),
+                Action::UngroupTab(i) => self.tabs.ungroup(i),
+                Action::ToggleGroup(gid) => self.tabs.toggle_group(gid),
+                Action::DeleteGroup(gid) => {
+                    self.tabs.delete_group(gid);
+                    if self.editing_group == Some(gid) {
+                        self.editing_group = None;
+                    }
+                }
+                Action::RecolorGroup(gid, color) => {
+                    if let Some(g) = self.tabs.group_mut(gid) {
+                        g.color = color;
+                    }
+                }
+                Action::RenameGroup(gid, name) => {
+                    if let Some(g) = self.tabs.group_mut(gid) {
+                        g.name = if name.trim().is_empty() {
+                            g.name.clone()
+                        } else {
+                            name
+                        };
+                    }
+                }
+                Action::BeginRenameGroup(gid) => {
+                    self.group_name_buf = self
+                        .tabs
+                        .group(gid)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_default();
+                    self.editing_group = Some(gid);
+                }
             }
         }
     }
@@ -795,19 +928,27 @@ impl KazeApp {
 
     fn persist_session_if_changed(&mut self) {
         let snapshot_tabs = self.tabs.snapshot();
+        let groups = self.tabs.groups_snapshot();
+        // La clave incluye urls, grupo por tab, y estado de grupos: cualquier
+        // cambio (mover a grupo, colapsar, renombrar) dispara el guardado.
         let key = format!(
-            "{}|{}",
+            "{}|{}|{}",
             self.tabs.active,
             snapshot_tabs
                 .iter()
-                .map(|(u, _)| u.as_str())
+                .map(|(u, _, g)| format!("{u}#{g:?}"))
                 .collect::<Vec<_>>()
-                .join("\n")
+                .join("\n"),
+            groups
+                .iter()
+                .map(|g| format!("{}:{}:{}", g.id, g.name, g.collapsed))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         if key != self.last_session_snapshot {
             if let Some(storage) = &mut self.storage {
                 if storage
-                    .save_session(&snapshot_tabs, self.tabs.active)
+                    .save_session(&snapshot_tabs, self.tabs.active, &groups)
                     .is_ok()
                 {
                     self.last_session_snapshot = key;
@@ -815,6 +956,55 @@ impl KazeApp {
             }
         }
     }
+}
+
+/// Cuenta cuántas filas pertenecen al grupo `gid`.
+fn count_group(rows: &[(usize, String, Option<u32>, bool)], gid: u32) -> usize {
+    rows.iter().filter(|(_, _, g, _)| *g == Some(gid)).count()
+}
+
+/// Dibuja la "pill" de un grupo: color + nombre + contador. Click = colapsar;
+/// click derecho = renombrar / color / deshacer.
+fn draw_group_pill(
+    ui: &mut egui::Ui,
+    group: &tabs::TabGroup,
+    count: usize,
+    pending: &mut Vec<Action>,
+) {
+    let color = egui::Color32::from_rgb(group.color[0], group.color[1], group.color[2]);
+    let arrow = if group.collapsed { "▸" } else { "▾" };
+    let label = format!("{arrow} {} ({count})", group.name);
+    let text = egui::RichText::new(label)
+        .color(egui::Color32::from_rgb(0x15, 0x17, 0x1f))
+        .strong();
+    let resp = ui.add(egui::Button::new(text).fill(color).corner_radius(6.0));
+    if resp.clicked() {
+        pending.push(Action::ToggleGroup(group.id));
+    }
+    let gid = group.id;
+    resp.context_menu(|ui| {
+        if ui.button("Renombrar grupo").clicked() {
+            pending.push(Action::BeginRenameGroup(gid));
+            ui.close();
+        }
+        ui.menu_button("Color", |ui| {
+            for c in tabs::GROUP_COLORS {
+                let swatch = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                if ui
+                    .add(egui::Button::new("        ").fill(swatch).corner_radius(4.0))
+                    .clicked()
+                {
+                    pending.push(Action::RecolorGroup(gid, *c));
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Deshacer grupo").clicked() {
+            pending.push(Action::DeleteGroup(gid));
+            ui.close();
+        }
+    });
+    ui.add_space(2.0);
 }
 
 fn rect_eq(a: RECT, b: RECT) -> bool {

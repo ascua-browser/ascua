@@ -13,10 +13,31 @@ pub struct Tab {
     pub url: String,
     pub title: String,
     pub live: Option<WebView>,
+    /// Grupo al que pertenece la tab (id), o None si está suelta.
+    pub group: Option<u32>,
     /// Requests bloqueados por el adblock en esta tab (lo escribe el handler
     /// de red, lo lee la UI para el badge).
     pub blocked: Arc<AtomicU32>,
 }
+
+/// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
+#[derive(Clone)]
+pub struct TabGroup {
+    pub id: u32,
+    pub name: String,
+    pub color: [u8; 3],
+    pub collapsed: bool,
+}
+
+/// Paleta para grupos nuevos (se cicla por orden de creación).
+pub const GROUP_COLORS: &[[u8; 3]] = &[
+    [0x7a, 0xa2, 0xf7], // azul
+    [0x9e, 0xce, 0x6a], // verde
+    [0xe0, 0xaf, 0x68], // ámbar
+    [0xf7, 0x76, 0x8e], // rojo
+    [0xbb, 0x9a, 0xf7], // violeta
+    [0x7d, 0xcf, 0xff], // cian
+];
 
 impl Tab {
     pub fn restored(url: &str, title: &str) -> Self {
@@ -24,6 +45,7 @@ impl Tab {
             url: url.to_owned(),
             title: title.to_owned(),
             live: None,
+            group: None,
             blocked: Arc::new(AtomicU32::new(0)),
         }
     }
@@ -55,6 +77,8 @@ pub struct SyncOutcome {
 pub struct TabManager {
     pub tabs: Vec<Tab>,
     pub active: usize,
+    pub groups: Vec<TabGroup>,
+    next_group_id: u32,
 }
 
 impl TabManager {
@@ -63,10 +87,78 @@ impl TabManager {
     }
 
     pub fn new_tab(&mut self, engine: &Engine, bounds: RECT, url: &str, adblock: &Arc<Adblock>) {
+        // Una tab nueva hereda el grupo de la activa (como Chrome: "+" dentro
+        // de un grupo abre ahí). Si la activa está suelta, la nueva también.
+        let inherit = self.active_tab().and_then(|t| t.group);
         self.tabs.push(Tab::restored(url, ""));
         let idx = self.tabs.len() - 1;
+        self.tabs[idx].group = inherit;
         self.activate(idx, engine, bounds, adblock);
     }
+
+    // ---- Grupos ----
+
+    pub fn group(&self, id: u32) -> Option<&TabGroup> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn group_mut(&mut self, id: u32) -> Option<&mut TabGroup> {
+        self.groups.iter_mut().find(|g| g.id == id)
+    }
+
+    /// Crea un grupo nuevo con la tab `idx` dentro. Devuelve el id.
+    pub fn create_group(&mut self, idx: usize) -> u32 {
+        let id = self.next_group_id;
+        self.next_group_id += 1;
+        let color = GROUP_COLORS[self.groups.len() % GROUP_COLORS.len()];
+        self.groups.push(TabGroup {
+            id,
+            name: format!("Grupo {}", self.groups.len() + 1),
+            color,
+            collapsed: false,
+        });
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.group = Some(id);
+        }
+        id
+    }
+
+    pub fn assign_group(&mut self, idx: usize, group_id: u32) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.group = Some(group_id);
+        }
+    }
+
+    pub fn ungroup(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.group = None;
+        }
+        self.gc_groups();
+    }
+
+    pub fn toggle_group(&mut self, group_id: u32) {
+        if let Some(g) = self.group_mut(group_id) {
+            g.collapsed = !g.collapsed;
+        }
+    }
+
+    /// Deshace un grupo: saca todas sus tabs y lo borra.
+    pub fn delete_group(&mut self, group_id: u32) {
+        for tab in self.tabs.iter_mut() {
+            if tab.group == Some(group_id) {
+                tab.group = None;
+            }
+        }
+        self.groups.retain(|g| g.id != group_id);
+    }
+
+    /// Borra grupos que se quedaron sin tabs.
+    fn gc_groups(&mut self) {
+        let used: std::collections::HashSet<u32> =
+            self.tabs.iter().filter_map(|t| t.group).collect();
+        self.groups.retain(|g| used.contains(&g.id));
+    }
+
 
     /// Activa la tab `idx`: crea su controller si hace falta (lazy) y ajusta visibilidades.
     pub fn activate(&mut self, idx: usize, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
@@ -112,6 +204,7 @@ impl TabManager {
                 let _ = wv.controller.Close();
             }
         }
+        self.gc_groups();
         if self.tabs.is_empty() {
             self.new_tab(engine, bounds, home, adblock);
             return;
@@ -154,11 +247,21 @@ impl TabManager {
         outcome
     }
 
-    /// Snapshot (url, título) por tab, para persistir sesión.
-    pub fn snapshot(&self) -> Vec<(String, String)> {
+    /// Snapshot (url, título, group_id) por tab, para persistir sesión.
+    pub fn snapshot(&self) -> Vec<(String, String, Option<u32>)> {
         self.tabs
             .iter()
-            .map(|t| (t.url.clone(), t.title.clone()))
+            .map(|t| (t.url.clone(), t.title.clone(), t.group))
             .collect()
+    }
+
+    pub fn groups_snapshot(&self) -> Vec<TabGroup> {
+        self.groups.clone()
+    }
+
+    /// Restaura los grupos guardados y ajusta el contador de ids.
+    pub fn restore_groups(&mut self, groups: Vec<TabGroup>) {
+        self.next_group_id = groups.iter().map(|g| g.id + 1).max().unwrap_or(0);
+        self.groups = groups;
     }
 }
