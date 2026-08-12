@@ -2,6 +2,8 @@
 //! creación de environment/controllers, helpers COM y captura de atajos
 //! de teclado dentro del WebView (AcceleratorKeyPressed). Nada de egui ni SQLite.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -15,13 +17,15 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment,
+    ICoreWebView2Environment, ICoreWebView2_2,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, WebResourceRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, NavigationStartingEventHandler,
+    WebResourceRequestedEventHandler,
 };
-use windows::core::{w, Error as WinError, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
@@ -123,9 +127,89 @@ impl Engine {
             controller.SetIsVisible(true)?;
             controller.CoreWebView2()?
         };
-        self.hook_adblock(&core, adblock, blocked_counter)?;
+        self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter)?;
+        self.hook_cosmetics(&core, adblock)?;
         navigate(&core, url);
         Ok(WebView { controller, core })
+    }
+
+    /// Filtrado cosmético + scriptlets (los dos niveles que Brave añade sobre
+    /// el bloqueo de red):
+    /// - NavigationStarting: scriptlets de la URL destino inyectados a
+    ///   document-start vía AddScriptToExecuteOnDocumentCreated (YouTube,
+    ///   anti-adblock). Se reemplaza el script de la navegación anterior.
+    /// - DOMContentLoaded: CSS con los hide_selectors de las listas (##)
+    ///   para ocultar contenedores/restos que el bloqueo de red no toca.
+    fn hook_cosmetics(
+        &self,
+        core: &ICoreWebView2,
+        adblock: Arc<Adblock>,
+    ) -> Result<(), webview2_com::Error> {
+        let script_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        {
+            let adblock = Arc::clone(&adblock);
+            let script_id = Rc::clone(&script_id);
+            let handler = NavigationStartingEventHandler::create(Box::new(move |webview, args| {
+                let (Some(webview), Some(args)) = (webview, args) else {
+                    return Ok(());
+                };
+                unsafe {
+                    let mut uri_pw = PWSTR::null();
+                    args.Uri(&mut uri_pw)?;
+                    let uri = webview2_com::take_pwstr(uri_pw);
+
+                    if let Some(prev) = script_id.borrow_mut().take() {
+                        let prev = HSTRING::from(prev);
+                        let _ = webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(prev.as_ptr()));
+                    }
+                    let js = adblock.scriptlets_for(&uri);
+                    if !js.is_empty() {
+                        let slot = Rc::clone(&script_id);
+                        let completed = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                            Box::new(move |error_code, id| {
+                                error_code?;
+                                *slot.borrow_mut() = Some(id);
+                                Ok(())
+                            }),
+                        );
+                        let js = HSTRING::from(js);
+                        webview
+                            .AddScriptToExecuteOnDocumentCreated(PCWSTR(js.as_ptr()), &completed)?;
+                    }
+                }
+                Ok(())
+            }));
+            let mut token: i64 = 0;
+            unsafe {
+                core.add_NavigationStarting(&handler, &mut token)?;
+            }
+        }
+
+        let core2: ICoreWebView2_2 = core
+            .cast()
+            .map_err(webview2_com::Error::WindowsError)?;
+        let handler = DOMContentLoadedEventHandler::create(Box::new(move |webview, _args| {
+            let Some(webview) = webview else { return Ok(()) };
+            unsafe {
+                let src = source_url(&webview);
+                let css = adblock.cosmetic_css_for(&src);
+                if !css.is_empty() {
+                    let js = format!(
+                        "(function(){{var s=document.createElement('style');s.textContent={};document.documentElement.appendChild(s);}})();",
+                        serde_json::to_string(&css).unwrap_or_default()
+                    );
+                    let js = HSTRING::from(js);
+                    let completed = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    webview.ExecuteScript(PCWSTR(js.as_ptr()), &completed)?;
+                }
+            }
+            Ok(())
+        }));
+        let mut token: i64 = 0;
+        unsafe {
+            core2.add_DOMContentLoaded(&handler, &mut token)?;
+        }
+        Ok(())
     }
 
     /// Plan A del vault: WebResourceRequested intercepta cada request de red;

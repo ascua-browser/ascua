@@ -1745,6 +1745,7 @@ dependencies = [
  "eframe",
  "raw-window-handle",
  "rusqlite",
+ "serde_json",
  "ureq",
  "webview2-com",
  "windows",

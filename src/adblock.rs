@@ -10,12 +10,23 @@ use std::time::{Duration, SystemTime};
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::Resource;
 use adblock::Engine;
 
 const LISTS: &[(&str, &str)] = &[
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
     ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+    // Lista de uBlock Origin: scriptlets y reglas que EasyList no cubre
+    // (YouTube y anti-adblock dependen de esta).
+    (
+        "ublock-filters.txt",
+        "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+    ),
 ];
+// Scriptlets oficiales de Brave (mismo formato Resource de adblock-rust).
+const RESOURCES_FILE: &str = "resources.json";
+const RESOURCES_URL: &str =
+    "https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json";
 const REFRESH_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 
 pub struct Adblock {
@@ -52,32 +63,34 @@ impl Adblock {
         let dir = Self::filters_dir();
         log_line("load_lists: inicio");
 
-        let mut cached = Vec::new();
-        let mut needs_fetch = false;
-        for (name, _) in LISTS {
-            let path = dir.join(name);
-            match std::fs::metadata(&path).and_then(|m| m.modified()) {
+        let is_stale = |name: &str| -> bool {
+            match std::fs::metadata(dir.join(name)).and_then(|m| m.modified()) {
                 Ok(mtime) => {
-                    let age = SystemTime::now().duration_since(mtime).unwrap_or_default();
-                    if age > REFRESH_AFTER {
-                        needs_fetch = true;
-                    }
-                    match std::fs::read_to_string(&path) {
-                        Ok(text) => {
-                            log_line(&format!("cache {name}: {} bytes", text.len()));
-                            cached.push(text);
-                        }
-                        Err(_) => needs_fetch = true,
-                    }
+                    SystemTime::now().duration_since(mtime).unwrap_or_default() > REFRESH_AFTER
                 }
-                Err(_) => {
-                    log_line(&format!("cache {name}: no existe"));
-                    needs_fetch = true;
+                Err(_) => true,
+            }
+        };
+        let read_cache = |name: &str| -> Option<String> {
+            std::fs::read_to_string(dir.join(name)).ok()
+        };
+
+        let mut cached = Vec::new();
+        let mut needs_fetch = is_stale(RESOURCES_FILE);
+        for (name, _) in LISTS {
+            if is_stale(name) {
+                needs_fetch = true;
+            }
+            match read_cache(name) {
+                Some(text) => {
+                    log_line(&format!("cache {name}: {} bytes", text.len()));
+                    cached.push(text);
                 }
+                None => log_line(&format!("cache {name}: no existe")),
             }
         }
         if !cached.is_empty() {
-            self.build_engine(cached);
+            self.build_engine(cached, read_cache(RESOURCES_FILE));
         }
 
         if needs_fetch {
@@ -92,28 +105,88 @@ impl Adblock {
                     // Sin red: seguir con la copia local si existe.
                     Err(e) => {
                         log_line(&format!("download {name}: ERROR: {e}"));
-                        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                        if let Some(text) = read_cache(name) {
                             fresh.push(text);
                         }
                     }
                 }
             }
+            let resources = match download(RESOURCES_URL) {
+                Ok(text) => {
+                    log_line(&format!("download {RESOURCES_FILE}: OK, {} bytes", text.len()));
+                    let _ = std::fs::write(dir.join(RESOURCES_FILE), &text);
+                    Some(text)
+                }
+                Err(e) => {
+                    log_line(&format!("download {RESOURCES_FILE}: ERROR: {e}"));
+                    read_cache(RESOURCES_FILE)
+                }
+            };
             if !fresh.is_empty() {
-                self.build_engine(fresh);
+                self.build_engine(fresh, resources);
             }
         }
         log_line("load_lists: fin");
     }
 
-    fn build_engine(&self, texts: Vec<String>) {
+    fn build_engine(&self, texts: Vec<String>, resources_json: Option<String>) {
         let mut set = FilterSet::new(false);
         for text in texts {
             set.add_filter_list(text, ParseOptions::default());
         }
-        let engine = Engine::new_with_filter_set(set);
+        let mut engine = Engine::new_with_filter_set(set);
+        if let Some(json) = resources_json {
+            match serde_json::from_str::<Vec<Resource>>(&json) {
+                Ok(resources) => {
+                    log_line(&format!("resources: {} scriptlets cargados", resources.len()));
+                    engine.use_resources(resources);
+                }
+                Err(e) => log_line(&format!("resources: error de parseo: {e}")),
+            }
+        }
         *self.engine.lock().unwrap() = Some(engine);
         self.ready.store(true, Ordering::Release);
         log_line("engine construido y listo");
+    }
+
+    /// CSS de filtros cosméticos (reglas ## de las listas) para una URL.
+    /// Vacío si el sitio está en whitelist o el engine no está listo.
+    pub fn cosmetic_css_for(&self, url: &str) -> String {
+        if self.host_whitelisted(url) {
+            return String::new();
+        }
+        let guard = self.engine.lock().unwrap();
+        let Some(engine) = guard.as_ref() else {
+            return String::new();
+        };
+        let resources = engine.url_cosmetic_resources(url);
+        if resources.hide_selectors.is_empty() {
+            return String::new();
+        }
+        let mut css = resources
+            .hide_selectors
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",");
+        css.push_str("{display:none !important;}");
+        css
+    }
+
+    /// Scriptlets (JS a inyectar a document-start) para una URL — lo que mata
+    /// los ads de YouTube y los detectores de adblock.
+    pub fn scriptlets_for(&self, url: &str) -> String {
+        if self.host_whitelisted(url) {
+            return String::new();
+        }
+        let guard = self.engine.lock().unwrap();
+        let Some(engine) = guard.as_ref() else {
+            return String::new();
+        };
+        engine.url_cosmetic_resources(url).injected_script
+    }
+
+    fn host_whitelisted(&self, url: &str) -> bool {
+        host_of(url).map(|h| self.is_whitelisted(h)).unwrap_or(false)
     }
 
     pub fn is_ready(&self) -> bool {

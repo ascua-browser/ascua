@@ -16,6 +16,7 @@ adblock = { version = "0.13.2", default-features = false, features = [
 eframe = "0.36"
 raw-window-handle = "0.6"
 rusqlite = { version = "0.38", features = ["bundled"] }
+serde_json = "1.0.151"
 # platform-verifier: confiar en el almacén de certificados de Windows (redes
 # corporativas con inspección TLS re-firman con CA propia que webpki no conoce)
 ureq = { version = "3.4.0", features = ["win-system-proxy", "platform-verifier"] }
