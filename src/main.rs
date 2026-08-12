@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Kaze — Fase 1: multi-tab + sesión persistente + historial con autocompletado,
-//! barra URL estilo browser, atajos, y tema visual propio.
+//! Kaze — Fase 1: multi-tab + sesión + historial (panel Ctrl+H y autocompletado),
+//! atajos capturados también dentro del WebView, iconos Fluent del sistema.
 
 mod engine;
 mod storage;
 mod tabs;
 
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use eframe::egui;
@@ -14,12 +15,20 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
-use engine::Engine;
+use engine::{Accel, Engine};
 use storage::Storage;
 use tabs::TabManager;
 
 const HOME_URL: &str = "https://duckduckgo.com";
 const MAX_SUGGESTIONS: usize = 8;
+
+// Glifos de Segoe Fluent Icons / Segoe MDL2 Assets (fuente del sistema Windows).
+const ICON_BACK: char = '\u{E72B}';
+const ICON_FORWARD: char = '\u{E72A}';
+const ICON_REFRESH: char = '\u{E72C}';
+const ICON_CLOSE: char = '\u{E711}';
+const ICON_ADD: char = '\u{E710}';
+const ICON_HISTORY: char = '\u{E81C}';
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -33,9 +42,36 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             apply_style(&cc.egui_ctx);
-            Ok(Box::new(KazeApp::default()))
+            let icons_loaded = load_icon_font(&cc.egui_ctx);
+            Ok(Box::new(KazeApp {
+                icons_loaded,
+                ..Default::default()
+            }))
         }),
     )
+}
+
+/// Carga la fuente de iconos nativa de Windows (Fluent en Win11, MDL2 de fallback).
+fn load_icon_font(ctx: &egui::Context) -> bool {
+    for path in [
+        "C:\\Windows\\Fonts\\SegoeIcons.ttf",
+        "C:\\Windows\\Fonts\\segmdl2.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "fluent-icons".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts.families.insert(
+                egui::FontFamily::Name("icons".into()),
+                vec!["fluent-icons".to_owned()],
+            );
+            ctx.set_fonts(fonts);
+            return true;
+        }
+    }
+    false
 }
 
 /// Tema propio: oscuro, acento azul, esquinas redondeadas.
@@ -49,7 +85,7 @@ fn apply_style(ctx: &egui::Context) {
 
     v.panel_fill = bg;
     v.window_fill = bg;
-    v.extreme_bg_color = egui::Color32::from_rgb(0x0e, 0x10, 0x16); // fondo de TextEdit
+    v.extreme_bg_color = egui::Color32::from_rgb(0x0e, 0x10, 0x16);
     v.selection.bg_fill = accent.linear_multiply(0.35);
     v.selection.stroke = egui::Stroke::new(1.0, accent);
     v.hyperlink_color = accent;
@@ -76,8 +112,10 @@ fn apply_style(ctx: &egui::Context) {
 #[derive(Default)]
 struct KazeApp {
     initialized: bool,
+    icons_loaded: bool,
     engine: Option<Engine>,
     storage: Option<Storage>,
+    accel_rx: Option<Receiver<Accel>>,
     tabs: TabManager,
     url_input: String,
     bar_has_focus: bool,
@@ -85,6 +123,8 @@ struct KazeApp {
     suggestions: Vec<(String, String)>,
     suggestions_open: bool,
     suggestion_selected: Option<usize>,
+    show_history: bool,
+    history_query: String,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -102,10 +142,12 @@ impl eframe::App for KazeApp {
         }
 
         let mut pending: Vec<Action> = Vec::new();
+        self.drain_accels(&mut pending);
         self.collect_shortcuts(ui, &mut pending);
         self.draw_tabstrip(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
         self.draw_suggestions(ui, &mut pending);
+        self.draw_history_panel(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
         }
@@ -144,6 +186,16 @@ enum Action {
 }
 
 impl KazeApp {
+    fn icon(&self, glyph: char, fallback: &str) -> egui::RichText {
+        if self.icons_loaded {
+            egui::RichText::new(glyph.to_string())
+                .family(egui::FontFamily::Name("icons".into()))
+                .size(12.0)
+        } else {
+            egui::RichText::new(fallback.to_owned())
+        }
+    }
+
     fn init(&mut self, frame: &eframe::Frame) {
         self.initialized = true;
         self.hwnd = hwnd_from(frame);
@@ -152,7 +204,10 @@ impl KazeApp {
             return;
         };
         match Engine::new(hwnd) {
-            Ok(engine) => self.engine = Some(engine),
+            Ok(mut engine) => {
+                self.accel_rx = engine.take_accel_rx();
+                self.engine = Some(engine);
+            }
             Err(e) => {
                 self.init_error = Some(format!("WebView2 init falló: {e}"));
                 return;
@@ -174,8 +229,6 @@ impl KazeApp {
         for (url, title) in &restored {
             self.tabs.tabs.push(tabs::Tab::restored(url, title));
         }
-        // Bounds provisionales del primer frame; el pase de bounds del final del
-        // frame los corrige con el layout real.
         let bounds = RECT {
             left: 0,
             top: 80,
@@ -191,9 +244,66 @@ impl KazeApp {
         }
     }
 
+    /// Atajos que llegaron desde dentro del WebView (AcceleratorKeyPressed).
+    fn drain_accels(&mut self, pending: &mut Vec<Action>) {
+        let Some(rx) = &self.accel_rx else { return };
+        let accels: Vec<Accel> = rx.try_iter().collect();
+        let n_tabs = self.tabs.tabs.len();
+        for accel in accels {
+            match accel {
+                Accel::NewTab => pending.push(Action::NewTab),
+                Accel::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
+                Accel::NextTab if n_tabs > 0 => {
+                    pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
+                }
+                Accel::PrevTab if n_tabs > 0 => {
+                    pending.push(Action::ActivateTab(
+                        (self.tabs.active + n_tabs - 1) % n_tabs,
+                    ));
+                }
+                Accel::FocusBar => self.request_bar_focus(),
+                Accel::History => self.toggle_history(),
+                Accel::Reload => pending.push(Action::Reload),
+                Accel::Back => pending.push(Action::Back),
+                Accel::Forward => pending.push(Action::Forward),
+                Accel::GotoTab(n) => {
+                    let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
+                    if idx < n_tabs {
+                        pending.push(Action::ActivateTab(idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Devuelve el foco Win32 a nuestra ventana (el WebView lo retiene) y
+    /// pide foco egui para la barra.
+    fn request_bar_focus(&mut self) {
+        self.focus_bar_next_frame = true;
+        if let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+    }
+
+    fn toggle_history(&mut self) {
+        self.show_history = !self.show_history;
+        if self.show_history {
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+            }
+        }
+    }
+
+    /// Atajos cuando el foco está en la UI egui (barra, paneles).
     fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let n_tabs = self.tabs.tabs.len();
-        let (new_tab, close_tab, next_tab, focus_bar, reload, back, forward, goto_n) =
+        let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        let (new_tab, close_tab, prev_tab, next_tab, focus_bar, history, reload_r, reload, back, forward, goto_n) =
             ui.input_mut(|i| {
                 let goto_n: Option<usize> = [
                     egui::Key::Num1,
@@ -211,8 +321,11 @@ impl KazeApp {
                 (
                     i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
                     i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
+                    i.consume_key(ctrl_shift, egui::Key::Tab),
                     i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
                     i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::H),
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::R),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
                     i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
                     i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
@@ -225,13 +338,19 @@ impl KazeApp {
         if close_tab {
             pending.push(Action::CloseTab(self.tabs.active));
         }
+        if prev_tab && n_tabs > 0 {
+            pending.push(Action::ActivateTab((self.tabs.active + n_tabs - 1) % n_tabs));
+        }
         if next_tab && n_tabs > 0 {
             pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
         }
         if focus_bar {
-            self.focus_bar_next_frame = true;
+            self.request_bar_focus();
         }
-        if reload {
+        if history {
+            self.toggle_history();
+        }
+        if reload || reload_r {
             pending.push(Action::Reload);
         }
         if back {
@@ -241,7 +360,6 @@ impl KazeApp {
             pending.push(Action::Forward);
         }
         if let Some(n) = goto_n {
-            // Ctrl+9 = última tab (convención de browsers)
             let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
             if idx < n_tabs {
                 pending.push(Action::ActivateTab(idx));
@@ -289,7 +407,7 @@ impl KazeApp {
                     pending.push(Action::ActivateTab(i));
                 }
                 if ui
-                    .small_button(egui::RichText::new("✕").size(10.0))
+                    .small_button(self.icon(ICON_CLOSE, "x"))
                     .on_hover_text("Cerrar tab (Ctrl+W)")
                     .clicked()
                 {
@@ -297,7 +415,7 @@ impl KazeApp {
                 }
             }
             if ui
-                .button(egui::RichText::new("+").strong())
+                .button(self.icon(ICON_ADD, "+"))
                 .on_hover_text("Nueva tab (Ctrl+T)")
                 .clicked()
             {
@@ -309,14 +427,32 @@ impl KazeApp {
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            if ui.button("←").on_hover_text("Atrás (Alt+←)").clicked() {
+            if ui
+                .button(self.icon(ICON_BACK, "<"))
+                .on_hover_text("Atrás (Alt+←)")
+                .clicked()
+            {
                 pending.push(Action::Back);
             }
-            if ui.button("→").on_hover_text("Adelante (Alt+→)").clicked() {
+            if ui
+                .button(self.icon(ICON_FORWARD, ">"))
+                .on_hover_text("Adelante (Alt+→)")
+                .clicked()
+            {
                 pending.push(Action::Forward);
             }
-            if ui.button("⟳").on_hover_text("Recargar (F5)").clicked() {
+            if ui
+                .button(self.icon(ICON_REFRESH, "R"))
+                .on_hover_text("Recargar (F5)")
+                .clicked()
+            {
                 pending.push(Action::Reload);
+            }
+            let history_btn = ui
+                .button(self.icon(ICON_HISTORY, "H"))
+                .on_hover_text("Historial (Ctrl+H)");
+            if history_btn.clicked() {
+                self.toggle_history();
             }
 
             let go_width = 44.0;
@@ -351,7 +487,6 @@ impl KazeApp {
             }
             self.bar_has_focus = resp.has_focus();
 
-            // Al teclear: refrescar sugerencias desde el historial.
             if resp.changed() {
                 let term = self.url_input.trim().to_owned();
                 self.suggestions = if term.is_empty() {
@@ -403,13 +538,54 @@ impl KazeApp {
                 }
             }
         });
-        // Cerrar si la barra perdió el foco y el puntero no está sobre la lista.
         if clicked_any || (!self.bar_has_focus && !hovered_any) {
-            if clicked_any {
-                self.close_suggestions();
-            } else if !hovered_any {
-                self.close_suggestions();
+            self.close_suggestions();
+        }
+    }
+
+    fn draw_history_panel(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if !self.show_history {
+            return;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Historial").strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.history_query)
+                    .desired_width(300.0)
+                    .hint_text("Filtrar…"),
+            );
+            if ui.button("Cerrar").clicked() {
+                self.show_history = false;
             }
+        });
+        let rows = self
+            .storage
+            .as_ref()
+            .map(|s| s.history_list(self.history_query.trim(), 100))
+            .unwrap_or_default();
+        let mut navigate: Option<String> = None;
+        egui::ScrollArea::vertical()
+            .max_height(280.0)
+            .show(ui, |ui| {
+                for (url, title) in &rows {
+                    let label = if title.trim().is_empty() {
+                        url.clone()
+                    } else {
+                        format!("{title}  —  {url}")
+                    };
+                    if ui.selectable_label(false, label).clicked() {
+                        navigate = Some(url.clone());
+                    }
+                }
+                if rows.is_empty() {
+                    ui.weak("Sin resultados");
+                }
+            });
+        if let Some(url) = navigate {
+            pending.push(Action::NavigateTo(url));
+            self.show_history = false;
         }
     }
 

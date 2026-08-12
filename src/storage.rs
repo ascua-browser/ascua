@@ -106,6 +106,25 @@ impl Storage {
         tx.commit()
     }
 
+    /// Historial para el panel: term vacío = recientes; con term filtra por url/título.
+    pub fn history_list(&self, term: &str, limit: usize) -> Vec<(String, String)> {
+        // Con term vacío el LIKE '%%' matchea todo → recientes.
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT url, title FROM history
+             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             ORDER BY last_visit_at DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![term, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        match rows {
+            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// Devuelve (tabs como (url, título), índice activo). Vacío si no hay sesión.
     pub fn load_session(&self) -> rusqlite::Result<(Vec<(String, String)>, usize)> {
         let mut stmt = self
