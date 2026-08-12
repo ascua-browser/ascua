@@ -39,7 +39,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
-            .with_title("Kaze"),
+            .with_title("Kaze")
+            .with_icon(std::sync::Arc::new(egui::IconData {
+                rgba: kaze_bolt_rgba(128, true),
+                width: 128,
+                height: 128,
+            })),
         ..Default::default()
     };
     eframe::run_native(
@@ -56,9 +61,10 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, más
-/// los iconos Fluent del sistema (Win11) o MDL2 de fallback. Devuelve si los
-/// iconos se cargaron.
+/// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, y una
+/// cadena de respaldo del sistema para cubrir lo que la marca no trae: símbolos,
+/// acentos raros, CJK (títulos en japonés/chino/coreano) y emoji. Sin esto, esos
+/// caracteres salen como cajas ▢ en el chrome. Devuelve si los iconos cargaron.
 fn load_fonts(ctx: &egui::Context) -> bool {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
@@ -69,28 +75,72 @@ fn load_fonts(ctx: &egui::Context) -> bool {
             "../assets/SpaceGrotesk.ttf"
         ))),
     );
-    if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        prop.insert(0, "space-grotesk".to_owned());
+
+    // Carga la primera ruta que exista; devuelve true si cargó.
+    fn load(fonts: &mut egui::FontDefinitions, name: &str, paths: &[&str]) -> bool {
+        for p in paths {
+            if let Ok(bytes) = std::fs::read(p) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+                return true;
+            }
+        }
+        false
     }
 
+    let segoe = load(&mut fonts, "segoe-ui", &["C:\\Windows\\Fonts\\segoeui.ttf"]);
+    let cjk = load(
+        &mut fonts,
+        "cjk",
+        &[
+            "C:\\Windows\\Fonts\\YuGothM.ttc",
+            "C:\\Windows\\Fonts\\YuGothR.ttc",
+            "C:\\Windows\\Fonts\\meiryo.ttc",
+            "C:\\Windows\\Fonts\\msgothic.ttc",
+            "C:\\Windows\\Fonts\\malgun.ttf",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+        ],
+    );
+    let emoji = load(&mut fonts, "emoji", &["C:\\Windows\\Fonts\\seguiemj.ttf"]);
+
     let mut icons_loaded = false;
-    for path in [
-        "C:\\Windows\\Fonts\\SegoeIcons.ttf",
-        "C:\\Windows\\Fonts\\segmdl2.ttf",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "fluent-icons".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            fonts.families.insert(
-                egui::FontFamily::Name("icons".into()),
-                vec!["fluent-icons".to_owned()],
-            );
-            icons_loaded = true;
-            break;
-        }
+    if load(
+        &mut fonts,
+        "fluent-icons",
+        &[
+            "C:\\Windows\\Fonts\\SegoeIcons.ttf",
+            "C:\\Windows\\Fonts\\segmdl2.ttf",
+        ],
+    ) {
+        fonts.families.insert(
+            egui::FontFamily::Name("icons".into()),
+            vec!["fluent-icons".to_owned()],
+        );
+        icons_loaded = true;
     }
+
+    // Cadena proporcional: marca primero (latino), luego respaldos por cobertura,
+    // y al final los defaults de egui.
+    let existing: Vec<String> = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut chain = vec!["space-grotesk".to_owned()];
+    if segoe {
+        chain.push("segoe-ui".to_owned());
+    }
+    if cjk {
+        chain.push("cjk".to_owned());
+    }
+    if emoji {
+        chain.push("emoji".to_owned());
+    }
+    chain.extend(existing);
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, chain);
 
     ctx.set_fonts(fonts);
     icons_loaded
@@ -164,6 +214,7 @@ struct KazeApp {
     scroll_to_active: bool,
     editing_group: Option<u32>,
     group_name_buf: String,
+    bolt_texture: Option<egui::TextureHandle>,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -474,6 +525,7 @@ impl KazeApp {
             let plus_w = 40.0;
             egui::ScrollArea::horizontal()
                 .max_width(ui.available_width() - plus_w)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
@@ -582,8 +634,30 @@ impl KazeApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        // Logo Kaze (rayo de marca) generado por código, cacheado como textura.
+        if self.bolt_texture.is_none() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([48, 48], &kaze_bolt_rgba(48, false));
+            self.bolt_texture =
+                Some(ui.ctx().load_texture("kaze-bolt", img, egui::TextureOptions::LINEAR));
+        }
+        let bolt_tex = self.bolt_texture.clone();
+
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
+            if let Some(tex) = &bolt_tex {
+                let src = egui::load::SizedTexture::from_handle(tex);
+                let resp = ui
+                    .add(
+                        egui::Image::new(src)
+                            .fit_to_exact_size(egui::vec2(22.0, 22.0))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("Kaze — nueva pestaña");
+                if resp.clicked() {
+                    pending.push(Action::NewTab);
+                }
+            }
+            ui.add_space(2.0);
             if ui
                 .button(self.icon(ICON_BACK, "<"))
                 .on_hover_text("Atrás (Alt+←)")
@@ -1042,6 +1116,113 @@ fn draw_group_pill(
         }
     });
     ui.add_space(2.0);
+}
+
+// ---------- Logo de marca (rayo Kaze) generado por código ----------
+
+/// Polígono del rayo (normalizado, y hacia abajo).
+const BOLT: &[(f32, f32)] = &[
+    (0.58, 0.06),
+    (0.30, 0.52),
+    (0.47, 0.52),
+    (0.42, 0.94),
+    (0.72, 0.44),
+    (0.55, 0.44),
+];
+
+fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+}
+
+fn rounded_rect_contains(px: f32, py: f32, size: f32, r: f32) -> bool {
+    if px < 0.0 || py < 0.0 || px > size || py > size {
+        return false;
+    }
+    let cx = if px < r {
+        r
+    } else if px > size - r {
+        size - r
+    } else {
+        return true;
+    };
+    let cy = if py < r {
+        r
+    } else if py > size - r {
+        size - r
+    } else {
+        return true;
+    };
+    let dx = px - cx;
+    let dy = py - cy;
+    dx * dx + dy * dy <= r * r
+}
+
+/// Rayo Kaze en RGBA. `with_bg`: cuadrado redondeado indigo detrás (icono de
+/// ventana) o transparente (para la toolbar). Gradiente eléctrico→morado, con
+/// antialiasing por supersampleo 3x3.
+fn kaze_bolt_rgba(size: usize, with_bg: bool) -> Vec<u8> {
+    let mut rgba = vec![0u8; size * size * 4];
+    let s = size as f32;
+    let radius = 0.22 * s;
+    for y in 0..size {
+        for x in 0..size {
+            let idx = (y * size + x) * 4;
+            if with_bg && rounded_rect_contains(x as f32 + 0.5, y as f32 + 0.5, s, radius) {
+                rgba[idx] = 0x1e;
+                rgba[idx + 1] = 0x1b;
+                rgba[idx + 2] = 0x2e;
+                rgba[idx + 3] = 0xff;
+            }
+            let mut cover = 0u32;
+            for sy in 0..3 {
+                for sx in 0..3 {
+                    let fx = (x as f32 + (sx as f32 + 0.5) / 3.0) / s;
+                    let fy = (y as f32 + (sy as f32 + 0.5) / 3.0) / s;
+                    if point_in_poly(fx, fy, BOLT) {
+                        cover += 1;
+                    }
+                }
+            }
+            if cover > 0 {
+                let fy = (y as f32 + 0.5) / s;
+                let t = ((fy - 0.06) / 0.88).clamp(0.0, 1.0);
+                let (r, g, b) = (
+                    lerp_u8(0xab, 0x7c, t),
+                    lerp_u8(0x55, 0x3a, t),
+                    lerp_u8(0xf7, 0xed, t),
+                );
+                let a = (cover as f32 / 9.0 * 255.0) as u8;
+                if with_bg {
+                    let af = a as f32 / 255.0;
+                    rgba[idx] = (r as f32 * af + rgba[idx] as f32 * (1.0 - af)) as u8;
+                    rgba[idx + 1] = (g as f32 * af + rgba[idx + 1] as f32 * (1.0 - af)) as u8;
+                    rgba[idx + 2] = (b as f32 * af + rgba[idx + 2] as f32 * (1.0 - af)) as u8;
+                    rgba[idx + 3] = rgba[idx + 3].max(a);
+                } else {
+                    rgba[idx] = r;
+                    rgba[idx + 1] = g;
+                    rgba[idx + 2] = b;
+                    rgba[idx + 3] = a;
+                }
+            }
+        }
+    }
+    rgba
 }
 
 fn rect_eq(a: RECT, b: RECT) -> bool {
