@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Kaze — Fase 1: multi-tab con restauración de sesión (SQLite),
-//! barra URL estilo browser (click = seleccionar todo, Ctrl+L) y atajos base.
+//! Kaze — Fase 1: multi-tab + sesión persistente + historial con autocompletado,
+//! barra URL estilo browser, atajos, y tema visual propio.
 
 mod engine;
 mod storage;
@@ -19,6 +19,7 @@ use storage::Storage;
 use tabs::TabManager;
 
 const HOME_URL: &str = "https://duckduckgo.com";
+const MAX_SUGGESTIONS: usize = 8;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -30,8 +31,46 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "kaze",
         options,
-        Box::new(|_cc| Ok(Box::new(KazeApp::default()))),
+        Box::new(|cc| {
+            apply_style(&cc.egui_ctx);
+            Ok(Box::new(KazeApp::default()))
+        }),
     )
+}
+
+/// Tema propio: oscuro, acento azul, esquinas redondeadas.
+fn apply_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
+    let mut v = egui::Visuals::dark();
+
+    let bg = egui::Color32::from_rgb(0x15, 0x17, 0x1f);
+    let bg2 = egui::Color32::from_rgb(0x20, 0x24, 0x32);
+    let accent = egui::Color32::from_rgb(0x7a, 0xa2, 0xf7);
+
+    v.panel_fill = bg;
+    v.window_fill = bg;
+    v.extreme_bg_color = egui::Color32::from_rgb(0x0e, 0x10, 0x16); // fondo de TextEdit
+    v.selection.bg_fill = accent.linear_multiply(0.35);
+    v.selection.stroke = egui::Stroke::new(1.0, accent);
+    v.hyperlink_color = accent;
+    v.widgets.inactive.weak_bg_fill = bg2;
+    v.widgets.hovered.weak_bg_fill = accent.linear_multiply(0.18);
+    v.widgets.active.weak_bg_fill = accent.linear_multiply(0.30);
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = 6.into();
+    }
+
+    style.visuals = v;
+    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
 #[derive(Default)]
@@ -43,8 +82,12 @@ struct KazeApp {
     url_input: String,
     bar_has_focus: bool,
     focus_bar_next_frame: bool,
+    suggestions: Vec<(String, String)>,
+    suggestions_open: bool,
+    suggestion_selected: Option<usize>,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
+    last_window_title: String,
     init_error: Option<String>,
     hwnd: Option<HWND>,
 }
@@ -62,6 +105,7 @@ impl eframe::App for KazeApp {
         self.collect_shortcuts(ui, &mut pending);
         self.draw_tabstrip(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
+        self.draw_suggestions(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
         }
@@ -83,15 +127,7 @@ impl eframe::App for KazeApp {
             self.last_bounds = Some(bounds);
         }
 
-        // Sincronizar url/título desde el engine; la barra refleja la tab activa
-        // salvo mientras el usuario la edita.
-        self.tabs.sync_active();
-        if !self.bar_has_focus {
-            if let Some(tab) = self.tabs.active_tab() {
-                self.url_input = tab.url.clone();
-            }
-        }
-
+        self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
     }
 }
@@ -101,6 +137,7 @@ enum Action {
     CloseTab(usize),
     ActivateTab(usize),
     Navigate,
+    NavigateTo(String),
     Back,
     Forward,
     Reload,
@@ -146,7 +183,8 @@ impl KazeApp {
             bottom: 800,
         };
         if let Some(engine) = &self.engine {
-            self.tabs.activate(active.min(restored.len() - 1), engine, bounds);
+            self.tabs
+                .activate(active.min(restored.len() - 1), engine, bounds);
         }
         if let Some(tab) = self.tabs.active_tab() {
             self.url_input = tab.url.clone();
@@ -154,25 +192,41 @@ impl KazeApp {
     }
 
     fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let (new_tab, close_tab, next_tab, focus_bar, reload) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
-                i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
-            )
-        });
+        let n_tabs = self.tabs.tabs.len();
+        let (new_tab, close_tab, next_tab, focus_bar, reload, back, forward, goto_n) =
+            ui.input_mut(|i| {
+                let goto_n: Option<usize> = [
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                    egui::Key::Num7,
+                    egui::Key::Num8,
+                    egui::Key::Num9,
+                ]
+                .iter()
+                .position(|k| i.consume_key(egui::Modifiers::CTRL, *k));
+                (
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
+                    i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+                    goto_n,
+                )
+            });
         if new_tab {
             pending.push(Action::NewTab);
         }
         if close_tab {
             pending.push(Action::CloseTab(self.tabs.active));
         }
-        if next_tab && !self.tabs.tabs.is_empty() {
-            pending.push(Action::ActivateTab(
-                (self.tabs.active + 1) % self.tabs.tabs.len(),
-            ));
+        if next_tab && n_tabs > 0 {
+            pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
         }
         if focus_bar {
             self.focus_bar_next_frame = true;
@@ -180,21 +234,73 @@ impl KazeApp {
         if reload {
             pending.push(Action::Reload);
         }
+        if back {
+            pending.push(Action::Back);
+        }
+        if forward {
+            pending.push(Action::Forward);
+        }
+        if let Some(n) = goto_n {
+            // Ctrl+9 = última tab (convención de browsers)
+            let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
+            if idx < n_tabs {
+                pending.push(Action::ActivateTab(idx));
+            }
+        }
+
+        // Navegación del dropdown de sugerencias
+        if self.suggestions_open && !self.suggestions.is_empty() {
+            let (down, up, escape) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                )
+            });
+            let len = self.suggestions.len();
+            if down {
+                self.suggestion_selected =
+                    Some(self.suggestion_selected.map_or(0, |s| (s + 1) % len));
+            }
+            if up {
+                self.suggestion_selected = Some(
+                    self.suggestion_selected
+                        .map_or(len - 1, |s| (s + len - 1) % len),
+                );
+            }
+            if escape {
+                self.close_suggestions();
+            }
+        }
     }
 
     fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.add_space(4.0);
             for (i, tab) in self.tabs.tabs.iter().enumerate() {
                 let selected = i == self.tabs.active;
-                if ui.selectable_label(selected, tab.label()).clicked() && !selected {
+                let text = if selected {
+                    egui::RichText::new(tab.label()).strong()
+                } else {
+                    egui::RichText::new(tab.label())
+                };
+                if ui.selectable_label(selected, text).clicked() && !selected {
                     pending.push(Action::ActivateTab(i));
                 }
-                if ui.small_button("✕").clicked() {
+                if ui
+                    .small_button(egui::RichText::new("✕").size(10.0))
+                    .on_hover_text("Cerrar tab (Ctrl+W)")
+                    .clicked()
+                {
                     pending.push(Action::CloseTab(i));
                 }
-                ui.separator();
             }
-            if ui.button("+").clicked() {
+            if ui
+                .button(egui::RichText::new("+").strong())
+                .on_hover_text("Nueva tab (Ctrl+T)")
+                .clicked()
+            {
                 pending.push(Action::NewTab);
             }
         });
@@ -202,19 +308,21 @@ impl KazeApp {
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            if ui.button("←").clicked() {
+            ui.add_space(4.0);
+            if ui.button("←").on_hover_text("Atrás (Alt+←)").clicked() {
                 pending.push(Action::Back);
             }
-            if ui.button("→").clicked() {
+            if ui.button("→").on_hover_text("Adelante (Alt+→)").clicked() {
                 pending.push(Action::Forward);
             }
-            if ui.button("⟳").clicked() {
+            if ui.button("⟳").on_hover_text("Recargar (F5)").clicked() {
                 pending.push(Action::Reload);
             }
 
-            let go_width = 40.0;
+            let go_width = 44.0;
             let output = egui::TextEdit::singleline(&mut self.url_input)
                 .desired_width(ui.available_width() - go_width)
+                .hint_text("Busca o escribe una URL")
                 .show(ui);
             let resp = &output.response;
 
@@ -233,32 +341,117 @@ impl KazeApp {
                 // Comportamiento Brave/Firefox: al entrar a la barra, todo seleccionado.
                 let mut state = output.state.clone();
                 let end = self.url_input.chars().count();
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(end),
-                )));
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(end),
+                    )));
                 state.store(ui.ctx(), resp.id);
             }
             self.bar_has_focus = resp.has_focus();
 
+            // Al teclear: refrescar sugerencias desde el historial.
+            if resp.changed() {
+                let term = self.url_input.trim().to_owned();
+                self.suggestions = if term.is_empty() {
+                    Vec::new()
+                } else {
+                    self.storage
+                        .as_ref()
+                        .map(|s| s.autocomplete(&term, MAX_SUGGESTIONS))
+                        .unwrap_or_default()
+                };
+                self.suggestions_open = !self.suggestions.is_empty();
+                self.suggestion_selected = None;
+            }
+
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button("Ir").clicked() || enter {
-                pending.push(Action::Navigate);
+                if let Some(i) = self.suggestion_selected {
+                    if let Some((url, _)) = self.suggestions.get(i) {
+                        pending.push(Action::NavigateTo(url.clone()));
+                    }
+                } else {
+                    pending.push(Action::Navigate);
+                }
             }
         });
     }
 
+    fn draw_suggestions(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if !self.suggestions_open || self.suggestions.is_empty() {
+            return;
+        }
+        let mut clicked_any = false;
+        let mut hovered_any = false;
+        ui.indent("suggestions", |ui| {
+            for (i, (url, title)) in self.suggestions.iter().enumerate() {
+                let selected = self.suggestion_selected == Some(i);
+                let label = if title.trim().is_empty() {
+                    url.clone()
+                } else {
+                    format!("{title}  —  {url}")
+                };
+                let resp = ui.selectable_label(selected, label);
+                if resp.hovered() {
+                    hovered_any = true;
+                }
+                if resp.clicked() {
+                    pending.push(Action::NavigateTo(url.clone()));
+                    clicked_any = true;
+                }
+            }
+        });
+        // Cerrar si la barra perdió el foco y el puntero no está sobre la lista.
+        if clicked_any || (!self.bar_has_focus && !hovered_any) {
+            if clicked_any {
+                self.close_suggestions();
+            } else if !hovered_any {
+                self.close_suggestions();
+            }
+        }
+    }
+
+    fn close_suggestions(&mut self) {
+        self.suggestions_open = false;
+        self.suggestions.clear();
+        self.suggestion_selected = None;
+    }
+
     fn apply_actions(&mut self, pending: Vec<Action>, bounds: RECT) {
-        let Some(engine) = &self.engine else { return };
+        if self.engine.is_none() {
+            return;
+        }
         for action in pending {
             match action {
                 Action::NewTab => {
-                    self.tabs.new_tab(engine, bounds, HOME_URL);
+                    if let Some(engine) = &self.engine {
+                        self.tabs.new_tab(engine, bounds, HOME_URL);
+                    }
                     self.focus_bar_next_frame = true;
                 }
-                Action::CloseTab(i) => self.tabs.close(i, engine, bounds, HOME_URL),
-                Action::ActivateTab(i) => self.tabs.activate(i, engine, bounds),
-                Action::Navigate => self.navigate_from_input(),
+                Action::CloseTab(i) => {
+                    if let Some(engine) = &self.engine {
+                        self.tabs.close(i, engine, bounds, HOME_URL);
+                    }
+                }
+                Action::ActivateTab(i) => {
+                    if let Some(engine) = &self.engine {
+                        self.tabs.activate(i, engine, bounds);
+                    }
+                }
+                Action::Navigate => {
+                    self.navigate_from_input();
+                    self.close_suggestions();
+                }
+                Action::NavigateTo(url) => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        engine::navigate(&wv.core, &url);
+                    }
+                    self.url_input = url;
+                    self.close_suggestions();
+                }
                 Action::Back => {
                     if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
                         unsafe {
@@ -302,6 +495,38 @@ impl KazeApp {
         engine::navigate(&wv.core, &url);
     }
 
+    /// Post-frame: sincroniza url/título desde el engine, registra historial,
+    /// refleja la URL en la barra y el título en la ventana.
+    fn sync_engine_state(&mut self, ctx: &egui::Context) {
+        let outcome = self.tabs.sync_active();
+        let (url, title) = match self.tabs.active_tab() {
+            Some(t) => (t.url.clone(), t.title.clone()),
+            None => return,
+        };
+
+        if let Some(storage) = &self.storage {
+            if outcome.url_changed && url.starts_with("http") {
+                let _ = storage.record_visit(&url, &title);
+            } else if outcome.title_changed && url.starts_with("http") {
+                let _ = storage.update_title(&url, &title);
+            }
+        }
+
+        if !self.bar_has_focus {
+            self.url_input = url;
+        }
+
+        let window_title = if title.trim().is_empty() {
+            "Kaze".to_owned()
+        } else {
+            format!("{title} — Kaze")
+        };
+        if window_title != self.last_window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
+            self.last_window_title = window_title;
+        }
+    }
+
     fn persist_session_if_changed(&mut self) {
         let snapshot_tabs = self.tabs.snapshot();
         let key = format!(
@@ -315,7 +540,10 @@ impl KazeApp {
         );
         if key != self.last_session_snapshot {
             if let Some(storage) = &mut self.storage {
-                if storage.save_session(&snapshot_tabs, self.tabs.active).is_ok() {
+                if storage
+                    .save_session(&snapshot_tabs, self.tabs.active)
+                    .is_ok()
+                {
                     self.last_session_snapshot = key;
                 }
             }

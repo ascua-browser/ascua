@@ -3,6 +3,13 @@
 
 use rusqlite::{params, Connection};
 
+fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 pub struct Storage {
     conn: Connection,
 }
@@ -20,9 +27,66 @@ impl Storage {
                 url       TEXT NOT NULL,
                 title     TEXT NOT NULL DEFAULT '',
                 is_active INTEGER NOT NULL DEFAULT 0
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS history (
+                id            INTEGER PRIMARY KEY,
+                url           TEXT NOT NULL UNIQUE,
+                title         TEXT NOT NULL DEFAULT '',
+                visit_count   INTEGER NOT NULL DEFAULT 1,
+                last_visit_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_history_rank
+                ON history(visit_count DESC, last_visit_at DESC);",
         )?;
         Ok(Self { conn })
+    }
+
+    pub fn record_visit(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO history (url, title, last_visit_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(url) DO UPDATE SET
+                visit_count   = visit_count + 1,
+                title         = CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END,
+                last_visit_at = excluded.last_visit_at",
+            params![url, title, now_epoch()],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_title(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        if title.trim().is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE history SET title = ?2 WHERE url = ?1",
+            params![url, title],
+        )?;
+        Ok(())
+    }
+
+    /// Sugerencias para la barra: match en url o título, prefijos de URL primero,
+    /// después ranking de frecencia (visitas + recencia).
+    pub fn autocomplete(&self, term: &str, limit: usize) -> Vec<(String, String)> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT url, title FROM history
+             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             ORDER BY
+                CASE WHEN url LIKE ?1 || '%'
+                       OR url LIKE 'https://' || ?1 || '%'
+                       OR url LIKE 'https://www.' || ?1 || '%'
+                     THEN 0 ELSE 1 END,
+                (visit_count * 2) + (last_visit_at / 86400) DESC
+             LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![term, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        match rows {
+            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn save_session(

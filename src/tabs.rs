@@ -38,6 +38,12 @@ impl Tab {
 }
 
 #[derive(Default)]
+pub struct SyncOutcome {
+    pub url_changed: bool,
+    pub title_changed: bool,
+}
+
+#[derive(Default)]
 pub struct TabManager {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -111,25 +117,25 @@ impl TabManager {
         }
     }
 
-    /// Sincroniza url/título de la tab activa desde el engine. Devuelve true si cambió algo.
-    pub fn sync_active(&mut self) -> bool {
+    /// Sincroniza url/título de la tab activa desde el engine.
+    pub fn sync_active(&mut self) -> SyncOutcome {
+        let mut outcome = SyncOutcome::default();
         let idx = self.active;
         let Some(tab) = self.tabs.get_mut(idx) else {
-            return false;
+            return outcome;
         };
-        let Some(wv) = &tab.live else { return false };
+        let Some(wv) = &tab.live else { return outcome };
         let url = engine::source_url(&wv.core);
         let title = engine::document_title(&wv.core);
-        let mut changed = false;
         if !url.is_empty() && url != tab.url {
             tab.url = url;
-            changed = true;
+            outcome.url_changed = true;
         }
         if title != tab.title {
             tab.title = title;
-            changed = true;
+            outcome.title_changed = true;
         }
-        changed
+        outcome
     }
 
     /// Snapshot (url, título) por tab, para persistir sesión.
