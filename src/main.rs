@@ -131,6 +131,7 @@ struct KazeApp {
     suggestion_selected: Option<usize>,
     show_history: bool,
     history_query: String,
+    scroll_to_active: bool,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -408,25 +409,45 @@ impl KazeApp {
     fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            for (i, tab) in self.tabs.tabs.iter().enumerate() {
-                let selected = i == self.tabs.active;
-                let text = if selected {
-                    egui::RichText::new(tab.label()).strong()
-                } else {
-                    egui::RichText::new(tab.label())
-                };
-                if ui.selectable_label(selected, text).clicked() && !selected {
-                    pending.push(Action::ActivateTab(i));
-                }
-                if ui
-                    .small_button(self.icon(ICON_CLOSE, "x"))
-                    .on_hover_text("Cerrar tab (Ctrl+W)")
-                    .clicked()
-                {
-                    pending.push(Action::CloseTab(i));
-                }
-            }
+            // "+" fijo a la derecha; las tabs viven en un scroll horizontal para
+            // que con muchas abiertas todas sigan alcanzables (no se salen de pantalla).
+            let plus_w = 40.0;
+            let active = self.tabs.active;
+            let just_switched = self.scroll_to_active;
+            self.scroll_to_active = false;
+
+            egui::ScrollArea::horizontal()
+                .max_width(ui.available_width() - plus_w)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        for (i, tab) in self.tabs.tabs.iter().enumerate() {
+                            let selected = i == active;
+                            let text = if selected {
+                                egui::RichText::new(tab.label()).strong()
+                            } else {
+                                egui::RichText::new(tab.label())
+                            };
+                            let resp = ui.selectable_label(selected, text);
+                            if resp.clicked() && !selected {
+                                pending.push(Action::ActivateTab(i));
+                            }
+                            // Al cambiar de tab, desplazar el scroll para verla.
+                            if selected && just_switched {
+                                resp.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if ui
+                                .small_button(self.icon(ICON_CLOSE, "x"))
+                                .on_hover_text("Cerrar tab (Ctrl+W)")
+                                .clicked()
+                            {
+                                pending.push(Action::CloseTab(i));
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
+
             if ui
                 .button(self.icon(ICON_ADD, "+"))
                 .on_hover_text("Nueva tab (Ctrl+T)")
@@ -666,16 +687,19 @@ impl KazeApp {
                         self.tabs.new_tab(engine, bounds, HOME_URL, ab);
                     }
                     self.focus_bar_next_frame = true;
+                    self.scroll_to_active = true;
                 }
                 Action::CloseTab(i) => {
                     if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
                         self.tabs.close(i, engine, bounds, HOME_URL, ab);
                     }
+                    self.scroll_to_active = true;
                 }
                 Action::ActivateTab(i) => {
                     if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
                         self.tabs.activate(i, engine, bounds, ab);
                     }
+                    self.scroll_to_active = true;
                 }
                 Action::Navigate => {
                     self.navigate_from_input();
