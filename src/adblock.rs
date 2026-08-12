@@ -29,6 +29,23 @@ const RESOURCES_URL: &str =
     "https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json";
 const REFRESH_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// Scriptlet propio de Kaze para YouTube. adblock-rust 0.13 no puede resolver
+/// los scriptlets modernos de uBO (json-prune-fetch-response, etc.) que las
+/// reglas de YouTube necesitan — su ensamblador solo lee el formato viejo.
+/// En vez de eso inyectamos este script dedicado. Ver youtube_adblock.js.
+const YOUTUBE_SCRIPTLET: &str = include_str!("youtube_adblock.js");
+
+fn is_youtube(url: &str) -> bool {
+    match host_of(url) {
+        Some(h) => {
+            h.ends_with("youtube.com")
+                || h.ends_with("youtube-nocookie.com")
+                || h.ends_with("youtubekids.com")
+        }
+        None => false,
+    }
+}
+
 pub struct Adblock {
     engine: Mutex<Option<Engine>>,
     whitelist: RwLock<HashSet<String>>,
@@ -178,20 +195,21 @@ impl Adblock {
         if self.host_whitelisted(url) {
             return String::new();
         }
-        let guard = self.engine.lock().unwrap();
-        let Some(engine) = guard.as_ref() else {
-            return String::new();
-        };
-        let res = engine.url_cosmetic_resources(url);
-        if url.contains("youtube.com") || url.contains("youtu.be") {
-            log_line(&format!(
-                "youtube scriptlets: {} bytes, {} hide_selectors, {} procedural",
-                res.injected_script.len(),
-                res.hide_selectors.len(),
-                res.procedural_actions.len()
-            ));
+        let mut out = String::new();
+        // YouTube: nuestro scriptlet dedicado (adblock-rust no resuelve los de uBO).
+        if is_youtube(url) {
+            out.push_str(YOUTUBE_SCRIPTLET);
+            out.push('\n');
         }
-        res.injected_script
+        // Resto de sitios: los scriptlets que adblock-rust sí resuelva.
+        let guard = self.engine.lock().unwrap();
+        if let Some(engine) = guard.as_ref() {
+            let injected = engine.url_cosmetic_resources(url).injected_script;
+            if !injected.is_empty() {
+                out.push_str(&injected);
+            }
+        }
+        out
     }
 
     fn host_whitelisted(&self, url: &str) -> bool {
