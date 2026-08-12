@@ -90,6 +90,9 @@ fn load_fonts(ctx: &egui::Context) -> bool {
     }
 
     let segoe = load(&mut fonts, "segoe-ui", &["C:\\Windows\\Fonts\\segoeui.ttf"]);
+    // Segoe UI Symbol: monocromo, cubre flechas, dingbats, símbolos misceláneos
+    // y muchos emoji como contorno — lo que Space Grotesk y Segoe UI no traen.
+    let symbol = load(&mut fonts, "segoe-symbol", &["C:\\Windows\\Fonts\\seguisym.ttf"]);
     let cjk = load(
         &mut fonts,
         "cjk",
@@ -130,6 +133,9 @@ fn load_fonts(ctx: &egui::Context) -> bool {
     let mut chain = vec!["space-grotesk".to_owned()];
     if segoe {
         chain.push("segoe-ui".to_owned());
+    }
+    if symbol {
+        chain.push("segoe-symbol".to_owned());
     }
     if cjk {
         chain.push("cjk".to_owned());
