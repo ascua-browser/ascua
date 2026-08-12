@@ -46,8 +46,8 @@ fn main() -> eframe::Result {
         "kaze",
         options,
         Box::new(|cc| {
+            let icons_loaded = load_fonts(&cc.egui_ctx);
             apply_style(&cc.egui_ctx);
-            let icons_loaded = load_icon_font(&cc.egui_ctx);
             Ok(Box::new(KazeApp {
                 icons_loaded,
                 ..Default::default()
@@ -56,47 +56,77 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Carga la fuente de iconos nativa de Windows (Fluent en Win11, MDL2 de fallback).
-fn load_icon_font(ctx: &egui::Context) -> bool {
+/// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, más
+/// los iconos Fluent del sistema (Win11) o MDL2 de fallback. Devuelve si los
+/// iconos se cargaron.
+fn load_fonts(ctx: &egui::Context) -> bool {
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "space-grotesk".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/SpaceGrotesk.ttf"
+        ))),
+    );
+    if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        prop.insert(0, "space-grotesk".to_owned());
+    }
+
+    let mut icons_loaded = false;
     for path in [
         "C:\\Windows\\Fonts\\SegoeIcons.ttf",
         "C:\\Windows\\Fonts\\segmdl2.ttf",
     ] {
         if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
             fonts.font_data.insert(
                 "fluent-icons".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                Arc::new(egui::FontData::from_owned(bytes)),
             );
             fonts.families.insert(
                 egui::FontFamily::Name("icons".into()),
                 vec!["fluent-icons".to_owned()],
             );
-            ctx.set_fonts(fonts);
-            return true;
+            icons_loaded = true;
+            break;
         }
     }
-    false
+
+    ctx.set_fonts(fonts);
+    icons_loaded
 }
 
-/// Tema propio: oscuro, acento azul, esquinas redondeadas.
+// Paleta de marca Kaze (brand book) — dirección "Voltage".
+const KAZE_PURPLE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x3a, 0xed);
+const KAZE_ELECTRIC: egui::Color32 = egui::Color32::from_rgb(0xab, 0x55, 0xf7);
+const KAZE_INDIGO: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1b, 0x2e);
+const KAZE_INK: egui::Color32 = egui::Color32::from_rgb(0xec, 0xe9, 0xf6);
+
+/// Tema propio "Voltage": indigo profundo, acento morado eléctrico de marca.
 fn apply_style(ctx: &egui::Context) {
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     let mut v = egui::Visuals::dark();
 
-    let bg = egui::Color32::from_rgb(0x15, 0x17, 0x1f);
-    let bg2 = egui::Color32::from_rgb(0x20, 0x24, 0x32);
-    let accent = egui::Color32::from_rgb(0x7a, 0xa2, 0xf7);
+    let bg = KAZE_INDIGO;
+    let field = egui::Color32::from_rgb(0x10, 0x0e, 0x18); // fondo de barra URL / inputs
+    let raised = egui::Color32::from_rgb(0x2a, 0x25, 0x40); // superficie elevada / hover
+    let accent = KAZE_PURPLE;
 
+    v.override_text_color = Some(KAZE_INK);
     v.panel_fill = bg;
     v.window_fill = bg;
-    v.extreme_bg_color = egui::Color32::from_rgb(0x0e, 0x10, 0x16);
-    v.selection.bg_fill = accent.linear_multiply(0.35);
-    v.selection.stroke = egui::Stroke::new(1.0, accent);
-    v.hyperlink_color = accent;
-    v.widgets.inactive.weak_bg_fill = bg2;
-    v.widgets.hovered.weak_bg_fill = accent.linear_multiply(0.18);
-    v.widgets.active.weak_bg_fill = accent.linear_multiply(0.30);
+    v.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x2b, 0x25, 0x40));
+    v.extreme_bg_color = field;
+    // Pestaña activa / selección: relleno morado sólido de marca.
+    v.selection.bg_fill = accent;
+    v.selection.stroke = egui::Stroke::new(1.0, KAZE_ELECTRIC);
+    v.hyperlink_color = KAZE_ELECTRIC;
+    v.widgets.noninteractive.bg_fill = bg;
+    v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    v.widgets.inactive.bg_fill = raised;
+    v.widgets.hovered.weak_bg_fill = KAZE_ELECTRIC.linear_multiply(0.20);
+    v.widgets.active.weak_bg_fill = KAZE_ELECTRIC.linear_multiply(0.32);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, KAZE_ELECTRIC.linear_multiply(0.5));
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -104,12 +134,12 @@ fn apply_style(ctx: &egui::Context) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = 6.into();
+        w.corner_radius = 7.into();
     }
 
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(6.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 6.0);
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_style_of(egui::Theme::Dark, style);
 }
@@ -661,7 +691,7 @@ impl KazeApp {
         let icon = if off || !ready {
             self.icon(ICON_SHIELD, "S").weak()
         } else {
-            self.icon(ICON_SHIELD, "S")
+            self.icon(ICON_SHIELD, "S").color(KAZE_ELECTRIC)
         };
         let hover = if !ready {
             "Adblock: cargando listas de filtros…".to_owned()
@@ -974,9 +1004,16 @@ fn draw_group_pill(
     let color = egui::Color32::from_rgb(group.color[0], group.color[1], group.color[2]);
     let arrow = if group.collapsed { "▸" } else { "▾" };
     let label = format!("{arrow} {} ({count})", group.name);
-    let text = egui::RichText::new(label)
-        .color(egui::Color32::from_rgb(0x15, 0x17, 0x1f))
-        .strong();
+    // Texto negro o blanco según la luminancia del color del grupo.
+    let lum = 0.299 * group.color[0] as f32
+        + 0.587 * group.color[1] as f32
+        + 0.114 * group.color[2] as f32;
+    let fg = if lum > 150.0 {
+        egui::Color32::from_rgb(0x15, 0x17, 0x1f)
+    } else {
+        egui::Color32::WHITE
+    };
+    let text = egui::RichText::new(label).color(fg).strong();
     let resp = ui.add(egui::Button::new(text).fill(color).corner_radius(6.0));
     if resp.clicked() {
         pending.push(Action::ToggleGroup(group.id));

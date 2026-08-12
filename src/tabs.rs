@@ -29,13 +29,14 @@ pub struct TabGroup {
     pub collapsed: bool,
 }
 
-/// Paleta para grupos nuevos (se cicla por orden de creación).
+/// Paleta para grupos nuevos (se cicla por orden de creación). Marca Kaze
+/// primero (morado, eléctrico, magenta), luego hues distintos para diferenciar.
 pub const GROUP_COLORS: &[[u8; 3]] = &[
-    [0x7a, 0xa2, 0xf7], // azul
+    [0x7c, 0x3a, 0xed], // kaze purple
+    [0xab, 0x55, 0xf7], // electric
+    [0xec, 0x40, 0x99], // magenta
     [0x9e, 0xce, 0x6a], // verde
     [0xe0, 0xaf, 0x68], // ámbar
-    [0xf7, 0x76, 0x8e], // rojo
-    [0xbb, 0x9a, 0xf7], // violeta
     [0x7d, 0xcf, 0xff], // cian
 ];
 
