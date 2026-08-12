@@ -40,11 +40,19 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
             .with_title("Kaze")
-            .with_icon(std::sync::Arc::new(egui::IconData {
-                rgba: kaze_bolt_rgba(128, true),
-                width: 128,
-                height: 128,
-            })),
+            .with_icon(std::sync::Arc::new(
+                logo_rgba(128)
+                    .map(|(rgba, width, height)| egui::IconData {
+                        rgba,
+                        width,
+                        height,
+                    })
+                    .unwrap_or_else(|| egui::IconData {
+                        rgba: kaze_bolt_rgba(128, true),
+                        width: 128,
+                        height: 128,
+                    }),
+            )),
         ..Default::default()
     };
     eframe::run_native(
@@ -642,7 +650,9 @@ impl KazeApp {
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         // Logo Kaze (rayo de marca) generado por código, cacheado como textura.
         if self.bolt_texture.is_none() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([48, 48], &kaze_bolt_rgba(48, false));
+            let (rgba, w, h) =
+                logo_rgba(48).unwrap_or_else(|| (kaze_bolt_rgba(48, false), 48, 48));
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
             self.bolt_texture =
                 Some(ui.ctx().load_texture("kaze-bolt", img, egui::TextureOptions::LINEAR));
         }
@@ -1229,6 +1239,17 @@ fn kaze_bolt_rgba(size: usize, with_bg: bool) -> Vec<u8> {
         }
     }
     rgba
+}
+
+/// Logo Kaze real (assets/logo.png, transparente) decodificado a RGBA cuadrado
+/// de `size`px. None si el PNG no se pudo decodificar (cae al bolt procedural).
+fn logo_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?;
+    let rgba = img
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some((rgba.into_raw(), w, h))
 }
 
 fn rect_eq(a: RECT, b: RECT) -> bool {

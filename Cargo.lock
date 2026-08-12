@@ -1743,6 +1743,7 @@ version = "0.1.0"
 dependencies = [
  "adblock",
  "eframe",
+ "image",
  "raw-window-handle",
  "rusqlite",
  "serde_json",
