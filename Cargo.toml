@@ -7,9 +7,16 @@ license = "PolyForm-Small-Business-1.0.0"
 repository = ""
 
 [dependencies]
+# default-features incluye "single-thread" (Rc, !Send) — lo quitamos para poder
+# construir el engine en un thread de fondo y compartirlo
+adblock = { version = "0.13.2", default-features = false, features = [
+    "embedded-domain-resolver",
+    "full-regex-handling",
+] }
 eframe = "0.36"
 raw-window-handle = "0.6"
 rusqlite = { version = "0.38", features = ["bundled"] }
+ureq = "3.4.0"
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

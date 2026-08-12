@@ -36,9 +36,38 @@ impl Storage {
                 last_visit_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_history_rank
-                ON history(visit_count DESC, last_visit_at DESC);",
+                ON history(visit_count DESC, last_visit_at DESC);
+            CREATE TABLE IF NOT EXISTS site_settings (
+                host        TEXT PRIMARY KEY,
+                zoom        REAL NOT NULL DEFAULT 1.0,
+                adblock_off INTEGER NOT NULL DEFAULT 0
+            );",
         )?;
         Ok(Self { conn })
+    }
+
+    /// Hosts con el adblock desactivado (whitelist).
+    pub fn load_adblock_whitelist(&self) -> std::collections::HashSet<String> {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT host FROM site_settings WHERE adblock_off = 1")
+        else {
+            return Default::default();
+        };
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0));
+        match rows {
+            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Err(_) => Default::default(),
+        }
+    }
+
+    pub fn set_site_adblock_off(&self, host: &str, off: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO site_settings (host, adblock_off) VALUES (?1, ?2)
+             ON CONFLICT(host) DO UPDATE SET adblock_off = excluded.adblock_off",
+            params![host, off as i64],
+        )?;
+        Ok(())
     }
 
     pub fn record_visit(&self, url: &str, title: &str) -> rusqlite::Result<()> {

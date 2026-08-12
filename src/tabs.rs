@@ -1,14 +1,21 @@
 //! TabManager: vec de tabs, activa, ciclo de vida de controllers.
 //! Restauración lazy: una tab restaurada no crea controller hasta activarse.
 
+use std::sync::atomic::AtomicU32;
+use std::sync::Arc;
+
 use windows::Win32::Foundation::RECT;
 
+use crate::adblock::Adblock;
 use crate::engine::{self, Engine, WebView};
 
 pub struct Tab {
     pub url: String,
     pub title: String,
     pub live: Option<WebView>,
+    /// Requests bloqueados por el adblock en esta tab (lo escribe el handler
+    /// de red, lo lee la UI para el badge).
+    pub blocked: Arc<AtomicU32>,
 }
 
 impl Tab {
@@ -17,6 +24,7 @@ impl Tab {
             url: url.to_owned(),
             title: title.to_owned(),
             live: None,
+            blocked: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -54,21 +62,22 @@ impl TabManager {
         self.tabs.get(self.active)
     }
 
-    pub fn new_tab(&mut self, engine: &Engine, bounds: RECT, url: &str) {
+    pub fn new_tab(&mut self, engine: &Engine, bounds: RECT, url: &str, adblock: &Arc<Adblock>) {
         self.tabs.push(Tab::restored(url, ""));
         let idx = self.tabs.len() - 1;
-        self.activate(idx, engine, bounds);
+        self.activate(idx, engine, bounds, adblock);
     }
 
     /// Activa la tab `idx`: crea su controller si hace falta (lazy) y ajusta visibilidades.
-    pub fn activate(&mut self, idx: usize, engine: &Engine, bounds: RECT) {
+    pub fn activate(&mut self, idx: usize, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
         if idx >= self.tabs.len() {
             return;
         }
         self.active = idx;
         if self.tabs[idx].live.is_none() {
             let url = self.tabs[idx].url.clone();
-            match engine.create_webview(bounds, &url) {
+            let counter = Arc::clone(&self.tabs[idx].blocked);
+            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter) {
                 Ok(wv) => self.tabs[idx].live = Some(wv),
                 Err(_) => return,
             }
@@ -86,7 +95,14 @@ impl TabManager {
     }
 
     /// Cierra la tab `idx`. Garantiza que siempre queda al menos una tab.
-    pub fn close(&mut self, idx: usize, engine: &Engine, bounds: RECT, home: &str) {
+    pub fn close(
+        &mut self,
+        idx: usize,
+        engine: &Engine,
+        bounds: RECT,
+        home: &str,
+        adblock: &Arc<Adblock>,
+    ) {
         if idx >= self.tabs.len() {
             return;
         }
@@ -97,7 +113,7 @@ impl TabManager {
             }
         }
         if self.tabs.is_empty() {
-            self.new_tab(engine, bounds, home);
+            self.new_tab(engine, bounds, home, adblock);
             return;
         }
         let new_active = if idx <= self.active {
@@ -106,7 +122,7 @@ impl TabManager {
             self.active
         };
         let new_active = new_active.min(self.tabs.len() - 1);
-        self.activate(new_active, engine, bounds);
+        self.activate(new_active, engine, bounds, adblock);
     }
 
     pub fn set_bounds_active(&self, bounds: RECT) {

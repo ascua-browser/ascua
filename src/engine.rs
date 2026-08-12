@@ -2,20 +2,30 @@
 //! creación de environment/controllers, helpers COM y captura de atajos
 //! de teclado dentro del WebView (AcceleratorKeyPressed). Nada de egui ni SQLite.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, ICoreWebView2, ICoreWebView2Controller,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Environment,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, WebResourceRequestedEventHandler,
 };
-use windows::core::{Error as WinError, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Error as WinError, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+
+use crate::adblock::Adblock;
 
 /// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
 /// sin esto, Ctrl+T y compañía se los come la página).
@@ -82,7 +92,13 @@ impl Engine {
         self.accel_rx.take()
     }
 
-    pub fn create_webview(&self, bounds: RECT, url: &str) -> Result<WebView, webview2_com::Error> {
+    pub fn create_webview(
+        &self,
+        bounds: RECT,
+        url: &str,
+        adblock: Arc<Adblock>,
+        blocked_counter: Arc<AtomicU32>,
+    ) -> Result<WebView, webview2_com::Error> {
         let (tx, rx) = mpsc::channel();
         let env = self.environment.clone();
         let hwnd = self.hwnd;
@@ -107,8 +123,49 @@ impl Engine {
             controller.SetIsVisible(true)?;
             controller.CoreWebView2()?
         };
+        self.hook_adblock(&core, adblock, blocked_counter)?;
         navigate(&core, url);
         Ok(WebView { controller, core })
+    }
+
+    /// Plan A del vault: WebResourceRequested intercepta cada request de red;
+    /// adblock.rs decide; bloquear = responder 403 vacío sin salir a la red.
+    fn hook_adblock(
+        &self,
+        core: &ICoreWebView2,
+        adblock: Arc<Adblock>,
+        counter: Arc<AtomicU32>,
+    ) -> Result<(), webview2_com::Error> {
+        unsafe {
+            core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
+        let env = self.environment.clone();
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
+            let (Some(webview), Some(args)) = (webview, args) else {
+                return Ok(());
+            };
+            unsafe {
+                let request = args.Request()?;
+                let mut uri_pw = PWSTR::null();
+                request.Uri(&mut uri_pw)?;
+                let uri = webview2_com::take_pwstr(uri_pw);
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut ctx)?;
+                let source = source_url(&webview);
+                if adblock.should_block(&uri, &source, context_type(ctx)) {
+                    let response =
+                        env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
+                    args.SetResponse(&response)?;
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Ok(())
+        }));
+        let mut token: i64 = 0;
+        unsafe {
+            core.add_WebResourceRequested(&handler, &mut token)?;
+        }
+        Ok(())
     }
 
     fn hook_accelerators(&self, controller: &ICoreWebView2Controller) {
@@ -156,6 +213,22 @@ impl Engine {
         unsafe {
             let _ = controller.add_AcceleratorKeyPressed(&handler, &mut token);
         }
+    }
+}
+
+/// Mapea el contexto de recurso de WebView2 al tipo que entiende adblock-rust.
+fn context_type(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match ctx {
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "document",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xhr",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xhr",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+        c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+        _ => "other",
     }
 }
 

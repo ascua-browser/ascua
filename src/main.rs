@@ -3,11 +3,14 @@
 //! Kaze — Fase 1: multi-tab + sesión + historial (panel Ctrl+H y autocompletado),
 //! atajos capturados también dentro del WebView, iconos Fluent del sistema.
 
+mod adblock;
 mod engine;
 mod storage;
 mod tabs;
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
@@ -15,6 +18,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
+use adblock::Adblock;
 use engine::{Accel, Engine};
 use storage::Storage;
 use tabs::TabManager;
@@ -115,6 +119,7 @@ struct KazeApp {
     icons_loaded: bool,
     engine: Option<Engine>,
     storage: Option<Storage>,
+    adblock: Option<Arc<Adblock>>,
     accel_rx: Option<Receiver<Accel>>,
     tabs: TabManager,
     url_input: String,
@@ -203,6 +208,17 @@ impl KazeApp {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
             return;
         };
+        match Storage::new() {
+            Ok(s) => self.storage = Some(s),
+            Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
+        }
+        let whitelist = self
+            .storage
+            .as_ref()
+            .map(|s| s.load_adblock_whitelist())
+            .unwrap_or_default();
+        self.adblock = Some(Adblock::new(whitelist));
+
         match Engine::new(hwnd) {
             Ok(mut engine) => {
                 self.accel_rx = engine.take_accel_rx();
@@ -212,10 +228,6 @@ impl KazeApp {
                 self.init_error = Some(format!("WebView2 init falló: {e}"));
                 return;
             }
-        }
-        match Storage::new() {
-            Ok(s) => self.storage = Some(s),
-            Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
         }
 
         let (mut restored, active) = self
@@ -235,9 +247,9 @@ impl KazeApp {
             right: 1200,
             bottom: 800,
         };
-        if let Some(engine) = &self.engine {
+        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
             self.tabs
-                .activate(active.min(restored.len() - 1), engine, bounds);
+                .activate(active.min(restored.len() - 1), engine, bounds, ab);
         }
         if let Some(tab) = self.tabs.active_tab() {
             self.url_input = tab.url.clone();
@@ -455,9 +467,9 @@ impl KazeApp {
                 self.toggle_history();
             }
 
-            let go_width = 44.0;
+            let reserved = 44.0 + 78.0; // botón Ir + badge adblock
             let output = egui::TextEdit::singleline(&mut self.url_input)
-                .desired_width(ui.available_width() - go_width)
+                .desired_width(ui.available_width() - reserved)
                 .hint_text("Busca o escribe una URL")
                 .show(ui);
             let resp = &output.response;
@@ -511,7 +523,51 @@ impl KazeApp {
                     pending.push(Action::Navigate);
                 }
             }
+
+            self.draw_adblock_badge(ui, pending);
         });
+    }
+
+    /// Badge 🛡: bloqueados en la tab activa; click = whitelist del sitio + recarga.
+    fn draw_adblock_badge(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let (count, host) = {
+            let tab = self.tabs.active_tab();
+            (
+                tab.map(|t| t.blocked.load(Ordering::Relaxed)).unwrap_or(0),
+                tab.and_then(|t| adblock::host_of(&t.url))
+                    .map(|h| h.to_owned()),
+            )
+        };
+        let (Some(ab), Some(host)) = (&self.adblock, host) else {
+            return;
+        };
+        let off = ab.is_whitelisted(&host);
+        let ready = ab.is_ready();
+        let text = if off {
+            "🛡 off".to_owned()
+        } else {
+            format!("🛡 {count}")
+        };
+        let rich = if off || !ready {
+            egui::RichText::new(text).weak()
+        } else {
+            egui::RichText::new(text)
+        };
+        let hover = if !ready {
+            "Adblock: cargando listas de filtros…".to_owned()
+        } else if off {
+            format!("Adblock desactivado en {host} — click para activarlo")
+        } else {
+            format!("{count} requests bloqueados en esta pestaña — click para desactivar en {host}")
+        };
+        if ui.button(rich).on_hover_text(hover).clicked() {
+            let now_off = !off;
+            ab.set_whitelisted(&host, now_off);
+            if let Some(storage) = &self.storage {
+                let _ = storage.set_site_adblock_off(&host, now_off);
+            }
+            pending.push(Action::Reload);
+        }
     }
 
     fn draw_suggestions(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
@@ -602,19 +658,19 @@ impl KazeApp {
         for action in pending {
             match action {
                 Action::NewTab => {
-                    if let Some(engine) = &self.engine {
-                        self.tabs.new_tab(engine, bounds, HOME_URL);
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.new_tab(engine, bounds, HOME_URL, ab);
                     }
                     self.focus_bar_next_frame = true;
                 }
                 Action::CloseTab(i) => {
-                    if let Some(engine) = &self.engine {
-                        self.tabs.close(i, engine, bounds, HOME_URL);
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.close(i, engine, bounds, HOME_URL, ab);
                     }
                 }
                 Action::ActivateTab(i) => {
-                    if let Some(engine) = &self.engine {
-                        self.tabs.activate(i, engine, bounds);
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.activate(i, engine, bounds, ab);
                     }
                 }
                 Action::Navigate => {
@@ -680,6 +736,12 @@ impl KazeApp {
             None => return,
         };
 
+        if outcome.url_changed {
+            // Navegación nueva: el contador del badge arranca de cero.
+            if let Some(tab) = self.tabs.active_tab() {
+                tab.blocked.store(0, Ordering::Relaxed);
+            }
+        }
         if let Some(storage) = &self.storage {
             if outcome.url_changed && url.starts_with("http") {
                 let _ = storage.record_visit(&url, &title);
