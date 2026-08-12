@@ -33,6 +33,7 @@ const ICON_REFRESH: char = '\u{E72C}';
 const ICON_CLOSE: char = '\u{E711}';
 const ICON_ADD: char = '\u{E710}';
 const ICON_HISTORY: char = '\u{E81C}';
+const ICON_SHIELD: char = '\u{EA18}';
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -543,15 +544,10 @@ impl KazeApp {
         };
         let off = ab.is_whitelisted(&host);
         let ready = ab.is_ready();
-        let text = if off {
-            "🛡 off".to_owned()
+        let icon = if off || !ready {
+            self.icon(ICON_SHIELD, "S").weak()
         } else {
-            format!("🛡 {count}")
-        };
-        let rich = if off || !ready {
-            egui::RichText::new(text).weak()
-        } else {
-            egui::RichText::new(text)
+            self.icon(ICON_SHIELD, "S")
         };
         let hover = if !ready {
             "Adblock: cargando listas de filtros…".to_owned()
@@ -560,7 +556,15 @@ impl KazeApp {
         } else {
             format!("{count} requests bloqueados en esta pestaña — click para desactivar en {host}")
         };
-        if ui.button(rich).on_hover_text(hover).clicked() {
+        let clicked = ui.button(icon).on_hover_text(&hover).clicked();
+        let count_text = if off {
+            "off".to_owned()
+        } else {
+            count.to_string()
+        };
+        ui.label(egui::RichText::new(count_text).weak().size(11.0))
+            .on_hover_text(&hover);
+        if clicked {
             let now_off = !off;
             ab.set_whitelisted(&host, now_off);
             if let Some(storage) = &self.storage {

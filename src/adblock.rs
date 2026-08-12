@@ -50,6 +50,7 @@ impl Adblock {
 
     fn load_lists(&self) {
         let dir = Self::filters_dir();
+        log_line("load_lists: inicio");
 
         let mut cached = Vec::new();
         let mut needs_fetch = false;
@@ -62,11 +63,17 @@ impl Adblock {
                         needs_fetch = true;
                     }
                     match std::fs::read_to_string(&path) {
-                        Ok(text) => cached.push(text),
+                        Ok(text) => {
+                            log_line(&format!("cache {name}: {} bytes", text.len()));
+                            cached.push(text);
+                        }
                         Err(_) => needs_fetch = true,
                     }
                 }
-                Err(_) => needs_fetch = true,
+                Err(_) => {
+                    log_line(&format!("cache {name}: no existe"));
+                    needs_fetch = true;
+                }
             }
         }
         if !cached.is_empty() {
@@ -78,11 +85,13 @@ impl Adblock {
             for (name, url) in LISTS {
                 match download(url) {
                     Ok(text) => {
+                        log_line(&format!("download {name}: OK, {} bytes", text.len()));
                         let _ = std::fs::write(dir.join(name), &text);
                         fresh.push(text);
                     }
                     // Sin red: seguir con la copia local si existe.
-                    Err(_) => {
+                    Err(e) => {
+                        log_line(&format!("download {name}: ERROR: {e}"));
                         if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
                             fresh.push(text);
                         }
@@ -93,6 +102,7 @@ impl Adblock {
                 self.build_engine(fresh);
             }
         }
+        log_line("load_lists: fin");
     }
 
     fn build_engine(&self, texts: Vec<String>) {
@@ -103,6 +113,7 @@ impl Adblock {
         let engine = Engine::new_with_filter_set(set);
         *self.engine.lock().unwrap() = Some(engine);
         self.ready.store(true, Ordering::Release);
+        log_line("engine construido y listo");
     }
 
     pub fn is_ready(&self) -> bool {
@@ -134,15 +145,50 @@ impl Adblock {
         let Some(engine) = guard.as_ref() else {
             return false;
         };
-        match Request::new(url, source_url, request_type, "GET") {
+        let verdict = match Request::new(url, source_url, request_type, "GET") {
             Ok(req) => engine.check_network_request(&req).should_block(),
             Err(_) => false,
+        };
+        if verdict {
+            log_line(&format!(
+                "BLOCK [{request_type}] {}",
+                &url[..url.len().min(120)]
+            ));
         }
+        verdict
+    }
+}
+
+fn log_line(msg: &str) {
+    use std::io::Write;
+    let dir = format!("{}\\kaze\\logs", std::env::var("APPDATA").unwrap_or_default());
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{dir}\\adblock.log"))
+    {
+        let _ = f.write_all(format!("[{ts}] {msg}\n").as_bytes());
     }
 }
 
 fn download(url: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let mut resp = ureq::get(url).call()?;
+    use ureq::tls::{RootCerts, TlsConfig};
+    // Verificador de plataforma: usa el almacén de certificados de Windows,
+    // necesario en redes corporativas con inspección TLS (CA propia).
+    let agent = ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .new_agent();
+    let mut resp = agent.get(url).call()?;
     Ok(resp.body_mut().read_to_string()?)
 }
 
