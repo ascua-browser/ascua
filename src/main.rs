@@ -681,12 +681,19 @@ impl KazeApp {
                             let text = if *selected {
                                 egui::RichText::new(label).strong()
                             } else if *suspended {
-                                // Suspendida: atenuada (su RAM está liberada).
-                                egui::RichText::new(format!("💤 {label}")).weak()
+                                // Suspendida: gris + 💤 (su RAM está liberada).
+                                egui::RichText::new(format!("💤 {label}"))
+                                    .italics()
+                                    .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
                             } else {
                                 egui::RichText::new(label)
                             };
-                            let resp = ui.selectable_label(*selected, text);
+                            let mut resp = ui.selectable_label(*selected, text);
+                            if *suspended {
+                                resp = resp.on_hover_text(
+                                    "Suspendida — liberó su RAM. Click para reanudar (estado preservado).",
+                                );
+                            }
                             if resp.clicked() && !*selected {
                                 pending.push(Action::ActivateTab(*i));
                             }
