@@ -39,7 +39,6 @@ fn display_url(url: &str) -> String {
 const ICON_BACK: char = '\u{E72B}';
 const ICON_FORWARD: char = '\u{E72A}';
 const ICON_REFRESH: char = '\u{E72C}';
-const ICON_CLOSE: char = '\u{E711}';
 const ICON_ADD: char = '\u{E710}';
 const ICON_HISTORY: char = '\u{E81C}';
 const ICON_SHIELD: char = '\u{EA18}';
@@ -47,6 +46,10 @@ const ICON_STAR: char = '\u{E734}';
 const ICON_STAR_FILLED: char = '\u{E735}';
 const ICON_FOLDER: char = '\u{E8B7}';
 const ICON_MENU: char = '\u{E700}';
+const ICON_LOCK: char = '\u{E72E}';
+const ICON_GLOBE: char = '\u{E774}';
+const ICON_INFO: char = '\u{E946}';
+const ICON_PRIVATE: char = '\u{E727}';
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -326,6 +329,14 @@ impl eframe::App for KazeApp {
             ui.colored_label(egui::Color32::RED, err);
         }
 
+        // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
+        // en el flujo llenando el área de contenido, con el WebView oculto — así
+        // nunca los tapa nada y el tabstrip/toolbar siguen operativos.
+        let overlay_open = self.show_menu || self.show_history || self.show_bookmarks;
+        if overlay_open {
+            self.draw_overlay(ui, &mut pending);
+        }
+
         // Área restante = child HWND del WebView2, en píxeles físicos.
         let content = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
@@ -335,13 +346,6 @@ impl eframe::App for KazeApp {
             right: (content.right() * ppp).round() as i32,
             bottom: (content.bottom() * ppp).round() as i32,
         };
-
-        // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
-        // sobre el área de contenido con el WebView oculto — nunca se tapan.
-        let overlay_open = self.show_menu || self.show_history || self.show_bookmarks;
-        if overlay_open {
-            self.draw_overlay(ui, content, &mut pending);
-        }
 
         self.apply_actions(pending, bounds);
 
@@ -729,7 +733,6 @@ impl KazeApp {
             })
             .collect();
         let groups = self.tabs.groups_snapshot();
-        let close_icon = self.icon(ICON_CLOSE, "x");
         let add_icon = self.icon(ICON_ADD, "+");
 
         ui.horizontal(|ui| {
@@ -769,49 +772,78 @@ impl KazeApp {
                                 continue;
                             }
 
-                            if let Some(tex) = favicon {
-                                let src = egui::load::SizedTexture::from_handle(tex);
-                                ui.add(egui::Image::new(src).fit_to_exact_size(egui::vec2(15.0, 15.0)));
-                            }
-                            // Etiqueta con 🕶 si es incógnito.
-                            let shown = if *private {
-                                format!("🕶 {label}")
-                            } else {
-                                label.clone()
-                            };
+                            // Texto de la etiqueta según estado.
                             let text = if *selected {
-                                let t = egui::RichText::new(&shown).strong();
+                                let t = egui::RichText::new(label).strong();
                                 if *private { t.color(KAZE_ELECTRIC) } else { t }
                             } else if dormant {
-                                // Dormida: gris + 💤 (no está gastando RAM).
-                                egui::RichText::new(format!("💤 {shown}"))
+                                egui::RichText::new(label)
                                     .italics()
                                     .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
                             } else if *private {
-                                egui::RichText::new(&shown)
+                                egui::RichText::new(label)
                                     .color(KAZE_ELECTRIC.linear_multiply(0.85))
                             } else {
-                                egui::RichText::new(&shown)
+                                egui::RichText::new(label)
                             };
-                            let resp = ui.selectable_label(*selected, text);
-                            if resp.clicked() && !*selected {
+                            // Pill: fondo elevado en la activa; los demás transparentes.
+                            let fill = if *selected {
+                                egui::Color32::from_rgb(0x2a, 0x25, 0x40)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            let inner = egui::Frame::new()
+                                .fill(fill)
+                                .corner_radius(7.0)
+                                .inner_margin(egui::Margin {
+                                    left: 9,
+                                    right: 5,
+                                    top: 4,
+                                    bottom: 4,
+                                })
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    // Marca de estado a la izquierda: favicon / 💤 / 🕶.
+                                    if *private {
+                                        ui.label(egui::RichText::new("🕶").size(13.0));
+                                    } else if dormant {
+                                        ui.label(
+                                            egui::RichText::new("💤")
+                                                .size(12.0)
+                                                .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82)),
+                                        );
+                                    } else if let Some(tex) = favicon {
+                                        let src = egui::load::SizedTexture::from_handle(tex);
+                                        ui.add(
+                                            egui::Image::new(src)
+                                                .fit_to_exact_size(egui::vec2(15.0, 15.0)),
+                                        );
+                                    }
+                                    let lbl = ui.add(
+                                        egui::Label::new(text)
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    let x = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("✕").size(10.0).weak(),
+                                        )
+                                        .frame(false),
+                                    );
+                                    (lbl, x)
+                                });
+                            let (lbl, x) = inner.inner;
+                            if (lbl.clicked() || inner.response.clicked()) && !*selected {
                                 pending.push(Action::ActivateTab(*i));
                             }
-                            if *selected && just_switched {
-                                resp.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            // Click derecho: abre el menú de la pestaña en el flujo
-                            // (barra desplegable), no como overlay flotante (que
-                            // el WebView nativo taparía).
-                            if resp.secondary_clicked() {
+                            if lbl.secondary_clicked() || inner.response.secondary_clicked() {
                                 pending.push(Action::OpenTabMenu(*i));
                             }
-                            if ui
-                                .small_button(close_icon.clone())
-                                .on_hover_text("Cerrar tab (Ctrl+W)")
-                                .clicked()
-                            {
+                            if x.clicked() {
                                 pending.push(Action::CloseTab(*i));
+                            }
+                            if *selected && just_switched {
+                                inner.response.scroll_to_me(Some(egui::Align::Center));
                             }
                             ui.add_space(2.0);
                         }
@@ -952,39 +984,40 @@ impl KazeApp {
         }
     }
 
-    /// Dibuja el overlay a pantalla completa (menú / historial / marcadores) sobre
-    /// el área de contenido, con el WebView oculto. Nunca lo tapa nada.
-    fn draw_overlay(&mut self, ui: &mut egui::Ui, content: egui::Rect, pending: &mut Vec<Action>) {
+    /// Dibuja el overlay a pantalla completa (menú / historial / marcadores) en el
+    /// flujo, llenando el área de contenido, con el WebView oculto.
+    fn draw_overlay(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let bg = egui::Color32::from_rgb(0x14, 0x11, 0x1e);
-        egui::Area::new(egui::Id::new("kaze_overlay"))
-            .fixed_pos(content.min)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(bg).show(ui, |ui| {
-                    ui.set_min_size(content.size());
-                    ui.set_max_size(content.size());
-                    // Columna centrada con ancho máximo (look de "página").
-                    let colw = content.width().min(880.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(22.0);
-                        ui.allocate_ui(egui::vec2(colw, content.height() - 30.0), |ui| {
-                            if self.show_menu {
-                                self.overlay_menu(ui, pending);
-                            } else if self.show_history {
-                                self.overlay_history(ui, pending);
-                            } else if self.show_bookmarks {
-                                self.overlay_bookmarks(ui, pending);
-                            }
-                        });
+        let avail = ui.available_size();
+        egui::Frame::new()
+            .fill(bg)
+            .inner_margin(egui::Margin::symmetric(0, 18))
+            .show(ui, |ui| {
+                ui.set_min_size(avail);
+                // Columna centrada con ancho máximo (look de "página").
+                let colw = avail.x.min(880.0);
+                ui.vertical_centered(|ui| {
+                    ui.allocate_ui(egui::vec2(colw, avail.y - 36.0), |ui| {
+                        if self.show_menu {
+                            self.overlay_menu(ui, pending);
+                        } else if self.show_history {
+                            self.overlay_history(ui, pending);
+                        } else if self.show_bookmarks {
+                            self.overlay_bookmarks(ui, pending);
+                        }
                     });
                 });
             });
         // Cerrar con Escape.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.show_menu = false;
-            self.show_history = false;
-            self.show_bookmarks = false;
+            self.close_overlays();
         }
+    }
+
+    fn close_overlays(&mut self) {
+        self.show_menu = false;
+        self.show_history = false;
+        self.show_bookmarks = false;
     }
 
     /// Cabecera de un overlay: título grande + botón cerrar. Devuelve true si se cerró.
@@ -1175,7 +1208,31 @@ impl KazeApp {
                 self.show_bookmarks = false;
             }
 
-            let reserved = 44.0 + 82.0 + 110.0; // Ir + badge adblock + indicador RAM
+            // Icono de seguridad del sitio (candado HTTPS / privado / globo).
+            let (sec_icon, sec_col, sec_hint) = {
+                let t = self.tabs.active_tab();
+                let is_priv = t.map(|t| t.private).unwrap_or(false);
+                let url = t.map(|t| t.url.clone()).unwrap_or_default();
+                let soft = egui::Color32::from_rgb(0x8b, 0x84, 0xa3);
+                if is_priv {
+                    (ICON_PRIVATE, KAZE_ELECTRIC, "Navegación privada")
+                } else if url.starts_with("https://") {
+                    (ICON_LOCK, soft, "Conexión segura (HTTPS)")
+                } else if url.starts_with("http://") {
+                    (ICON_INFO, KAZE_MAGENTA, "Conexión no segura (HTTP)")
+                } else {
+                    (ICON_GLOBE, soft, "")
+                }
+            };
+            let sec = ui.add(
+                egui::Label::new(self.icon(sec_icon, "*").color(sec_col))
+                    .sense(egui::Sense::hover()),
+            );
+            if sec.hovered() && !sec_hint.is_empty() {
+                self.hover_hint = sec_hint.to_owned();
+            }
+
+            let reserved = 44.0 + 82.0 + 110.0 + 20.0; // Ir + badge + RAM + candado
             let output = egui::TextEdit::singleline(&mut self.url_input)
                 .desired_width(ui.available_width() - reserved)
                 .hint_text("Busca o escribe una URL")
@@ -1369,15 +1426,24 @@ impl KazeApp {
                     ui.weak("No hay páginas en el historial.");
                 }
                 for (url, title) in &rows {
-                    let label = if title.trim().is_empty() {
-                        url.clone()
-                    } else {
-                        format!("{title}       {url}")
-                    };
-                    let r = ui.selectable_label(false, egui::RichText::new(label).size(14.0));
-                    if r.clicked() {
-                        navigate = Some(url.clone());
-                    }
+                    ui.horizontal(|ui| {
+                        let t = if title.trim().is_empty() {
+                            url.clone()
+                        } else {
+                            title.clone()
+                        };
+                        if ui
+                            .selectable_label(false, egui::RichText::new(t).size(14.0))
+                            .clicked()
+                        {
+                            navigate = Some(url.clone());
+                        }
+                        ui.label(
+                            egui::RichText::new(short_host(url))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82)),
+                        );
+                    });
                 }
             });
         if let Some(url) = navigate {
@@ -1531,6 +1597,7 @@ impl KazeApp {
                     }
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
+                    self.close_overlays();
                 }
                 Action::NewPrivateTab => {
                     if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
@@ -1538,6 +1605,7 @@ impl KazeApp {
                     }
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
+                    self.close_overlays();
                 }
                 Action::OpenInFallback => {
                     if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
@@ -1557,6 +1625,7 @@ impl KazeApp {
                         self.tabs.activate(i, engine, bounds, ab);
                     }
                     self.scroll_to_active = true;
+                    self.close_overlays();
                 }
                 Action::Navigate => {
                     self.navigate_from_input();
@@ -1995,6 +2064,13 @@ fn open_in_fallback(url: &str) {
             .args(["/C", "start", "", url])
             .spawn();
     }
+}
+
+/// Host corto de una URL para mostrar (sin esquema ni www).
+fn short_host(url: &str) -> String {
+    adblock::host_of(url)
+        .map(|h| h.to_owned())
+        .unwrap_or_else(|| url.to_owned())
 }
 
 fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {
