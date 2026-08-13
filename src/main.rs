@@ -249,6 +249,7 @@ struct KazeApp {
     favicon_seq: u64,
     tab_menu: Option<usize>,
     group_menu: Option<u32>,
+    hover_hint: String,
     suspend_after: Duration,
     adaptive: bool,
     adaptive_quality: bool,
@@ -310,12 +311,14 @@ impl eframe::App for KazeApp {
         }
 
         let mut pending: Vec<Action> = Vec::new();
+        self.hover_hint.clear();
         self.drain_accels(&mut pending);
         self.collect_shortcuts(ui, &mut pending);
         self.draw_tabstrip(ui, &mut pending);
         self.draw_tab_menu(ui, &mut pending);
         self.draw_group_menu(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
+        self.draw_hint_bar(ui);
         self.draw_suggestions(ui, &mut pending);
         self.draw_history_panel(ui, &mut pending);
         self.draw_bookmarks_panel(ui, &mut pending);
@@ -766,12 +769,7 @@ impl KazeApp {
                             } else {
                                 egui::RichText::new(label)
                             };
-                            let mut resp = ui.selectable_label(*selected, text);
-                            if dormant {
-                                resp = resp.on_hover_text(
-                                    "Inactiva — no está gastando RAM. Click para abrirla.",
-                                );
-                            }
+                            let resp = ui.selectable_label(*selected, text);
                             if resp.clicked() && !*selected {
                                 pending.push(Action::ActivateTab(*i));
                             }
@@ -930,6 +928,26 @@ impl KazeApp {
         }
     }
 
+    /// Barra de ayuda fija en el chrome (nunca sobre el WebView): muestra el hint
+    /// del control bajo el ratón. Reemplaza los tooltips flotantes, que el WebView
+    /// nativo taparía.
+    fn draw_hint_bar(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 16.0;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&self.hover_hint)
+                            .size(11.5)
+                            .color(egui::Color32::from_rgb(0x8b, 0x84, 0xa3)),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    }
+
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         // Logo Kaze (rayo de marca) generado por código, cacheado como textura.
         if self.bolt_texture.is_none() {
@@ -961,37 +979,38 @@ impl KazeApp {
             ui.add_space(6.0);
             if let Some(tex) = &bolt_tex {
                 let src = egui::load::SizedTexture::from_handle(tex);
-                let resp = ui
-                    .add(
-                        egui::Image::new(src)
-                            .fit_to_exact_size(egui::vec2(22.0, 22.0))
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text(&bolt_hover);
+                let resp = ui.add(
+                    egui::Image::new(src)
+                        .fit_to_exact_size(egui::vec2(22.0, 22.0))
+                        .sense(egui::Sense::click()),
+                );
+                if resp.hovered() {
+                    self.hover_hint = bolt_hover.replace('\n', "  ·  ");
+                }
                 if resp.clicked() {
                     pending.push(Action::NewTab);
                 }
             }
             ui.add_space(2.0);
-            if ui
-                .button(self.icon(ICON_BACK, "<"))
-                .on_hover_text("Atrás (Alt+←)")
-                .clicked()
-            {
+            let r = ui.button(self.icon(ICON_BACK, "<"));
+            if r.hovered() {
+                self.hover_hint = "Atrás (Alt+←)".to_owned();
+            }
+            if r.clicked() {
                 pending.push(Action::Back);
             }
-            if ui
-                .button(self.icon(ICON_FORWARD, ">"))
-                .on_hover_text("Adelante (Alt+→)")
-                .clicked()
-            {
+            let r = ui.button(self.icon(ICON_FORWARD, ">"));
+            if r.hovered() {
+                self.hover_hint = "Adelante (Alt+→)".to_owned();
+            }
+            if r.clicked() {
                 pending.push(Action::Forward);
             }
-            if ui
-                .button(self.icon(ICON_REFRESH, "R"))
-                .on_hover_text("Recargar (F5)")
-                .clicked()
-            {
+            let r = ui.button(self.icon(ICON_REFRESH, "R"));
+            if r.hovered() {
+                self.hover_hint = "Recargar (F5)".to_owned();
+            }
+            if r.clicked() {
                 pending.push(Action::Reload);
             }
             // Estrella: marcador de la página actual (llena si ya está guardada).
@@ -1006,24 +1025,29 @@ impl KazeApp {
             } else {
                 self.icon(ICON_STAR, "*")
             };
-            if ui
-                .button(star)
-                .on_hover_text("Guardar en marcadores (Ctrl+D)")
-                .clicked()
-            {
+            let r = ui.button(star);
+            if r.hovered() {
+                self.hover_hint = if bookmarked {
+                    "Quitar de marcadores (Ctrl+D)".to_owned()
+                } else {
+                    "Guardar en marcadores (Ctrl+D)".to_owned()
+                };
+            }
+            if r.clicked() {
                 pending.push(Action::ToggleBookmark);
             }
-            if ui
-                .button(self.icon(ICON_FOLDER, "B"))
-                .on_hover_text("Marcadores (Ctrl+Shift+B)")
-                .clicked()
-            {
+            let r = ui.button(self.icon(ICON_FOLDER, "B"));
+            if r.hovered() {
+                self.hover_hint = "Marcadores (Ctrl+Shift+B)".to_owned();
+            }
+            if r.clicked() {
                 self.toggle_bookmarks();
             }
-            let history_btn = ui
-                .button(self.icon(ICON_HISTORY, "H"))
-                .on_hover_text("Historial (Ctrl+H)");
-            if history_btn.clicked() {
+            let r = ui.button(self.icon(ICON_HISTORY, "H"));
+            if r.hovered() {
+                self.hover_hint = "Historial (Ctrl+H)".to_owned();
+            }
+            if r.clicked() {
                 self.toggle_history();
             }
 
@@ -1100,18 +1124,20 @@ impl KazeApp {
                 .size(12.5)
                 .strong();
             let quality_line = if self.adaptive_quality {
-                format!("\nCalidad de render: {:.0}%", quality_factor(self.mem_load) * 100.0)
+                format!("  ·  Calidad {:.0}%", quality_factor(self.mem_load) * 100.0)
             } else {
                 String::new()
             };
-            ui.add(egui::Label::new(chip).sense(egui::Sense::hover()))
-                .on_hover_text(format!(
-                    "{n_suspended} pestañas inactivas (no gastan RAM)\nRAM del sistema: {}%  ·  suspende tras {}s{}{}",
+            let chip_resp = ui.add(egui::Label::new(chip).sense(egui::Sense::hover()));
+            if chip_resp.hovered() {
+                self.hover_hint = format!(
+                    "{n_suspended} pestañas inactivas (no gastan RAM)  ·  RAM del sistema {}%  ·  suspende tras {}s{}{}",
                     self.mem_load,
                     self.current_threshold.as_secs(),
                     if self.adaptive { " (adaptativo)" } else { "" },
                     quality_line,
-                ));
+                );
+            }
         });
     }
 
@@ -1142,14 +1168,20 @@ impl KazeApp {
         } else {
             format!("{count} requests bloqueados en esta pestaña — click para desactivar en {host}")
         };
-        let clicked = ui.button(icon).on_hover_text(&hover).clicked();
+        let shield_resp = ui.button(icon);
+        if shield_resp.hovered() {
+            self.hover_hint = hover.clone();
+        }
+        let clicked = shield_resp.clicked();
         let count_text = if off {
             "off".to_owned()
         } else {
             count.to_string()
         };
-        ui.label(egui::RichText::new(count_text).weak().size(11.0))
-            .on_hover_text(&hover);
+        let count_resp = ui.label(egui::RichText::new(count_text).weak().size(11.0));
+        if count_resp.hovered() {
+            self.hover_hint = hover;
+        }
         if clicked {
             let now_off = !off;
             ab.set_whitelisted(&host, now_off);
@@ -1645,9 +1677,7 @@ fn draw_group_pill(
         egui::Color32::WHITE
     };
     let text = egui::RichText::new(label).color(fg).strong();
-    let resp = ui
-        .add(egui::Button::new(text).fill(color).corner_radius(6.0))
-        .on_hover_text("Click: colapsar · Click derecho: opciones");
+    let resp = ui.add(egui::Button::new(text).fill(color).corner_radius(6.0));
     if resp.clicked() {
         pending.push(Action::ToggleGroup(group.id));
     }
