@@ -247,6 +247,7 @@ struct KazeApp {
     group_name_buf: String,
     bolt_texture: Option<egui::TextureHandle>,
     favicon_seq: u64,
+    menu_open: std::cell::Cell<bool>,
     suspend_after: Duration,
     adaptive: bool,
     last_mem_check: Option<Instant>,
@@ -268,6 +269,7 @@ impl eframe::App for KazeApp {
         }
 
         self.decode_favicons(ui.ctx());
+        self.menu_open.set(false);
         // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
         let due = self
             .last_mem_check
@@ -312,6 +314,10 @@ impl eframe::App for KazeApp {
         // Reposicionar el WebView activo cada frame (barato) — evita huecos por
         // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
         self.tabs.set_bounds_active(bounds);
+        // Ocultar el WebView si hay un menú contextual abierto (lo marca
+        // draw_tabstrip): al ser ventana nativa, taparía el menú si cae sobre
+        // la página.
+        self.tabs.set_active_visible(!self.menu_open.get());
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
@@ -662,6 +668,7 @@ impl KazeApp {
         let groups = self.tabs.groups_snapshot();
         let close_icon = self.icon(ICON_CLOSE, "x");
         let add_icon = self.icon(ICON_ADD, "+");
+        let menu_flag = &self.menu_open;
 
         ui.horizontal(|ui| {
             let plus_w = 40.0;
@@ -679,7 +686,13 @@ impl KazeApp {
                                 if !shown_pill.contains(gid) {
                                     shown_pill.insert(*gid);
                                     if let Some(g) = groups.iter().find(|g| g.id == *gid) {
-                                        draw_group_pill(ui, g, count_group(&rows, *gid), pending);
+                                        draw_group_pill(
+                                            ui,
+                                            g,
+                                            count_group(&rows, *gid),
+                                            pending,
+                                            menu_flag,
+                                        );
                                     }
                                 }
                                 groups
@@ -726,7 +739,7 @@ impl KazeApp {
                             let cur_group = *group;
                             let is_suspended = *suspended;
                             let is_active = *selected;
-                            resp.context_menu(|ui| {
+                            let cm = resp.context_menu(|ui| {
                                 if !is_active {
                                     if is_suspended {
                                         if ui.button("💤 Reanudar").clicked() {
@@ -762,6 +775,9 @@ impl KazeApp {
                                     ui.close();
                                 }
                             });
+                            if cm.is_some() {
+                                menu_flag.set(true);
+                            }
                             if ui
                                 .small_button(close_icon.clone())
                                 .on_hover_text("Cerrar tab (Ctrl+W)")
@@ -892,7 +908,7 @@ impl KazeApp {
                 self.toggle_history();
             }
 
-            let reserved = 44.0 + 78.0; // botón Ir + badge adblock
+            let reserved = 44.0 + 78.0 + 72.0; // Ir + badge adblock + indicador RAM
             let output = egui::TextEdit::singleline(&mut self.url_input)
                 .desired_width(ui.available_width() - reserved)
                 .hint_text("Busca o escribe una URL")
@@ -950,6 +966,22 @@ impl KazeApp {
             }
 
             self.draw_adblock_badge(ui, pending);
+
+            // Indicador de RAM siempre visible (💤 suspendidas · % del sistema).
+            // No usa tooltip (los tooltips los taparía el WebView nativo).
+            let n_susp = self.tabs.tabs.iter().filter(|t| t.suspended).count();
+            let ram_col = if self.mem_load >= 85 {
+                KAZE_MAGENTA
+            } else if self.mem_load >= 70 {
+                KAZE_ELECTRIC
+            } else {
+                egui::Color32::from_rgb(0x6a, 0x63, 0x82)
+            };
+            ui.label(
+                egui::RichText::new(format!("💤{n_susp} · {}%", self.mem_load))
+                    .color(ram_col)
+                    .size(11.0),
+            );
         });
     }
 
@@ -1449,6 +1481,7 @@ fn draw_group_pill(
     group: &tabs::TabGroup,
     count: usize,
     pending: &mut Vec<Action>,
+    menu_flag: &std::cell::Cell<bool>,
 ) {
     let color = egui::Color32::from_rgb(group.color[0], group.color[1], group.color[2]);
     let arrow = if group.collapsed { "▸" } else { "▾" };
@@ -1468,7 +1501,7 @@ fn draw_group_pill(
         pending.push(Action::ToggleGroup(group.id));
     }
     let gid = group.id;
-    resp.context_menu(|ui| {
+    let cm = resp.context_menu(|ui| {
         if ui.button("Renombrar grupo").clicked() {
             pending.push(Action::BeginRenameGroup(gid));
             ui.close();
@@ -1490,6 +1523,9 @@ fn draw_group_pill(
             ui.close();
         }
     });
+    if cm.is_some() {
+        menu_flag.set(true);
+    }
     ui.add_space(2.0);
 }
 

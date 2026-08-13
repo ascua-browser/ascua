@@ -319,6 +319,17 @@ impl TabManager {
         }
     }
 
+    /// Muestra/oculta el WebView activo. Se usa para ocultarlo mientras hay un
+    /// popup de egui (menú, tooltip) abierto: al ser ventana nativa, el WebView
+    /// tapa cualquier overlay de egui que caiga sobre la página.
+    pub fn set_active_visible(&self, visible: bool) {
+        if let Some(wv) = self.active_tab().and_then(|t| t.live.as_ref()) {
+            unsafe {
+                let _ = wv.controller.SetIsVisible(visible);
+            }
+        }
+    }
+
     /// Sincroniza url/título de la tab activa desde el engine.
     pub fn sync_active(&mut self) -> SyncOutcome {
         let mut outcome = SyncOutcome::default();
