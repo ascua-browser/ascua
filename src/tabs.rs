@@ -237,7 +237,9 @@ impl TabManager {
         let Some(wv) = &tab.live else { return outcome };
         let url = engine::source_url(&wv.core);
         let title = engine::document_title(&wv.core);
-        if !url.is_empty() && url != tab.url {
+        // La nueva pestaña se pinta con NavigateToString → Source == "about:blank";
+        // no sobrescribir la url interna (kaze://newtab) con eso.
+        if !url.is_empty() && url != "about:blank" && url != tab.url {
             tab.url = url;
             outcome.url_changed = true;
         }

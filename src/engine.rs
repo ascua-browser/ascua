@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -30,6 +30,21 @@ use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
 use crate::adblock::Adblock;
+
+/// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
+/// con NavigateToString desde HTML embebido).
+pub const NEWTAB_URL: &str = "kaze://newtab";
+
+/// HTML de la nueva pestaña, con logo y Space Grotesk embebidos (base64).
+/// Se construye una vez.
+pub fn newtab_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| {
+        include_str!("../assets/newtab.html")
+            .replace("__LOGO__", include_str!("../assets/logo.b64").trim())
+            .replace("__FONT__", include_str!("../assets/spacegrotesk.b64").trim())
+    })
+}
 
 /// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
 /// sin esto, Ctrl+T y compañía se los come la página).
@@ -129,7 +144,11 @@ impl Engine {
         };
         self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter)?;
         self.hook_cosmetics(&core, adblock)?;
-        navigate(&core, url);
+        if url == NEWTAB_URL {
+            navigate_to_string(&core, newtab_html());
+        } else {
+            navigate(&core, url);
+        }
         Ok(WebView { controller, core })
     }
 
@@ -320,6 +339,13 @@ pub fn navigate(core: &ICoreWebView2, url: &str) {
     let h = HSTRING::from(url);
     unsafe {
         let _ = core.Navigate(PCWSTR(h.as_ptr()));
+    }
+}
+
+pub fn navigate_to_string(core: &ICoreWebView2, html: &str) {
+    let h = HSTRING::from(html);
+    unsafe {
+        let _ = core.NavigateToString(PCWSTR(h.as_ptr()));
     }
 }
 

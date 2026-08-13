@@ -23,8 +23,17 @@ use engine::{Accel, Engine};
 use storage::Storage;
 use tabs::TabManager;
 
-const HOME_URL: &str = "https://duckduckgo.com";
+const HOME_URL: &str = engine::NEWTAB_URL;
 const MAX_SUGGESTIONS: usize = 8;
+
+/// Lo que se muestra en la barra para una URL de tab (vacío en la nueva pestaña).
+fn display_url(url: &str) -> String {
+    if url == engine::NEWTAB_URL {
+        String::new()
+    } else {
+        url.to_owned()
+    }
+}
 
 // Glifos de Segoe Fluent Icons / Segoe MDL2 Assets (fuente del sistema Windows).
 const ICON_BACK: char = '\u{E72B}';
@@ -364,7 +373,7 @@ impl KazeApp {
                 .activate(active.min(restored.len() - 1), engine, bounds, ab);
         }
         if let Some(tab) = self.tabs.active_tab() {
-            self.url_input = tab.url.clone();
+            self.url_input = display_url(&tab.url);
         }
     }
 
@@ -1032,7 +1041,7 @@ impl KazeApp {
         }
 
         if !self.bar_has_focus {
-            self.url_input = url;
+            self.url_input = display_url(&url);
         }
 
         let window_title = if title.trim().is_empty() {
