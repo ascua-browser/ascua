@@ -254,6 +254,7 @@ struct KazeApp {
     tab_menu: Option<usize>,
     group_menu: Option<u32>,
     show_menu: bool,
+    perm_remember: bool,
     hover_hint: String,
     suspend_after: Duration,
     adaptive: bool,
@@ -324,6 +325,7 @@ impl eframe::App for KazeApp {
         self.draw_group_menu(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
         self.draw_hint_bar(ui);
+        self.draw_permission_prompt(ui);
         self.draw_suggestions(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
@@ -1074,6 +1076,40 @@ impl KazeApp {
             pending.push(Action::OpenInFallback);
             self.show_menu = false;
         }
+    }
+
+    /// Prompt de permiso (ubicación, cámara, micro, notificaciones): barra en el
+    /// flujo bajo la toolbar, nunca tapada por el WebView.
+    fn draw_permission_prompt(&mut self, ui: &mut egui::Ui) {
+        let pending = engine::pending_permissions();
+        let Some(req) = pending.first() else {
+            return;
+        };
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x2a, 0x25, 0x40))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("🔐").size(15.0));
+                    ui.label(
+                        egui::RichText::new(format!("{} quiere {}", req.origin, req.kind_label))
+                            .size(14.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Bloquear").clicked() {
+                            engine::resolve_permission(req.id, false, self.perm_remember);
+                        }
+                        if ui
+                            .button(egui::RichText::new("Permitir").color(KAZE_INK))
+                            .clicked()
+                        {
+                            engine::resolve_permission(req.id, true, self.perm_remember);
+                        }
+                        ui.checkbox(&mut self.perm_remember, "Recordar");
+                    });
+                });
+            });
+        ui.ctx().request_repaint();
     }
 
     /// Barra de ayuda fija en el chrome (nunca sobre el WebView): muestra el hint

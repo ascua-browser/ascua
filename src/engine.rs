@@ -2,7 +2,8 @@
 //! creación de environment/controllers, helpers COM y captura de atajos
 //! de teclado dentro del WebView (AcceleratorKeyPressed). Nada de egui ni SQLite.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,17 +16,23 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment10,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
+    ICoreWebView2Deferral, ICoreWebView2EnvironmentOptions, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    NavigationStartingEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, PermissionRequestedEventHandler, TrySuspendCompletedHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
@@ -35,7 +42,138 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ME
 /// Ranura compartida con el manejador de favicon: bytes PNG del favicon actual.
 pub type FaviconSlot = Arc<Mutex<Option<Vec<u8>>>>;
 
-use crate::adblock::Adblock;
+// ---- Permisos (geolocalización, cámara, micro, notificaciones…) ----
+// Los eventos de WebView2 corren en el hilo UI; las COM son !Send, así que la
+// cola de permisos pendientes vive en thread-locals (mismo hilo handler↔UI).
+
+struct PendingPermission {
+    id: u64,
+    kind: i32,
+    origin: String,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+thread_local! {
+    static PERM_PENDING: RefCell<Vec<PendingPermission>> = const { RefCell::new(Vec::new()) };
+    static PERM_NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static PERM_REMEMBER: RefCell<HashMap<(String, i32), bool>> = RefCell::new(HashMap::new());
+}
+
+/// Info de un permiso pendiente para mostrar el prompt en la UI.
+pub struct PermissionRequestInfo {
+    pub id: u64,
+    pub kind_label: String,
+    pub origin: String,
+}
+
+fn permission_label(kind: i32) -> String {
+    let k = COREWEBVIEW2_PERMISSION_KIND(kind);
+    if k == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+        "conocer tu ubicación"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+        "usar tu cámara"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+        "usar tu micrófono"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+        "enviarte notificaciones"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+        "leer tu portapapeles"
+    } else {
+        "acceder a una función del dispositivo"
+    }
+    .to_owned()
+}
+
+/// Permisos pendientes de resolver (para la UI).
+pub fn pending_permissions() -> Vec<PermissionRequestInfo> {
+    PERM_PENDING.with(|p| {
+        p.borrow()
+            .iter()
+            .map(|x| PermissionRequestInfo {
+                id: x.id,
+                kind_label: permission_label(x.kind),
+                origin: x.origin.clone(),
+            })
+            .collect()
+    })
+}
+
+/// Resuelve un permiso (Allow/Deny) y opcionalmente lo recuerda para ese sitio+tipo.
+pub fn resolve_permission(id: u64, allow: bool, remember: bool) {
+    PERM_PENDING.with(|p| {
+        let mut v = p.borrow_mut();
+        if let Some(pos) = v.iter().position(|x| x.id == id) {
+            let pend = v.remove(pos);
+            let state = if allow {
+                COREWEBVIEW2_PERMISSION_STATE_ALLOW
+            } else {
+                COREWEBVIEW2_PERMISSION_STATE_DENY
+            };
+            unsafe {
+                let _ = pend.args.SetState(state);
+                let _ = pend.deferral.Complete();
+            }
+            if remember {
+                PERM_REMEMBER.with(|m| {
+                    m.borrow_mut().insert((pend.origin, pend.kind), allow);
+                });
+            }
+        }
+    });
+}
+
+/// Registra el evento de permisos en un WebView. Auto-responde si ya hay una
+/// decisión recordada; si no, encola el pedido para que la UI pregunte.
+fn hook_permissions(core: &ICoreWebView2) -> Result<(), webview2_com::Error> {
+    let handler = PermissionRequestedEventHandler::create(Box::new(move |_wv, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            args.PermissionKind(&mut kind)?;
+            let mut uri_pw = PWSTR::null();
+            args.Uri(&mut uri_pw)?;
+            let uri = webview2_com::take_pwstr(uri_pw);
+            let origin = host_of(&uri).map(|h| h.to_owned()).unwrap_or(uri);
+            let kind_i = kind.0;
+
+            let remembered =
+                PERM_REMEMBER.with(|m| m.borrow().get(&(origin.clone(), kind_i)).copied());
+            if let Some(allow) = remembered {
+                let state = if allow {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                };
+                args.SetState(state)?;
+                return Ok(());
+            }
+            let deferral = args.GetDeferral()?;
+            let id = PERM_NEXT_ID.with(|c| {
+                let v = c.get();
+                c.set(v + 1);
+                v
+            });
+            PERM_PENDING.with(|p| {
+                p.borrow_mut().push(PendingPermission {
+                    id,
+                    kind: kind_i,
+                    origin,
+                    args: args.clone(),
+                    deferral,
+                });
+            });
+        }
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        core.add_PermissionRequested(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+use crate::adblock::{host_of, Adblock};
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
 /// con NavigateToString desde HTML embebido).
@@ -201,6 +339,7 @@ impl Engine {
         self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter)?;
         self.hook_cosmetics(&core, adblock)?;
         let _ = hook_favicon(&core, favicon_slot);
+        let _ = hook_permissions(&core);
         if url == NEWTAB_URL {
             navigate_to_string(&core, newtab_html());
         } else if url == PRIVATE_NEWTAB_URL {
