@@ -314,10 +314,15 @@ impl eframe::App for KazeApp {
         // Reposicionar el WebView activo cada frame (barato) — evita huecos por
         // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
         self.tabs.set_bounds_active(bounds);
-        // Ocultar el WebView si hay un menú contextual abierto (lo marca
-        // draw_tabstrip): al ser ventana nativa, taparía el menú si cae sobre
-        // la página.
-        self.tabs.set_active_visible(!self.menu_open.get());
+        // Ocultar el WebView cuando el puntero está sobre la barra superior (o hay
+        // un menú abierto): al ser ventana nativa, taparía los tooltips/menús de
+        // egui que caen sobre la página. Fuera de la barra, el WebView es visible.
+        let pointer_in_chrome = ui
+            .ctx()
+            .pointer_latest_pos()
+            .map_or(false, |p| p.y < content.top());
+        let hide_webview = self.menu_open.get() || pointer_in_chrome;
+        self.tabs.set_active_visible(!hide_webview);
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
@@ -1016,11 +1021,13 @@ impl KazeApp {
                 .color(ram_col)
                 .size(12.5)
                 .strong();
-            ui.add(
-                egui::Label::new(chip)
-                    .sense(egui::Sense::hover()),
-            )
-            .on_hover_text(&bolt_hover);
+            ui.add(egui::Label::new(chip).sense(egui::Sense::hover()))
+                .on_hover_text(format!(
+                    "{n_suspended} pestañas inactivas (no gastan RAM)\nRAM del sistema: {}%  ·  suspende tras {}s{}",
+                    self.mem_load,
+                    self.current_threshold.as_secs(),
+                    if self.adaptive { " (adaptativo)" } else { "" },
+                ));
         });
     }
 
