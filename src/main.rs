@@ -43,6 +43,9 @@ const ICON_CLOSE: char = '\u{E711}';
 const ICON_ADD: char = '\u{E710}';
 const ICON_HISTORY: char = '\u{E81C}';
 const ICON_SHIELD: char = '\u{EA18}';
+const ICON_STAR: char = '\u{E734}';
+const ICON_STAR_FILLED: char = '\u{E735}';
+const ICON_FOLDER: char = '\u{E8B7}';
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -234,6 +237,10 @@ struct KazeApp {
     suggestion_selected: Option<usize>,
     show_history: bool,
     history_query: String,
+    show_bookmarks: bool,
+    adding_folder: bool,
+    folder_name_buf: String,
+    editing_folder: Option<i64>,
     scroll_to_active: bool,
     editing_group: Option<u32>,
     group_name_buf: String,
@@ -261,6 +268,7 @@ impl eframe::App for KazeApp {
         self.draw_toolbar(ui, &mut pending);
         self.draw_suggestions(ui, &mut pending);
         self.draw_history_panel(ui, &mut pending);
+        self.draw_bookmarks_panel(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
         }
@@ -304,6 +312,12 @@ enum Action {
     RecolorGroup(u32, [u8; 3]),
     RenameGroup(u32, String),
     BeginRenameGroup(u32),
+    ToggleBookmark,
+    AddFolder(String),
+    DeleteFolder(i64),
+    RenameFolder(i64, String),
+    MoveBookmark(i64, Option<i64>),
+    DeleteBookmark(i64),
 }
 
 impl KazeApp {
@@ -396,6 +410,8 @@ impl KazeApp {
                 }
                 Accel::FocusBar => self.request_bar_focus(),
                 Accel::History => self.toggle_history(),
+                Accel::Bookmark => pending.push(Action::ToggleBookmark),
+                Accel::Bookmarks => self.toggle_bookmarks(),
                 Accel::Reload => pending.push(Action::Reload),
                 Accel::Back => pending.push(Action::Back),
                 Accel::Forward => pending.push(Action::Forward),
@@ -424,6 +440,7 @@ impl KazeApp {
     fn toggle_history(&mut self) {
         self.show_history = !self.show_history;
         if self.show_history {
+            self.show_bookmarks = false;
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -432,10 +449,52 @@ impl KazeApp {
         }
     }
 
+    fn toggle_bookmarks(&mut self) {
+        self.show_bookmarks = !self.show_bookmarks;
+        if self.show_bookmarks {
+            self.show_history = false;
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+            }
+        }
+    }
+
+    /// Añade o quita el marcador de la página activa.
+    fn toggle_current_bookmark(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        if url == engine::NEWTAB_URL || !url.starts_with("http") {
+            return;
+        }
+        if let Some(storage) = &self.storage {
+            if storage.bookmark_id(&url).is_some() {
+                let _ = storage.remove_bookmark_by_url(&url);
+            } else {
+                let _ = storage.add_bookmark(&url, &title, None);
+            }
+        }
+    }
+
     /// Atajos cuando el foco está en la UI egui (barra, paneles).
     fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let n_tabs = self.tabs.tabs.len();
         let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        let (bookmark, bookmarks) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::D),
+                i.consume_key(ctrl_shift, egui::Key::B),
+            )
+        });
+        if bookmark {
+            pending.push(Action::ToggleBookmark);
+        }
+        if bookmarks {
+            self.toggle_bookmarks();
+        }
         let (new_tab, close_tab, prev_tab, next_tab, focus_bar, history, reload_r, reload, back, forward, goto_n) =
             ui.input_mut(|i| {
                 let goto_n: Option<usize> = [
@@ -704,6 +763,32 @@ impl KazeApp {
             {
                 pending.push(Action::Reload);
             }
+            // Estrella: marcador de la página actual (llena si ya está guardada).
+            let cur_url = self.tabs.active_tab().map(|t| t.url.clone());
+            let bookmarked = cur_url
+                .as_deref()
+                .filter(|u| u.starts_with("http"))
+                .and_then(|u| self.storage.as_ref().map(|s| s.bookmark_id(u).is_some()))
+                .unwrap_or(false);
+            let star = if bookmarked {
+                self.icon(ICON_STAR_FILLED, "*").color(KAZE_ELECTRIC)
+            } else {
+                self.icon(ICON_STAR, "*")
+            };
+            if ui
+                .button(star)
+                .on_hover_text("Guardar en marcadores (Ctrl+D)")
+                .clicked()
+            {
+                pending.push(Action::ToggleBookmark);
+            }
+            if ui
+                .button(self.icon(ICON_FOLDER, "B"))
+                .on_hover_text("Marcadores (Ctrl+Shift+B)")
+                .clicked()
+            {
+                self.toggle_bookmarks();
+            }
             let history_btn = ui
                 .button(self.icon(ICON_HISTORY, "H"))
                 .on_hover_text("Historial (Ctrl+H)");
@@ -892,6 +977,137 @@ impl KazeApp {
         }
     }
 
+    fn draw_bookmarks_panel(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if !self.show_bookmarks {
+            return;
+        }
+        ui.separator();
+        let folders = self
+            .storage
+            .as_ref()
+            .map(|s| s.list_folders())
+            .unwrap_or_default();
+        let bookmarks = self
+            .storage
+            .as_ref()
+            .map(|s| s.list_bookmarks())
+            .unwrap_or_default();
+
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Marcadores").strong());
+            if ui.button("Nueva carpeta").clicked() {
+                self.adding_folder = true;
+                self.folder_name_buf.clear();
+            }
+            if ui.button("Cerrar").clicked() {
+                self.show_bookmarks = false;
+            }
+        });
+
+        if self.adding_folder {
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label("Nombre:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.folder_name_buf).desired_width(220.0),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Crear").clicked() || enter)
+                    && !self.folder_name_buf.trim().is_empty()
+                {
+                    pending.push(Action::AddFolder(self.folder_name_buf.trim().to_owned()));
+                    self.adding_folder = false;
+                }
+                if ui.button("Cancelar").clicked() {
+                    self.adding_folder = false;
+                }
+            });
+        }
+
+        egui::ScrollArea::vertical()
+            .max_height(320.0)
+            .show(ui, |ui| {
+                // Marcadores en la raíz (sin carpeta).
+                Self::draw_bookmark_rows(ui, &bookmarks, None, &folders, pending);
+                // Cada carpeta con sus marcadores.
+                for (fid, fname) in &folders {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(format!("📁 {fname}")).strong());
+                        if ui.small_button("renombrar").clicked() {
+                            self.editing_folder = Some(*fid);
+                            self.folder_name_buf = fname.clone();
+                        }
+                        if ui.small_button("borrar").clicked() {
+                            pending.push(Action::DeleteFolder(*fid));
+                        }
+                    });
+                    if self.editing_folder == Some(*fid) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.folder_name_buf)
+                                    .desired_width(200.0),
+                            );
+                            let enter =
+                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button("OK").clicked() || enter {
+                                pending.push(Action::RenameFolder(
+                                    *fid,
+                                    self.folder_name_buf.trim().to_owned(),
+                                ));
+                                self.editing_folder = None;
+                            }
+                        });
+                    }
+                    Self::draw_bookmark_rows(ui, &bookmarks, Some(*fid), &folders, pending);
+                }
+                if bookmarks.is_empty() {
+                    ui.weak("Sin marcadores. Ctrl+D o la estrella para guardar la página actual.");
+                }
+            });
+    }
+
+    /// Filas de marcadores de una carpeta (o raíz si folder=None).
+    fn draw_bookmark_rows(
+        ui: &mut egui::Ui,
+        bookmarks: &[storage::Bookmark],
+        folder: Option<i64>,
+        folders: &[(i64, String)],
+        pending: &mut Vec<Action>,
+    ) {
+        for b in bookmarks.iter().filter(|b| b.folder == folder) {
+            ui.horizontal(|ui| {
+                ui.add_space(if folder.is_some() { 16.0 } else { 4.0 });
+                let label = if b.title.trim().is_empty() {
+                    b.url.clone()
+                } else {
+                    format!("{}  —  {}", b.title, b.url)
+                };
+                if ui.selectable_label(false, label).clicked() {
+                    pending.push(Action::NavigateTo(b.url.clone()));
+                }
+                ui.menu_button("mover", |ui| {
+                    if folder.is_some() && ui.button("↑ Raíz").clicked() {
+                        pending.push(Action::MoveBookmark(b.id, None));
+                        ui.close();
+                    }
+                    for (fid, fname) in folders {
+                        if Some(*fid) != folder && ui.button(fname).clicked() {
+                            pending.push(Action::MoveBookmark(b.id, Some(*fid)));
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.small_button("✕").clicked() {
+                    pending.push(Action::DeleteBookmark(b.id));
+                }
+            });
+        }
+    }
+
     fn close_suggestions(&mut self) {
         self.suggestions_open = false;
         self.suggestions.clear();
@@ -994,6 +1210,37 @@ impl KazeApp {
                         .map(|g| g.name.clone())
                         .unwrap_or_default();
                     self.editing_group = Some(gid);
+                }
+                Action::ToggleBookmark => self.toggle_current_bookmark(),
+                Action::AddFolder(name) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.add_folder(&name);
+                    }
+                }
+                Action::DeleteFolder(id) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.remove_folder(id);
+                    }
+                    if self.editing_folder == Some(id) {
+                        self.editing_folder = None;
+                    }
+                }
+                Action::RenameFolder(id, name) => {
+                    if !name.trim().is_empty() {
+                        if let Some(s) = &self.storage {
+                            let _ = s.rename_folder(id, name.trim());
+                        }
+                    }
+                }
+                Action::MoveBookmark(id, folder) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.move_bookmark(id, folder);
+                    }
+                }
+                Action::DeleteBookmark(id) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.remove_bookmark(id);
+                    }
                 }
             }
         }

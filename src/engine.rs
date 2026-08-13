@@ -56,6 +56,8 @@ pub enum Accel {
     PrevTab,
     FocusBar,
     History,
+    Bookmark,
+    Bookmarks,
     Reload,
     Back,
     Forward,
@@ -296,6 +298,8 @@ impl Engine {
                     (true, false, 0x09) => Some(Accel::NextTab),             // Ctrl+Tab
                     (true, false, 0x4C) => Some(Accel::FocusBar),            // Ctrl+L
                     (true, false, 0x48) => Some(Accel::History),             // Ctrl+H
+                    (true, false, 0x44) => Some(Accel::Bookmark),            // Ctrl+D
+                    (true, false, 0x42) if shift => Some(Accel::Bookmarks),  // Ctrl+Shift+B
                     (true, false, 0x52) => Some(Accel::Reload),              // Ctrl+R
                     (false, false, 0x74) => Some(Accel::Reload),             // F5
                     (false, true, 0x25) => Some(Accel::Back),                // Alt+←

@@ -5,6 +5,13 @@ use rusqlite::{params, Connection};
 
 use crate::tabs::TabGroup;
 
+pub struct Bookmark {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub folder: Option<i64>,
+}
+
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -50,6 +57,17 @@ impl Storage {
                 host        TEXT PRIMARY KEY,
                 zoom        REAL NOT NULL DEFAULT 1.0,
                 adblock_off INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS bookmark_folders (
+                id   INTEGER PRIMARY KEY,
+                name TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                id         INTEGER PRIMARY KEY,
+                url        TEXT NOT NULL,
+                title      TEXT NOT NULL DEFAULT '',
+                folder_id  INTEGER REFERENCES bookmark_folders(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL
             );",
         )?;
         // Migración para DBs previas a los grupos: añade la columna si falta.
@@ -70,6 +88,100 @@ impl Storage {
             Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
             Err(_) => Default::default(),
         }
+    }
+
+    // ---- Marcadores y carpetas ----
+
+    pub fn bookmark_id(&self, url: &str) -> Option<i64> {
+        self.conn
+            .query_row("SELECT id FROM bookmarks WHERE url = ?1", params![url], |r| {
+                r.get(0)
+            })
+            .ok()
+    }
+
+    pub fn add_bookmark(&self, url: &str, title: &str, folder: Option<i64>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO bookmarks (url, title, folder_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![url, title, folder, now_epoch()],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_bookmark(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM bookmarks WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn remove_bookmark_by_url(&self, url: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM bookmarks WHERE url = ?1", params![url])?;
+        Ok(())
+    }
+
+    pub fn move_bookmark(&self, id: i64, folder: Option<i64>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE bookmarks SET folder_id = ?2 WHERE id = ?1",
+            params![id, folder],
+        )?;
+        Ok(())
+    }
+
+    /// (id, url, título, folder_id) de todos los marcadores, recientes primero.
+    pub fn list_bookmarks(&self) -> Vec<Bookmark> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, url, title, folder_id FROM bookmarks ORDER BY created_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(Bookmark {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                folder: r.get(3)?,
+            })
+        });
+        rows.map(|rs| rs.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn add_folder(&self, name: &str) -> rusqlite::Result<i64> {
+        self.conn
+            .execute("INSERT INTO bookmark_folders (name) VALUES (?1)", params![name])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_folder(&self, id: i64, name: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE bookmark_folders SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_folder(&self, id: i64) -> rusqlite::Result<()> {
+        // Los marcadores de la carpeta pasan a la raíz (folder_id = NULL).
+        self.conn.execute(
+            "UPDATE bookmarks SET folder_id = NULL WHERE folder_id = ?1",
+            params![id],
+        )?;
+        self.conn
+            .execute("DELETE FROM bookmark_folders WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_folders(&self) -> Vec<(i64, String)> {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT id, name FROM bookmark_folders ORDER BY name")
+        else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)));
+        rows.map(|rs| rs.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn set_site_adblock_off(&self, host: &str, off: bool) -> rusqlite::Result<()> {
