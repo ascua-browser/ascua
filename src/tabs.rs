@@ -3,6 +3,7 @@
 
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use windows::Win32::Foundation::RECT;
@@ -23,6 +24,10 @@ pub struct Tab {
     pub favicon_png: FaviconSlot,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
+    /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
+    pub last_active: Instant,
+    /// Si la WebView está suspendida (memoria liberada, estado preservado).
+    pub suspended: bool,
 }
 
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
@@ -55,6 +60,8 @@ impl Tab {
             blocked: Arc::new(AtomicU32::new(0)),
             favicon_png: Arc::new(Mutex::new(None)),
             favicon: None,
+            last_active: Instant::now(),
+            suspended: false,
         }
     }
 
@@ -183,6 +190,14 @@ impl TabManager {
                 Err(_) => return,
             }
         }
+        // Reanudar la pestaña activa si estaba suspendida y marcar su actividad.
+        self.tabs[idx].last_active = Instant::now();
+        if self.tabs[idx].suspended {
+            if let Some(wv) = &self.tabs[idx].live {
+                engine::resume(&wv.core);
+            }
+            self.tabs[idx].suspended = false;
+        }
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(wv) = &tab.live {
                 unsafe {
@@ -193,6 +208,27 @@ impl TabManager {
                 }
             }
         }
+    }
+
+    /// Suspende las pestañas inactivas que llevan más de `idle` sin usarse (libera
+    /// su RAM preservando estado). La activa nunca se suspende. Devuelve cuántas
+    /// se suspendieron en esta llamada.
+    pub fn tick_suspend(&mut self, idle: Duration) -> usize {
+        let active = self.active;
+        let now = Instant::now();
+        let mut n = 0;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i == active || tab.suspended {
+                continue;
+            }
+            let Some(wv) = &tab.live else { continue };
+            if now.duration_since(tab.last_active) >= idle {
+                engine::suspend(&wv.core);
+                tab.suspended = true;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Cierra la tab `idx`. Garantiza que siempre queda al menos una tab.
@@ -225,6 +261,26 @@ impl TabManager {
         };
         let new_active = new_active.min(self.tabs.len() - 1);
         self.activate(new_active, engine, bounds, adblock);
+    }
+
+    /// Crea el controller de TODAS las tabs (para benchmark de RAM multi-tab).
+    /// Deja visible solo la activa. Normalmente no se usa: el modo normal es lazy.
+    pub fn load_all(&mut self, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
+        for idx in 0..self.tabs.len() {
+            if self.tabs[idx].live.is_none() {
+                let url = self.tabs[idx].url.clone();
+                let counter = Arc::clone(&self.tabs[idx].blocked);
+                let favicon = Arc::clone(&self.tabs[idx].favicon_png);
+                if let Ok(wv) =
+                    engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon)
+                {
+                    unsafe {
+                        let _ = wv.controller.SetIsVisible(idx == self.active);
+                    }
+                    self.tabs[idx].live = Some(wv);
+                }
+            }
+        }
     }
 
     pub fn set_bounds_active(&self, bounds: RECT) {

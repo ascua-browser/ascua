@@ -18,13 +18,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_15, ICoreWebView2_2,
+    ICoreWebView2_3,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
@@ -92,11 +93,16 @@ impl Engine {
         // Flags de bajo consumo de Chromium (experimento R10): low-end-device-mode
         // recorta memoria de render/tiles; process-per-site reúsa renderers entre
         // pestañas del mismo sitio.
+        // Palanca clave de RAM multi-tab: limitar renderers hace que las pestañas
+        // compartan pocos procesos (modelo tipo Firefox) en vez del proceso-por-sitio
+        // de Chromium. process-per-site refuerza el compartir; low-end-device-mode
+        // recorta memoria de tiles/render.
+        let limit = std::env::var("KAZE_RENDERER_LIMIT").unwrap_or_else(|_| "4".to_owned());
         let options = CoreWebView2EnvironmentOptions::default();
         unsafe {
-            options.set_additional_browser_arguments(
-                "--enable-low-end-device-mode --process-per-site".to_owned(),
-            );
+            options.set_additional_browser_arguments(format!(
+                "--enable-low-end-device-mode --process-per-site --renderer-process-limit={limit}"
+            ));
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
 
@@ -415,6 +421,29 @@ pub fn navigate(core: &ICoreWebView2, url: &str) {
     let h = HSTRING::from(url);
     unsafe {
         let _ = core.Navigate(PCWSTR(h.as_ptr()));
+    }
+}
+
+/// Suspende la WebView (TrySuspend de ICoreWebView2_3): libera memoria del
+/// renderer preservando el estado (scroll, formularios). Solo funciona si la
+/// vista NO es visible — por eso se aplica a pestañas inactivas.
+pub fn suspend(core: &ICoreWebView2) {
+    let Ok(c3) = core.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+    unsafe {
+        let _ = c3.TrySuspend(&handler);
+    }
+}
+
+/// Reanuda una WebView suspendida (Resume). Instantáneo, conserva el estado.
+pub fn resume(core: &ICoreWebView2) {
+    let Ok(c3) = core.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    unsafe {
+        let _ = c3.Resume();
     }
 }
 

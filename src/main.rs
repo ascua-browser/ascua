@@ -247,6 +247,7 @@ struct KazeApp {
     group_name_buf: String,
     bolt_texture: Option<egui::TextureHandle>,
     favicon_seq: u64,
+    suspend_after: Duration,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -264,6 +265,9 @@ impl eframe::App for KazeApp {
         }
 
         self.decode_favicons(ui.ctx());
+        if self.suspend_after.as_secs() > 0 {
+            self.tabs.tick_suspend(self.suspend_after);
+        }
 
         let mut pending: Vec<Action> = Vec::new();
         self.drain_accels(&mut pending);
@@ -337,6 +341,13 @@ impl KazeApp {
 
     fn init(&mut self, frame: &eframe::Frame) {
         self.initialized = true;
+        // Suspender pestañas inactivas tras N segundos (env KAZE_SUSPEND_SECS,
+        // por defecto 5 min). Es la palanca real de RAM: lo que no miras, no gasta.
+        let secs = std::env::var("KAZE_SUSPEND_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(300);
+        self.suspend_after = Duration::from_secs(secs.max(2));
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -389,6 +400,10 @@ impl KazeApp {
         if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
             self.tabs
                 .activate(active.min(restored.len() - 1), engine, bounds, ab);
+            // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
+            if std::env::var("KAZE_LOAD_ALL").is_ok() {
+                self.tabs.load_all(engine, bounds, ab);
+            }
         }
         if let Some(tab) = self.tabs.active_tab() {
             self.url_input = display_url(&tab.url);
@@ -616,12 +631,12 @@ impl KazeApp {
         let active = self.tabs.active;
         let just_switched = self.scroll_to_active;
         self.scroll_to_active = false;
-        let rows: Vec<(usize, String, Option<u32>, bool, Option<egui::TextureHandle>)> = self
+        let rows: Vec<(usize, String, Option<u32>, bool, Option<egui::TextureHandle>, bool)> = self
             .tabs
             .tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| (i, t.label(), t.group, i == active, t.favicon.clone()))
+            .map(|(i, t)| (i, t.label(), t.group, i == active, t.favicon.clone(), t.suspended))
             .collect();
         let groups = self.tabs.groups_snapshot();
         let close_icon = self.icon(ICON_CLOSE, "x");
@@ -637,7 +652,7 @@ impl KazeApp {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
                             std::collections::HashSet::new();
-                        for (i, label, group, selected, favicon) in &rows {
+                        for (i, label, group, selected, favicon, suspended) in &rows {
                             // Pill del grupo, una vez, en su primera tab.
                             let collapsed = if let Some(gid) = group {
                                 if !shown_pill.contains(gid) {
@@ -665,6 +680,9 @@ impl KazeApp {
                             }
                             let text = if *selected {
                                 egui::RichText::new(label).strong()
+                            } else if *suspended {
+                                // Suspendida: atenuada (su RAM está liberada).
+                                egui::RichText::new(format!("💤 {label}")).weak()
                             } else {
                                 egui::RichText::new(label)
                             };
@@ -1364,10 +1382,12 @@ impl KazeApp {
 
 /// Cuenta cuántas filas pertenecen al grupo `gid`.
 fn count_group(
-    rows: &[(usize, String, Option<u32>, bool, Option<egui::TextureHandle>)],
+    rows: &[(usize, String, Option<u32>, bool, Option<egui::TextureHandle>, bool)],
     gid: u32,
 ) -> usize {
-    rows.iter().filter(|(_, _, g, _, _)| *g == Some(gid)).count()
+    rows.iter()
+        .filter(|(_, _, g, _, _, _)| *g == Some(gid))
+        .count()
 }
 
 /// Dibuja la "pill" de un grupo: color + nombre + contador. Click = colapsar;
