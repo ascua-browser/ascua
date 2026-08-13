@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -15,19 +15,23 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment, ICoreWebView2_2,
+    ICoreWebView2Environment, ICoreWebView2_15, ICoreWebView2_2,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, NavigationStartingEventHandler,
-    WebResourceRequestedEventHandler,
+    DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+
+/// Ranura compartida con el manejador de favicon: bytes PNG del favicon actual.
+pub type FaviconSlot = Arc<Mutex<Option<Vec<u8>>>>;
 
 use crate::adblock::Adblock;
 
@@ -119,6 +123,7 @@ impl Engine {
         url: &str,
         adblock: Arc<Adblock>,
         blocked_counter: Arc<AtomicU32>,
+        favicon_slot: FaviconSlot,
     ) -> Result<WebView, webview2_com::Error> {
         let (tx, rx) = mpsc::channel();
         let env = self.environment.clone();
@@ -146,6 +151,7 @@ impl Engine {
         };
         self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter)?;
         self.hook_cosmetics(&core, adblock)?;
+        let _ = hook_favicon(&core, favicon_slot);
         if url == NEWTAB_URL {
             navigate_to_string(&core, newtab_html());
         } else {
@@ -337,6 +343,55 @@ fn context_type(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
         c if c == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
         _ => "other",
     }
+}
+
+/// Favicon vía la API nativa de WebView2 (sin llamadas a terceros): al cambiar,
+/// se pide el PNG y se deja en la ranura para que la UI lo decodifique.
+fn hook_favicon(core: &ICoreWebView2, slot: FaviconSlot) -> Result<(), webview2_com::Error> {
+        let wv15: ICoreWebView2_15 = core.cast().map_err(webview2_com::Error::WindowsError)?;
+        let wv_for_get = wv15.clone();
+        let handler = FaviconChangedEventHandler::create(Box::new(move |_sender, _args| {
+            let slot = Arc::clone(&slot);
+            let completed = GetFaviconCompletedHandler::create(Box::new(move |_hr, stream| {
+                if let Some(stream) = stream {
+                    let bytes = read_stream(&stream);
+                    if !bytes.is_empty() {
+                        *slot.lock().unwrap() = Some(bytes);
+                    }
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = wv_for_get.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &completed);
+            }
+            Ok(())
+        }));
+        let mut token: i64 = 0;
+        unsafe {
+            wv15.add_FaviconChanged(&handler, &mut token)?;
+        }
+        Ok(())
+}
+
+/// Lee un IStream COM completo a un vector de bytes.
+fn read_stream(stream: &IStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let mut read: u32 = 0;
+        unsafe {
+            let _ = stream.Read(
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                buf.len() as u32,
+                Some(&mut read),
+            );
+        }
+        if read == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..read as usize]);
+    }
+    out
 }
 
 pub fn navigate(core: &ICoreWebView2, url: &str) {

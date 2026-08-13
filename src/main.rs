@@ -175,6 +175,7 @@ fn load_fonts(ctx: &egui::Context) -> bool {
 // Paleta de marca Kaze (brand book) — dirección "Voltage".
 const KAZE_PURPLE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x3a, 0xed);
 const KAZE_ELECTRIC: egui::Color32 = egui::Color32::from_rgb(0xab, 0x55, 0xf7);
+const KAZE_MAGENTA: egui::Color32 = egui::Color32::from_rgb(0xec, 0x40, 0x99);
 const KAZE_INDIGO: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1b, 0x2e);
 const KAZE_INK: egui::Color32 = egui::Color32::from_rgb(0xec, 0xe9, 0xf6);
 
@@ -245,6 +246,7 @@ struct KazeApp {
     editing_group: Option<u32>,
     group_name_buf: String,
     bolt_texture: Option<egui::TextureHandle>,
+    favicon_seq: u64,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -260,6 +262,8 @@ impl eframe::App for KazeApp {
         if !self.initialized {
             self.init(frame);
         }
+
+        self.decode_favicons(ui.ctx());
 
         let mut pending: Vec<Action> = Vec::new();
         self.drain_accels(&mut pending);
@@ -584,6 +588,26 @@ impl KazeApp {
         }
     }
 
+    /// Decodifica los favicons PNG que dejó WebView2 a texturas egui (una vez por cambio).
+    fn decode_favicons(&mut self, ctx: &egui::Context) {
+        for tab in self.tabs.tabs.iter_mut() {
+            let png = tab.favicon_png.lock().unwrap().take();
+            let Some(png) = png else { continue };
+            if let Ok(img) = image::load_from_memory(&png) {
+                let rgba = img
+                    .resize_exact(32, 32, image::imageops::FilterType::Triangle)
+                    .to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([32, 32], rgba.as_raw());
+                self.favicon_seq += 1;
+                tab.favicon = Some(ctx.load_texture(
+                    format!("fav-{}", self.favicon_seq),
+                    ci,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+    }
+
     fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         ui.add_space(4.0);
 
@@ -592,12 +616,12 @@ impl KazeApp {
         let active = self.tabs.active;
         let just_switched = self.scroll_to_active;
         self.scroll_to_active = false;
-        let rows: Vec<(usize, String, Option<u32>, bool)> = self
+        let rows: Vec<(usize, String, Option<u32>, bool, Option<egui::TextureHandle>)> = self
             .tabs
             .tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| (i, t.label(), t.group, i == active))
+            .map(|(i, t)| (i, t.label(), t.group, i == active, t.favicon.clone()))
             .collect();
         let groups = self.tabs.groups_snapshot();
         let close_icon = self.icon(ICON_CLOSE, "x");
@@ -613,7 +637,7 @@ impl KazeApp {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
                             std::collections::HashSet::new();
-                        for (i, label, group, selected) in &rows {
+                        for (i, label, group, selected, favicon) in &rows {
                             // Pill del grupo, una vez, en su primera tab.
                             let collapsed = if let Some(gid) = group {
                                 if !shown_pill.contains(gid) {
@@ -635,6 +659,10 @@ impl KazeApp {
                                 continue;
                             }
 
+                            if let Some(tex) = favicon {
+                                let src = egui::load::SizedTexture::from_handle(tex);
+                                ui.add(egui::Image::new(src).fit_to_exact_size(egui::vec2(15.0, 15.0)));
+                            }
                             let text = if *selected {
                                 egui::RichText::new(label).strong()
                             } else {
@@ -875,7 +903,7 @@ impl KazeApp {
         let icon = if off || !ready {
             self.icon(ICON_SHIELD, "S").weak()
         } else {
-            self.icon(ICON_SHIELD, "S").color(KAZE_ELECTRIC)
+            self.icon(ICON_SHIELD, "S").color(KAZE_MAGENTA)
         };
         let hover = if !ready {
             "Adblock: cargando listas de filtros…".to_owned()
@@ -1335,8 +1363,11 @@ impl KazeApp {
 }
 
 /// Cuenta cuántas filas pertenecen al grupo `gid`.
-fn count_group(rows: &[(usize, String, Option<u32>, bool)], gid: u32) -> usize {
-    rows.iter().filter(|(_, _, g, _)| *g == Some(gid)).count()
+fn count_group(
+    rows: &[(usize, String, Option<u32>, bool, Option<egui::TextureHandle>)],
+    gid: u32,
+) -> usize {
+    rows.iter().filter(|(_, _, g, _, _)| *g == Some(gid)).count()
 }
 
 /// Dibuja la "pill" de un grupo: color + nombre + contador. Click = colapsar;

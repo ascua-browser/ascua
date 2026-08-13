@@ -2,12 +2,13 @@
 //! Restauración lazy: una tab restaurada no crea controller hasta activarse.
 
 use std::sync::atomic::AtomicU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use eframe::egui;
 use windows::Win32::Foundation::RECT;
 
 use crate::adblock::Adblock;
-use crate::engine::{self, Engine, WebView};
+use crate::engine::{self, Engine, FaviconSlot, WebView};
 
 pub struct Tab {
     pub url: String,
@@ -18,6 +19,10 @@ pub struct Tab {
     /// Requests bloqueados por el adblock en esta tab (lo escribe el handler
     /// de red, lo lee la UI para el badge).
     pub blocked: Arc<AtomicU32>,
+    /// Bytes PNG del favicon dejados por el handler de WebView2 (los decodifica la UI).
+    pub favicon_png: FaviconSlot,
+    /// Favicon ya decodificado como textura egui.
+    pub favicon: Option<egui::TextureHandle>,
 }
 
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
@@ -48,6 +53,8 @@ impl Tab {
             live: None,
             group: None,
             blocked: Arc::new(AtomicU32::new(0)),
+            favicon_png: Arc::new(Mutex::new(None)),
+            favicon: None,
         }
     }
 
@@ -170,7 +177,8 @@ impl TabManager {
         if self.tabs[idx].live.is_none() {
             let url = self.tabs[idx].url.clone();
             let counter = Arc::clone(&self.tabs[idx].blocked);
-            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter) {
+            let favicon = Arc::clone(&self.tabs[idx].favicon_png);
+            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon) {
                 Ok(wv) => self.tabs[idx].live = Some(wv),
                 Err(_) => return,
             }
