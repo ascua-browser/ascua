@@ -210,6 +210,34 @@ impl TabManager {
         }
     }
 
+    /// Suspende manualmente una pestaña (click derecho → dormir). No la activa.
+    pub fn suspend_tab(&mut self, idx: usize) {
+        if idx == self.active {
+            return; // la activa es visible; TrySuspend fallaría
+        }
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if !tab.suspended {
+                if let Some(wv) = &tab.live {
+                    engine::suspend(&wv.core);
+                    tab.suspended = true;
+                }
+            }
+        }
+    }
+
+    /// Reanuda manualmente una pestaña suspendida (sin activarla).
+    pub fn resume_tab(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if tab.suspended {
+                if let Some(wv) = &tab.live {
+                    engine::resume(&wv.core);
+                }
+                tab.suspended = false;
+                tab.last_active = Instant::now();
+            }
+        }
+    }
+
     /// Suspende las pestañas inactivas que llevan más de `idle` sin usarse (libera
     /// su RAM preservando estado). La activa nunca se suspende. Devuelve cuántas
     /// se suspendieron en esta llamada.

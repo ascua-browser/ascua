@@ -252,7 +252,6 @@ struct KazeApp {
     last_mem_check: Option<Instant>,
     mem_load: u32,
     current_threshold: Duration,
-    last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
     init_error: Option<String>,
@@ -310,10 +309,9 @@ impl eframe::App for KazeApp {
 
         self.apply_actions(pending, bounds);
 
-        if self.last_bounds.map(|b| !rect_eq(b, bounds)).unwrap_or(true) {
-            self.tabs.set_bounds_active(bounds);
-            self.last_bounds = Some(bounds);
-        }
+        // Reposicionar el WebView activo cada frame (barato) — evita huecos por
+        // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
+        self.tabs.set_bounds_active(bounds);
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
@@ -343,6 +341,8 @@ enum Action {
     RenameFolder(i64, String),
     MoveBookmark(i64, Option<i64>),
     DeleteBookmark(i64),
+    SuspendTab(usize),
+    ResumeTab(usize),
 }
 
 impl KazeApp {
@@ -721,10 +721,24 @@ impl KazeApp {
                             if *selected && just_switched {
                                 resp.scroll_to_me(Some(egui::Align::Center));
                             }
-                            // Menú contextual (click derecho) para agrupar.
+                            // Menú contextual (click derecho) para agrupar/suspender.
                             let idx = *i;
                             let cur_group = *group;
+                            let is_suspended = *suspended;
+                            let is_active = *selected;
                             resp.context_menu(|ui| {
+                                if !is_active {
+                                    if is_suspended {
+                                        if ui.button("💤 Reanudar").clicked() {
+                                            pending.push(Action::ResumeTab(idx));
+                                            ui.close();
+                                        }
+                                    } else if ui.button("💤 Suspender (liberar RAM)").clicked() {
+                                        pending.push(Action::SuspendTab(idx));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                }
                                 if ui.button("Nuevo grupo con esta pestaña").clicked() {
                                     pending.push(Action::NewGroup(idx));
                                     ui.close();
@@ -1324,6 +1338,8 @@ impl KazeApp {
                         let _ = s.remove_bookmark(id);
                     }
                 }
+                Action::SuspendTab(i) => self.tabs.suspend_tab(i),
+                Action::ResumeTab(i) => self.tabs.resume_tab(i),
             }
         }
     }
@@ -1624,10 +1640,6 @@ fn adaptive_threshold(base: Duration, load: u32) -> Duration {
         _ => 5,                        // crítico: suspender casi ya
     };
     Duration::from_secs(secs)
-}
-
-fn rect_eq(a: RECT, b: RECT) -> bool {
-    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
 }
 
 fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {
