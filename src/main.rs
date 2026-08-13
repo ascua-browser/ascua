@@ -28,7 +28,7 @@ const MAX_SUGGESTIONS: usize = 8;
 
 /// Lo que se muestra en la barra para una URL de tab (vacío en la nueva pestaña).
 fn display_url(url: &str) -> String {
-    if url == engine::NEWTAB_URL {
+    if url == engine::NEWTAB_URL || url == engine::PRIVATE_NEWTAB_URL {
         String::new()
     } else {
         url.to_owned()
@@ -46,6 +46,7 @@ const ICON_SHIELD: char = '\u{EA18}';
 const ICON_STAR: char = '\u{E734}';
 const ICON_STAR_FILLED: char = '\u{E735}';
 const ICON_FOLDER: char = '\u{E8B7}';
+const ICON_MENU: char = '\u{E700}';
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -249,6 +250,7 @@ struct KazeApp {
     favicon_seq: u64,
     tab_menu: Option<usize>,
     group_menu: Option<u32>,
+    show_menu: bool,
     hover_hint: String,
     suspend_after: Duration,
     adaptive: bool,
@@ -319,6 +321,7 @@ impl eframe::App for KazeApp {
         self.draw_group_menu(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
         self.draw_hint_bar(ui);
+        self.draw_main_menu(ui, &mut pending);
         self.draw_suggestions(ui, &mut pending);
         self.draw_history_panel(ui, &mut pending);
         self.draw_bookmarks_panel(ui, &mut pending);
@@ -352,6 +355,8 @@ impl eframe::App for KazeApp {
 
 enum Action {
     NewTab,
+    NewPrivateTab,
+    OpenInFallback,
     CloseTab(usize),
     ActivateTab(usize),
     Navigate,
@@ -477,6 +482,7 @@ impl KazeApp {
         for accel in accels {
             match accel {
                 Accel::NewTab => pending.push(Action::NewTab),
+                Accel::NewPrivate => pending.push(Action::NewPrivateTab),
                 Accel::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
                 Accel::NextTab if n_tabs > 0 => {
                     pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
@@ -561,10 +567,11 @@ impl KazeApp {
     fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let n_tabs = self.tabs.tabs.len();
         let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
-        let (bookmark, bookmarks) = ui.input_mut(|i| {
+        let (bookmark, bookmarks, private) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::D),
                 i.consume_key(ctrl_shift, egui::Key::B),
+                i.consume_key(ctrl_shift, egui::Key::N),
             )
         });
         if bookmark {
@@ -572,6 +579,9 @@ impl KazeApp {
         }
         if bookmarks {
             self.toggle_bookmarks();
+        }
+        if private {
+            pending.push(Action::NewPrivateTab);
         }
         let (new_tab, close_tab, prev_tab, next_tab, focus_bar, history, reload_r, reload, back, forward, goto_n) =
             ui.input_mut(|i| {
@@ -690,13 +700,14 @@ impl KazeApp {
         let active = self.tabs.active;
         let just_switched = self.scroll_to_active;
         self.scroll_to_active = false;
-        // (idx, label, group, selected, favicon, suspended, loaded)
+        // (idx, label, group, selected, favicon, suspended, loaded, private)
         let rows: Vec<(
             usize,
             String,
             Option<u32>,
             bool,
             Option<egui::TextureHandle>,
+            bool,
             bool,
             bool,
         )> = self
@@ -713,6 +724,7 @@ impl KazeApp {
                     t.favicon.clone(),
                     t.suspended,
                     t.live.is_some(),
+                    t.private,
                 )
             })
             .collect();
@@ -730,7 +742,9 @@ impl KazeApp {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
                             std::collections::HashSet::new();
-                        for (i, label, group, selected, favicon, suspended, loaded) in &rows {
+                        for (i, label, group, selected, favicon, suspended, loaded, private) in
+                            &rows
+                        {
                             // Dormida = suspendida O nunca cargada (lazy): en ambos
                             // casos no gasta RAM, así que se muestra igual (gris/💤).
                             let dormant = *suspended || !*loaded;
@@ -759,15 +773,25 @@ impl KazeApp {
                                 let src = egui::load::SizedTexture::from_handle(tex);
                                 ui.add(egui::Image::new(src).fit_to_exact_size(egui::vec2(15.0, 15.0)));
                             }
+                            // Etiqueta con 🕶 si es incógnito.
+                            let shown = if *private {
+                                format!("🕶 {label}")
+                            } else {
+                                label.clone()
+                            };
                             let text = if *selected {
-                                egui::RichText::new(label).strong()
+                                let t = egui::RichText::new(&shown).strong();
+                                if *private { t.color(KAZE_ELECTRIC) } else { t }
                             } else if dormant {
                                 // Dormida: gris + 💤 (no está gastando RAM).
-                                egui::RichText::new(format!("💤 {label}"))
+                                egui::RichText::new(format!("💤 {shown}"))
                                     .italics()
                                     .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
+                            } else if *private {
+                                egui::RichText::new(&shown)
+                                    .color(KAZE_ELECTRIC.linear_multiply(0.85))
                             } else {
-                                egui::RichText::new(label)
+                                egui::RichText::new(&shown)
                             };
                             let resp = ui.selectable_label(*selected, text);
                             if resp.clicked() && !*selected {
@@ -928,6 +952,48 @@ impl KazeApp {
         }
     }
 
+    /// Menú principal (≡) en el flujo — nunca lo tapa el WebView.
+    fn draw_main_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if !self.show_menu {
+            return;
+        }
+        let mut close = false;
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("＋ Nueva pestaña").clicked() {
+                        pending.push(Action::NewTab);
+                        close = true;
+                    }
+                    if ui.button("🕶 Nueva pestaña incógnito").clicked() {
+                        pending.push(Action::NewPrivateTab);
+                        close = true;
+                    }
+                    ui.separator();
+                    if ui.button("☆ Marcadores").clicked() {
+                        self.show_menu = false;
+                        self.toggle_bookmarks();
+                    }
+                    if ui.button("🕘 Historial").clicked() {
+                        self.show_menu = false;
+                        self.toggle_history();
+                    }
+                    ui.separator();
+                    if ui.button("↗ Abrir en Brave").clicked() {
+                        pending.push(Action::OpenInFallback);
+                        close = true;
+                    }
+                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.show_menu = false;
+        }
+    }
+
     /// Barra de ayuda fija en el chrome (nunca sobre el WebView): muestra el hint
     /// del control bajo el ratón. Reemplaza los tooltips flotantes, que el WebView
     /// nativo taparía.
@@ -1049,6 +1115,15 @@ impl KazeApp {
             }
             if r.clicked() {
                 self.toggle_history();
+            }
+            let r = ui.button(self.icon(ICON_MENU, "≡"));
+            if r.hovered() {
+                self.hover_hint = "Menú".to_owned();
+            }
+            if r.clicked() {
+                self.show_menu = !self.show_menu;
+                self.show_history = false;
+                self.show_bookmarks = false;
             }
 
             let reserved = 44.0 + 82.0 + 110.0; // Ir + badge adblock + indicador RAM
@@ -1417,6 +1492,20 @@ impl KazeApp {
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
                 }
+                Action::NewPrivateTab => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.new_private_tab(engine, bounds, ab);
+                    }
+                    self.focus_bar_next_frame = true;
+                    self.scroll_to_active = true;
+                }
+                Action::OpenInFallback => {
+                    if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
+                        if url.starts_with("http") {
+                            open_in_fallback(&url);
+                        }
+                    }
+                }
                 Action::CloseTab(i) => {
                     if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
                         self.tabs.close(i, engine, bounds, HOME_URL, ab);
@@ -1583,10 +1672,12 @@ impl KazeApp {
                 tab.blocked.store(0, Ordering::Relaxed);
             }
         }
+        // Las pestañas de incógnito NO se registran en el historial.
+        let private = self.tabs.active_tab().map(|t| t.private).unwrap_or(false);
         if let Some(storage) = &self.storage {
-            if outcome.url_changed && url.starts_with("http") {
+            if !private && outcome.url_changed && url.starts_with("http") {
                 let _ = storage.record_visit(&url, &title);
-            } else if outcome.title_changed && url.starts_with("http") {
+            } else if !private && outcome.title_changed && url.starts_with("http") {
                 let _ = storage.update_title(&url, &title);
             }
         }
@@ -1608,12 +1699,13 @@ impl KazeApp {
 
     fn persist_session_if_changed(&mut self) {
         let snapshot_tabs = self.tabs.snapshot();
+        let active_idx = self.tabs.active_snapshot_index();
         let groups = self.tabs.groups_snapshot();
         // La clave incluye urls, grupo por tab, y estado de grupos: cualquier
         // cambio (mover a grupo, colapsar, renombrar) dispara el guardado.
         let key = format!(
             "{}|{}|{}",
-            self.tabs.active,
+            active_idx,
             snapshot_tabs
                 .iter()
                 .map(|(u, _, g)| format!("{u}#{g:?}"))
@@ -1628,7 +1720,7 @@ impl KazeApp {
         if key != self.last_session_snapshot {
             if let Some(storage) = &mut self.storage {
                 if storage
-                    .save_session(&snapshot_tabs, self.tabs.active, &groups)
+                    .save_session(&snapshot_tabs, active_idx, &groups)
                     .is_ok()
                 {
                     self.last_session_snapshot = key;
@@ -1648,11 +1740,12 @@ fn count_group(
         Option<egui::TextureHandle>,
         bool,
         bool,
+        bool,
     )],
     gid: u32,
 ) -> usize {
     rows.iter()
-        .filter(|(_, _, g, _, _, _, _)| *g == Some(gid))
+        .filter(|(_, _, g, _, _, _, _, _)| *g == Some(gid))
         .count()
 }
 
@@ -1845,6 +1938,23 @@ fn adaptive_threshold(base: Duration, load: u32) -> Duration {
         _ => 5,                        // crítico: suspender casi ya
     };
     Duration::from_secs(secs)
+}
+
+/// Abre una URL en Brave si está instalado, si no en el navegador por defecto.
+fn open_in_fallback(url: &str) {
+    let brave = [
+        "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        "C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+    ]
+    .iter()
+    .find(|p| std::path::Path::new(p).exists());
+    if let Some(brave) = brave {
+        let _ = std::process::Command::new(brave).arg(url).spawn();
+    } else {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
 }
 
 fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {

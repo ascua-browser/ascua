@@ -17,8 +17,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
+    ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment10,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -40,6 +40,8 @@ use crate::adblock::Adblock;
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
 /// con NavigateToString desde HTML embebido).
 pub const NEWTAB_URL: &str = "kaze://newtab";
+/// URL interna de la nueva pestaña privada (incógnito).
+pub const PRIVATE_NEWTAB_URL: &str = "kaze://private";
 
 /// HTML de la nueva pestaña, con logo y Space Grotesk embebidos (base64).
 /// Se construye una vez.
@@ -52,11 +54,21 @@ pub fn newtab_html() -> &'static str {
     })
 }
 
+/// HTML de la nueva pestaña privada (modo incógnito).
+pub fn private_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| {
+        include_str!("../assets/private.html")
+            .replace("__FONT__", include_str!("../assets/spacegrotesk.b64").trim())
+    })
+}
+
 /// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
 /// sin esto, Ctrl+T y compañía se los come la página).
 #[derive(Clone, Copy, Debug)]
 pub enum Accel {
     NewTab,
+    NewPrivate,
     CloseTab,
     NextTab,
     PrevTab,
@@ -147,14 +159,28 @@ impl Engine {
         adblock: Arc<Adblock>,
         blocked_counter: Arc<AtomicU32>,
         favicon_slot: FaviconSlot,
+        private: bool,
     ) -> Result<WebView, webview2_com::Error> {
         let (tx, rx) = mpsc::channel();
         let env = self.environment.clone();
         let hwnd = self.hwnd;
         CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
-                env.CreateCoreWebView2Controller(hwnd, &handler)
-                    .map_err(Into::into)
+                if private {
+                    // Incógnito real: controller en modo InPrivate (WebView2 no
+                    // persiste cookies/historial/caché). Requiere Environment10.
+                    let env10: ICoreWebView2Environment10 = env
+                        .cast()
+                        .map_err(webview2_com::Error::WindowsError)?;
+                    let options = env10.CreateCoreWebView2ControllerOptions()?;
+                    options.SetIsInPrivateModeEnabled(true)?;
+                    env10
+                        .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
+                        .map_err(Into::into)
+                } else {
+                    env.CreateCoreWebView2Controller(hwnd, &handler)
+                        .map_err(Into::into)
+                }
             }),
             Box::new(move |error_code, controller| {
                 error_code?;
@@ -177,6 +203,8 @@ impl Engine {
         let _ = hook_favicon(&core, favicon_slot);
         if url == NEWTAB_URL {
             navigate_to_string(&core, newtab_html());
+        } else if url == PRIVATE_NEWTAB_URL {
+            navigate_to_string(&core, private_html());
         } else {
             navigate(&core, url);
         }
@@ -321,6 +349,7 @@ impl Engine {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
 
                 let accel = match (ctrl, alt, vk) {
+                    (true, false, 0x4E) if shift => Some(Accel::NewPrivate),  // Ctrl+Shift+N
                     (true, false, 0x54) => Some(Accel::NewTab),              // Ctrl+T
                     (true, false, 0x57) => Some(Accel::CloseTab),            // Ctrl+W
                     (true, false, 0x09) if shift => Some(Accel::PrevTab),    // Ctrl+Shift+Tab

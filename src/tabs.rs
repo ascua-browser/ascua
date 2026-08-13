@@ -28,6 +28,8 @@ pub struct Tab {
     pub last_active: Instant,
     /// Si la WebView está suspendida (memoria liberada, estado preservado).
     pub suspended: bool,
+    /// Pestaña de incógnito (WebView2 InPrivate; no se registra en historial).
+    pub private: bool,
 }
 
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
@@ -62,6 +64,7 @@ impl Tab {
             favicon: None,
             last_active: Instant::now(),
             suspended: false,
+            private: false,
         }
     }
 
@@ -108,6 +111,15 @@ impl TabManager {
         self.tabs.push(Tab::restored(url, ""));
         let idx = self.tabs.len() - 1;
         self.tabs[idx].group = inherit;
+        self.activate(idx, engine, bounds, adblock);
+    }
+
+    /// Nueva pestaña de incógnito (WebView2 InPrivate). No hereda grupo.
+    pub fn new_private_tab(&mut self, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
+        let mut tab = Tab::restored(engine::PRIVATE_NEWTAB_URL, "");
+        tab.private = true;
+        self.tabs.push(tab);
+        let idx = self.tabs.len() - 1;
         self.activate(idx, engine, bounds, adblock);
     }
 
@@ -185,7 +197,9 @@ impl TabManager {
             let url = self.tabs[idx].url.clone();
             let counter = Arc::clone(&self.tabs[idx].blocked);
             let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon) {
+            let private = self.tabs[idx].private;
+            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon, private)
+            {
                 Ok(wv) => self.tabs[idx].live = Some(wv),
                 Err(_) => return,
             }
@@ -299,9 +313,15 @@ impl TabManager {
                 let url = self.tabs[idx].url.clone();
                 let counter = Arc::clone(&self.tabs[idx].blocked);
                 let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-                if let Ok(wv) =
-                    engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon)
-                {
+                let private = self.tabs[idx].private;
+                if let Ok(wv) = engine.create_webview(
+                    bounds,
+                    &url,
+                    Arc::clone(adblock),
+                    counter,
+                    favicon,
+                    private,
+                ) {
                     unsafe {
                         let _ = wv.controller.SetIsVisible(idx == self.active);
                     }
@@ -364,12 +384,22 @@ impl TabManager {
         outcome
     }
 
-    /// Snapshot (url, título, group_id) por tab, para persistir sesión.
+    /// Snapshot (url, título, group_id) por tab, para persistir sesión. Excluye
+    /// las pestañas de incógnito (no deben sobrevivir a un reinicio).
     pub fn snapshot(&self) -> Vec<(String, String, Option<u32>)> {
         self.tabs
             .iter()
+            .filter(|t| !t.private)
             .map(|t| (t.url.clone(), t.title.clone(), t.group))
             .collect()
+    }
+
+    /// Índice de la pestaña activa dentro del snapshot (que excluye incógnito).
+    pub fn active_snapshot_index(&self) -> usize {
+        if self.active_tab().map(|t| t.private).unwrap_or(false) {
+            return 0;
+        }
+        self.tabs.iter().take(self.active).filter(|t| !t.private).count()
     }
 
     pub fn groups_snapshot(&self) -> Vec<TabGroup> {
