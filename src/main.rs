@@ -658,12 +658,31 @@ impl KazeApp {
         let active = self.tabs.active;
         let just_switched = self.scroll_to_active;
         self.scroll_to_active = false;
-        let rows: Vec<(usize, String, Option<u32>, bool, Option<egui::TextureHandle>, bool)> = self
+        // (idx, label, group, selected, favicon, suspended, loaded)
+        let rows: Vec<(
+            usize,
+            String,
+            Option<u32>,
+            bool,
+            Option<egui::TextureHandle>,
+            bool,
+            bool,
+        )> = self
             .tabs
             .tabs
             .iter()
             .enumerate()
-            .map(|(i, t)| (i, t.label(), t.group, i == active, t.favicon.clone(), t.suspended))
+            .map(|(i, t)| {
+                (
+                    i,
+                    t.label(),
+                    t.group,
+                    i == active,
+                    t.favicon.clone(),
+                    t.suspended,
+                    t.live.is_some(),
+                )
+            })
             .collect();
         let groups = self.tabs.groups_snapshot();
         let close_icon = self.icon(ICON_CLOSE, "x");
@@ -680,7 +699,10 @@ impl KazeApp {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
                             std::collections::HashSet::new();
-                        for (i, label, group, selected, favicon, suspended) in &rows {
+                        for (i, label, group, selected, favicon, suspended, loaded) in &rows {
+                            // Dormida = suspendida O nunca cargada (lazy): en ambos
+                            // casos no gasta RAM, así que se muestra igual (gris/💤).
+                            let dormant = *suspended || !*loaded;
                             // Pill del grupo, una vez, en su primera tab.
                             let collapsed = if let Some(gid) = group {
                                 if !shown_pill.contains(gid) {
@@ -714,8 +736,8 @@ impl KazeApp {
                             }
                             let text = if *selected {
                                 egui::RichText::new(label).strong()
-                            } else if *suspended {
-                                // Suspendida: gris + 💤 (su RAM está liberada).
+                            } else if dormant {
+                                // Dormida: gris + 💤 (no está gastando RAM).
                                 egui::RichText::new(format!("💤 {label}"))
                                     .italics()
                                     .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
@@ -723,9 +745,9 @@ impl KazeApp {
                                 egui::RichText::new(label)
                             };
                             let mut resp = ui.selectable_label(*selected, text);
-                            if *suspended {
+                            if dormant {
                                 resp = resp.on_hover_text(
-                                    "Suspendida — liberó su RAM. Click para reanudar (estado preservado).",
+                                    "Inactiva — no está gastando RAM. Click para abrirla.",
                                 );
                             }
                             if resp.clicked() && !*selected {
@@ -738,19 +760,25 @@ impl KazeApp {
                             let idx = *i;
                             let cur_group = *group;
                             let is_suspended = *suspended;
+                            let is_loaded = *loaded;
                             let is_active = *selected;
                             let cm = resp.context_menu(|ui| {
                                 if !is_active {
-                                    if is_suspended {
-                                        if ui.button("💤 Reanudar").clicked() {
+                                    if is_loaded && !is_suspended {
+                                        if ui.button("💤 Suspender (liberar RAM)").clicked() {
+                                            pending.push(Action::SuspendTab(idx));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                    } else if is_loaded && is_suspended {
+                                        if ui.button("Reanudar").clicked() {
                                             pending.push(Action::ResumeTab(idx));
                                             ui.close();
                                         }
-                                    } else if ui.button("💤 Suspender (liberar RAM)").clicked() {
-                                        pending.push(Action::SuspendTab(idx));
-                                        ui.close();
+                                        ui.separator();
                                     }
-                                    ui.separator();
+                                    // Sin cargar (lazy): ya está inactiva, no hay
+                                    // nada que suspender.
                                 }
                                 if ui.button("Nuevo grupo con esta pestaña").clicked() {
                                     pending.push(Action::NewGroup(idx));
@@ -829,9 +857,17 @@ impl KazeApp {
                 Some(ui.ctx().load_texture("kaze-bolt", img, egui::TextureOptions::LINEAR));
         }
         let bolt_tex = self.bolt_texture.clone();
-        let n_suspended = self.tabs.tabs.iter().filter(|t| t.suspended).count();
+        // Inactivas = suspendidas O nunca cargadas (lazy); ninguna gasta RAM.
+        let active_idx = self.tabs.active;
+        let n_suspended = self
+            .tabs
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != active_idx && (t.suspended || t.live.is_none()))
+            .count();
         let bolt_hover = format!(
-            "Kaze — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}\n{} pestañas suspendidas",
+            "Kaze — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}\n{} pestañas inactivas",
             self.mem_load,
             self.current_threshold.as_secs(),
             if self.adaptive { " (adaptativo)" } else { "" },
@@ -908,7 +944,7 @@ impl KazeApp {
                 self.toggle_history();
             }
 
-            let reserved = 44.0 + 78.0 + 72.0; // Ir + badge adblock + indicador RAM
+            let reserved = 44.0 + 82.0 + 110.0; // Ir + badge adblock + indicador RAM
             let output = egui::TextEdit::singleline(&mut self.url_input)
                 .desired_width(ui.available_width() - reserved)
                 .hint_text("Busca o escribe una URL")
@@ -967,21 +1003,24 @@ impl KazeApp {
 
             self.draw_adblock_badge(ui, pending);
 
-            // Indicador de RAM siempre visible (💤 suspendidas · % del sistema).
-            // No usa tooltip (los tooltips los taparía el WebView nativo).
-            let n_susp = self.tabs.tabs.iter().filter(|t| t.suspended).count();
+            // Indicador de RAM siempre visible: 💤 inactivas · % del sistema.
+            // (No usa tooltip: los tooltips los taparía el WebView nativo.)
             let ram_col = if self.mem_load >= 85 {
                 KAZE_MAGENTA
             } else if self.mem_load >= 70 {
                 KAZE_ELECTRIC
             } else {
-                egui::Color32::from_rgb(0x6a, 0x63, 0x82)
+                KAZE_INK
             };
-            ui.label(
-                egui::RichText::new(format!("💤{n_susp} · {}%", self.mem_load))
-                    .color(ram_col)
-                    .size(11.0),
-            );
+            let chip = egui::RichText::new(format!("💤 {n_suspended}  ·  {}%", self.mem_load))
+                .color(ram_col)
+                .size(12.5)
+                .strong();
+            ui.add(
+                egui::Label::new(chip)
+                    .sense(egui::Sense::hover()),
+            )
+            .on_hover_text(&bolt_hover);
         });
     }
 
@@ -1466,11 +1505,19 @@ impl KazeApp {
 
 /// Cuenta cuántas filas pertenecen al grupo `gid`.
 fn count_group(
-    rows: &[(usize, String, Option<u32>, bool, Option<egui::TextureHandle>, bool)],
+    rows: &[(
+        usize,
+        String,
+        Option<u32>,
+        bool,
+        Option<egui::TextureHandle>,
+        bool,
+        bool,
+    )],
     gid: u32,
 ) -> usize {
     rows.iter()
-        .filter(|(_, _, g, _, _, _)| *g == Some(gid))
+        .filter(|(_, _, g, _, _, _, _)| *g == Some(gid))
         .count()
 }
 
