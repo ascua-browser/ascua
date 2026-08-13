@@ -254,6 +254,7 @@ struct KazeApp {
     tab_menu: Option<usize>,
     group_menu: Option<u32>,
     show_menu: bool,
+    show_site_info: bool,
     perm_remember: bool,
     hover_hint: String,
     suspend_after: Duration,
@@ -334,7 +335,8 @@ impl eframe::App for KazeApp {
         // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
         // en el flujo llenando el área de contenido, con el WebView oculto — así
         // nunca los tapa nada y el tabstrip/toolbar siguen operativos.
-        let overlay_open = self.show_menu || self.show_history || self.show_bookmarks;
+        let overlay_open =
+            self.show_menu || self.show_history || self.show_bookmarks || self.show_site_info;
         if overlay_open {
             self.draw_overlay(ui, &mut pending);
         }
@@ -1006,6 +1008,8 @@ impl KazeApp {
                             self.overlay_history(ui, pending);
                         } else if self.show_bookmarks {
                             self.overlay_bookmarks(ui, pending);
+                        } else if self.show_site_info {
+                            self.overlay_site_info(ui, pending);
                         }
                     });
                 });
@@ -1020,6 +1024,114 @@ impl KazeApp {
         self.show_menu = false;
         self.show_history = false;
         self.show_bookmarks = false;
+        self.show_site_info = false;
+    }
+
+    /// Panel de información del sitio (candado): seguridad + permisos + cookies.
+    fn overlay_site_info(&mut self, ui: &mut egui::Ui, _pending: &mut [Action]) {
+        if Self::overlay_header(ui, "Información del sitio") {
+            self.show_site_info = false;
+        }
+        let (url, is_private) = self
+            .tabs
+            .active_tab()
+            .map(|t| (t.url.clone(), t.private))
+            .unwrap_or_default();
+        let host = short_host(&url);
+        ui.label(egui::RichText::new(&host).size(18.0).strong());
+        ui.add_space(10.0);
+
+        // Estado de seguridad.
+        if is_private {
+            ui.label(
+                egui::RichText::new("🕶  Navegación privada")
+                    .color(KAZE_ELECTRIC)
+                    .size(14.0),
+            );
+        } else if url.starts_with("https://") {
+            ui.label(
+                egui::RichText::new("🔒  La conexión es segura (HTTPS)")
+                    .color(egui::Color32::from_rgb(0x9e, 0xce, 0x6a))
+                    .size(14.0),
+            );
+        } else if url.starts_with("http://") {
+            ui.label(
+                egui::RichText::new("⚠  La conexión NO es segura (HTTP)")
+                    .color(KAZE_MAGENTA)
+                    .size(14.0),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "No introduzcas contraseñas ni datos de pago en este sitio.",
+                )
+                .weak()
+                .size(12.5),
+            );
+        } else {
+            ui.label(egui::RichText::new("Página interna de Kaze").weak().size(14.0));
+        }
+
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Permisos del sitio.
+        ui.label(egui::RichText::new("Permisos").strong().size(15.0));
+        ui.add_space(4.0);
+        let perms = engine::remembered_for(&host);
+        if perms.is_empty() {
+            ui.weak("Este sitio no tiene permisos configurados. Se te preguntará cuando los pida.");
+        } else {
+            for (kind, allow) in &perms {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(engine::permission_short(*kind)).size(14.0));
+                    let state = if *allow { "Permitido" } else { "Bloqueado" };
+                    let col = if *allow {
+                        egui::Color32::from_rgb(0x9e, 0xce, 0x6a)
+                    } else {
+                        KAZE_MAGENTA
+                    };
+                    ui.label(egui::RichText::new(state).color(col).size(13.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Restablecer").clicked() {
+                            engine::forget_permission(&host, *kind);
+                        }
+                        let (lbl, to) = if *allow {
+                            ("Bloquear", false)
+                        } else {
+                            ("Permitir", true)
+                        };
+                        if ui.small_button(lbl).clicked() {
+                            engine::set_remembered(&host, *kind, to);
+                        }
+                    });
+                });
+            }
+        }
+
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        // Cookies y datos.
+        ui.label(egui::RichText::new("Cookies y datos del sitio").strong().size(15.0));
+        ui.add_space(4.0);
+        if url.starts_with("http") {
+            if ui.button("🗑  Borrar cookies y datos de este sitio").clicked() {
+                if let Some(core) = self
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| t.live.as_ref())
+                    .map(|wv| wv.core.clone())
+                {
+                    engine::clear_site_cookies(&core, &url);
+                }
+            }
+            ui.add_space(4.0);
+            ui.weak("Se eliminarán las cookies y el estado de sesión de este sitio.");
+        } else {
+            ui.weak("Sin datos para esta página.");
+        }
     }
 
     /// Cabecera de un overlay: título grande + botón cerrar. Devuelve true si se cerró.
@@ -1262,11 +1374,18 @@ impl KazeApp {
             };
             let sec = ui.add(
                 egui::Label::new(self.icon(sec_icon, "*").color(sec_col))
-                    .sense(egui::Sense::hover()),
+                    .sense(egui::Sense::click()),
             );
-            if sec.hovered() && !sec_hint.is_empty() {
-                self.hover_hint = sec_hint.to_owned();
+            if sec.hovered() {
+                self.hover_hint = "Información del sitio".to_owned();
             }
+            if sec.clicked() {
+                self.show_site_info = !self.show_site_info;
+                self.show_menu = false;
+                self.show_history = false;
+                self.show_bookmarks = false;
+            }
+            let _ = sec_hint;
 
             let reserved = 44.0 + 82.0 + 110.0 + 20.0; // Ir + badge + RAM + candado
             let output = egui::TextEdit::singleline(&mut self.url_input)

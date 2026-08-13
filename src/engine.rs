@@ -31,8 +31,8 @@ use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    NavigationStartingEventHandler, PermissionRequestedEventHandler, TrySuspendCompletedHandler,
-    WebResourceRequestedEventHandler,
+    GetCookiesCompletedHandler, NavigationStartingEventHandler, PermissionRequestedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
@@ -65,6 +65,49 @@ pub struct PermissionRequestInfo {
     pub id: u64,
     pub kind_label: String,
     pub origin: String,
+}
+
+/// Etiqueta corta de un tipo de permiso (para el panel de info del sitio).
+pub fn permission_short(kind: i32) -> &'static str {
+    let k = COREWEBVIEW2_PERMISSION_KIND(kind);
+    if k == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+        "Ubicación"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+        "Cámara"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+        "Micrófono"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+        "Notificaciones"
+    } else if k == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+        "Portapapeles"
+    } else {
+        "Otro permiso"
+    }
+}
+
+/// Permisos recordados para un sitio: (kind, permitido).
+pub fn remembered_for(origin: &str) -> Vec<(i32, bool)> {
+    PERM_REMEMBER.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|((o, _), _)| o == origin)
+            .map(|((_, k), v)| (*k, *v))
+            .collect()
+    })
+}
+
+/// Olvida un permiso recordado (el sitio volverá a preguntar).
+pub fn forget_permission(origin: &str, kind: i32) {
+    PERM_REMEMBER.with(|m| {
+        m.borrow_mut().remove(&(origin.to_owned(), kind));
+    });
+}
+
+/// Registra una decisión de permiso recordada (para cargar desde storage o UI).
+pub fn set_remembered(origin: &str, kind: i32, allow: bool) {
+    PERM_REMEMBER.with(|m| {
+        m.borrow_mut().insert((origin.to_owned(), kind), allow);
+    });
 }
 
 fn permission_label(kind: i32) -> String {
@@ -583,6 +626,43 @@ fn read_stream(stream: &IStream) -> Vec<u8> {
         out.extend_from_slice(&buf[..read as usize]);
     }
     out
+}
+
+/// Borra las cookies del sitio (host de `uri`). Best-effort: enumera y borra.
+pub fn clear_site_cookies(core: &ICoreWebView2, uri: &str) {
+    let Ok(c2) = core.cast::<ICoreWebView2_2>() else {
+        return;
+    };
+    let cm = match unsafe { c2.CookieManager() } {
+        Ok(cm) => cm,
+        Err(_) => return,
+    };
+    let cm2 = cm.clone();
+    let uri_owned = uri.to_owned();
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |_hr, list| {
+        if let Some(list) = list {
+            unsafe {
+                let mut count = 0u32;
+                let _ = list.Count(&mut count);
+                for i in 0..count {
+                    if let Ok(cookie) = list.GetValueAtIndex(i) {
+                        let mut name_pw = PWSTR::null();
+                        if cookie.Name(&mut name_pw).is_ok() {
+                            let name = webview2_com::take_pwstr(name_pw);
+                            let nh = HSTRING::from(name);
+                            let uh = HSTRING::from(uri_owned.clone());
+                            let _ = cm2.DeleteCookies(PCWSTR(nh.as_ptr()), PCWSTR(uh.as_ptr()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }));
+    let uri_h = HSTRING::from(uri);
+    unsafe {
+        let _ = cm.GetCookies(PCWSTR(uri_h.as_ptr()), &handler);
+    }
 }
 
 pub fn navigate(core: &ICoreWebView2, url: &str) {
