@@ -321,10 +321,7 @@ impl eframe::App for KazeApp {
         self.draw_group_menu(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
         self.draw_hint_bar(ui);
-        self.draw_main_menu(ui, &mut pending);
         self.draw_suggestions(ui, &mut pending);
-        self.draw_history_panel(ui, &mut pending);
-        self.draw_bookmarks_panel(ui, &mut pending);
         if let Some(err) = &self.init_error {
             ui.colored_label(egui::Color32::RED, err);
         }
@@ -339,14 +336,17 @@ impl eframe::App for KazeApp {
             bottom: (content.bottom() * ppp).round() as i32,
         };
 
+        // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
+        // sobre el área de contenido con el WebView oculto — nunca se tapan.
+        let overlay_open = self.show_menu || self.show_history || self.show_bookmarks;
+        if overlay_open {
+            self.draw_overlay(ui, content, &mut pending);
+        }
+
         self.apply_actions(pending, bounds);
 
-        // Reposicionar el WebView activo cada frame (barato) — evita huecos por
-        // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
         self.tabs.set_bounds_active(bounds);
-        // El WebView activo queda visible; los menús se dibujan en el flujo del
-        // layout (no como overlays), así que nunca los tapa.
-        self.tabs.set_active_visible(true);
+        self.tabs.set_active_visible(!overlay_open);
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
@@ -952,44 +952,93 @@ impl KazeApp {
         }
     }
 
-    /// Menú principal (≡) en el flujo — nunca lo tapa el WebView.
-    fn draw_main_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if !self.show_menu {
-            return;
-        }
-        let mut close = false;
-        egui::Frame::group(ui.style())
-            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("＋ Nueva pestaña").clicked() {
-                        pending.push(Action::NewTab);
-                        close = true;
-                    }
-                    if ui.button("🕶 Nueva pestaña incógnito").clicked() {
-                        pending.push(Action::NewPrivateTab);
-                        close = true;
-                    }
-                    ui.separator();
-                    if ui.button("☆ Marcadores").clicked() {
-                        self.show_menu = false;
-                        self.toggle_bookmarks();
-                    }
-                    if ui.button("🕘 Historial").clicked() {
-                        self.show_menu = false;
-                        self.toggle_history();
-                    }
-                    ui.separator();
-                    if ui.button("↗ Abrir en Brave").clicked() {
-                        pending.push(Action::OpenInFallback);
-                        close = true;
-                    }
-                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
-                        close = true;
-                    }
+    /// Dibuja el overlay a pantalla completa (menú / historial / marcadores) sobre
+    /// el área de contenido, con el WebView oculto. Nunca lo tapa nada.
+    fn draw_overlay(&mut self, ui: &mut egui::Ui, content: egui::Rect, pending: &mut Vec<Action>) {
+        let bg = egui::Color32::from_rgb(0x14, 0x11, 0x1e);
+        egui::Area::new(egui::Id::new("kaze_overlay"))
+            .fixed_pos(content.min)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(bg).show(ui, |ui| {
+                    ui.set_min_size(content.size());
+                    ui.set_max_size(content.size());
+                    // Columna centrada con ancho máximo (look de "página").
+                    let colw = content.width().min(880.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(22.0);
+                        ui.allocate_ui(egui::vec2(colw, content.height() - 30.0), |ui| {
+                            if self.show_menu {
+                                self.overlay_menu(ui, pending);
+                            } else if self.show_history {
+                                self.overlay_history(ui, pending);
+                            } else if self.show_bookmarks {
+                                self.overlay_bookmarks(ui, pending);
+                            }
+                        });
+                    });
                 });
             });
-        if close {
+        // Cerrar con Escape.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_menu = false;
+            self.show_history = false;
+            self.show_bookmarks = false;
+        }
+    }
+
+    /// Cabecera de un overlay: título grande + botón cerrar. Devuelve true si se cerró.
+    fn overlay_header(ui: &mut egui::Ui, title: &str) -> bool {
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.heading(egui::RichText::new(title).size(26.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("✕").size(16.0)).frame(false))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(10.0);
+        close
+    }
+
+    fn overlay_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if Self::overlay_header(ui, "Menú") {
+            self.show_menu = false;
+        }
+        let item = |ui: &mut egui::Ui, label: &str| -> bool {
+            ui.add_sized(
+                [ui.available_width(), 40.0],
+                egui::Button::new(egui::RichText::new(label).size(15.0))
+                    .fill(egui::Color32::from_rgb(0x1e, 0x1b, 0x2e)),
+            )
+            .clicked()
+        };
+        if item(ui, "＋   Nueva pestaña") {
+            pending.push(Action::NewTab);
+            self.show_menu = false;
+        }
+        if item(ui, "🕶   Nueva pestaña de incógnito") {
+            pending.push(Action::NewPrivateTab);
+            self.show_menu = false;
+        }
+        ui.add_space(8.0);
+        if item(ui, "☆   Marcadores") {
+            self.show_menu = false;
+            self.show_bookmarks = true;
+        }
+        if item(ui, "🕘   Historial") {
+            self.show_menu = false;
+            self.show_history = true;
+        }
+        ui.add_space(8.0);
+        if item(ui, "↗   Abrir esta página en Brave") {
+            pending.push(Action::OpenInFallback);
             self.show_menu = false;
         }
     }
@@ -1296,44 +1345,39 @@ impl KazeApp {
         }
     }
 
-    fn draw_history_panel(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if !self.show_history {
-            return;
+    fn overlay_history(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        if Self::overlay_header(ui, "Historial") {
+            self.show_history = false;
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Historial").strong());
-            ui.add(
-                egui::TextEdit::singleline(&mut self.history_query)
-                    .desired_width(300.0)
-                    .hint_text("Filtrar…"),
-            );
-            if ui.button("Cerrar").clicked() {
-                self.show_history = false;
-            }
-        });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.history_query)
+                .desired_width(ui.available_width())
+                .hint_text("Buscar en el historial…"),
+        );
+        ui.add_space(12.0);
         let rows = self
             .storage
             .as_ref()
-            .map(|s| s.history_list(self.history_query.trim(), 100))
+            .map(|s| s.history_list(self.history_query.trim(), 300))
             .unwrap_or_default();
         let mut navigate: Option<String> = None;
         egui::ScrollArea::vertical()
-            .max_height(280.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                if rows.is_empty() {
+                    ui.add_space(20.0);
+                    ui.weak("No hay páginas en el historial.");
+                }
                 for (url, title) in &rows {
                     let label = if title.trim().is_empty() {
                         url.clone()
                     } else {
-                        format!("{title}  —  {url}")
+                        format!("{title}       {url}")
                     };
-                    if ui.selectable_label(false, label).clicked() {
+                    let r = ui.selectable_label(false, egui::RichText::new(label).size(14.0));
+                    if r.clicked() {
                         navigate = Some(url.clone());
                     }
-                }
-                if rows.is_empty() {
-                    ui.weak("Sin resultados");
                 }
             });
         if let Some(url) = navigate {
@@ -1342,11 +1386,8 @@ impl KazeApp {
         }
     }
 
-    fn draw_bookmarks_panel(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if !self.show_bookmarks {
-            return;
-        }
-        ui.separator();
+    fn overlay_bookmarks(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let close = Self::overlay_header(ui, "Marcadores");
         let folders = self
             .storage
             .as_ref()
@@ -1359,14 +1400,9 @@ impl KazeApp {
             .unwrap_or_default();
 
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Marcadores").strong());
-            if ui.button("Nueva carpeta").clicked() {
+            if ui.button("＋ Nueva carpeta").clicked() {
                 self.adding_folder = true;
                 self.folder_name_buf.clear();
-            }
-            if ui.button("Cerrar").clicked() {
-                self.show_bookmarks = false;
             }
         });
 
@@ -1390,17 +1426,21 @@ impl KazeApp {
             });
         }
 
+        ui.add_space(10.0);
         egui::ScrollArea::vertical()
-            .max_height(320.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
+                if bookmarks.is_empty() {
+                    ui.add_space(20.0);
+                    ui.weak("Sin marcadores. Usa la estrella o Ctrl+D para guardar la página actual.");
+                }
                 // Marcadores en la raíz (sin carpeta).
                 Self::draw_bookmark_rows(ui, &bookmarks, None, &folders, pending);
                 // Cada carpeta con sus marcadores.
                 for (fid, fname) in &folders {
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(format!("📁 {fname}")).strong());
+                        ui.label(egui::RichText::new(format!("📁  {fname}")).strong().size(15.0));
                         if ui.small_button("renombrar").clicked() {
                             self.editing_folder = Some(*fid);
                             self.folder_name_buf = fname.clone();
@@ -1429,10 +1469,10 @@ impl KazeApp {
                     }
                     Self::draw_bookmark_rows(ui, &bookmarks, Some(*fid), &folders, pending);
                 }
-                if bookmarks.is_empty() {
-                    ui.weak("Sin marcadores. Ctrl+D o la estrella para guardar la página actual.");
-                }
             });
+        if close {
+            self.show_bookmarks = false;
+        }
     }
 
     /// Filas de marcadores de una carpeta (o raíz si folder=None).
