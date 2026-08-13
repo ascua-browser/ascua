@@ -319,6 +319,17 @@ impl TabManager {
         }
     }
 
+    /// Aplica la escala de rasterización a todas las pestañas vivas no suspendidas.
+    pub fn set_rasterization_scale(&self, scale: f64) {
+        for tab in &self.tabs {
+            if !tab.suspended {
+                if let Some(wv) = &tab.live {
+                    engine::set_rasterization_scale(&wv.controller, scale);
+                }
+            }
+        }
+    }
+
     /// Muestra/oculta el WebView activo. Se usa para ocultarlo mientras hay un
     /// popup de egui (menú, tooltip) abierto: al ser ventana nativa, el WebView
     /// tapa cualquier overlay de egui que caiga sobre la página.

@@ -17,8 +17,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_15, ICoreWebView2_2,
-    ICoreWebView2_3,
+    ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -434,6 +434,17 @@ pub fn suspend(core: &ICoreWebView2) {
     let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
     unsafe {
         let _ = c3.TrySuspend(&handler);
+    }
+}
+
+/// Escala de rasterización del controller (ICoreWebView2Controller3): baja la
+/// resolución de render bajo presión de RAM (menos memoria de GPU/composición,
+/// contenido algo más borroso). API confirmada por el doc del IDE (P3).
+pub fn set_rasterization_scale(controller: &ICoreWebView2Controller, scale: f64) {
+    if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
+        unsafe {
+            let _ = c3.SetRasterizationScale(scale);
+        }
     }
 }
 

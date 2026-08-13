@@ -251,9 +251,11 @@ struct KazeApp {
     group_menu: Option<u32>,
     suspend_after: Duration,
     adaptive: bool,
+    adaptive_quality: bool,
     last_mem_check: Option<Instant>,
     mem_load: u32,
     current_threshold: Duration,
+    current_scale: f64,
     last_session_snapshot: String,
     last_window_title: String,
     init_error: Option<String>,
@@ -293,6 +295,15 @@ impl eframe::App for KazeApp {
             } else {
                 self.suspend_after
             };
+            // Escala de rasterización adaptativa (calidad↔RAM de GPU).
+            if self.adaptive_quality {
+                let ppp = ui.ctx().pixels_per_point() as f64;
+                let target = ppp * quality_factor(self.mem_load);
+                if (target - self.current_scale).abs() > 0.01 {
+                    self.current_scale = target;
+                    self.tabs.set_rasterization_scale(target);
+                }
+            }
         }
         if self.current_threshold.as_secs() > 0 {
             self.tabs.tick_suspend(self.current_threshold);
@@ -388,7 +399,11 @@ impl KazeApp {
         // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
         // está baja y se relaja cuando sobra. KAZE_ADAPTIVE=0 lo desactiva.
         self.adaptive = std::env::var("KAZE_ADAPTIVE").map(|v| v != "0").unwrap_or(true);
-        self.current_threshold = self.suspend_after;
+        // Calidad adaptativa: baja la escala de rasterización bajo presión de RAM.
+        // Palanca menor (memoria de GPU), off por defecto para no perder nitidez;
+        // KAZE_ADAPTIVE_QUALITY=1 la activa.
+        self.adaptive_quality =
+            std::env::var("KAZE_ADAPTIVE_QUALITY").map(|v| v != "0").unwrap_or(false);
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -1084,12 +1099,18 @@ impl KazeApp {
                 .color(ram_col)
                 .size(12.5)
                 .strong();
+            let quality_line = if self.adaptive_quality {
+                format!("\nCalidad de render: {:.0}%", quality_factor(self.mem_load) * 100.0)
+            } else {
+                String::new()
+            };
             ui.add(egui::Label::new(chip).sense(egui::Sense::hover()))
                 .on_hover_text(format!(
-                    "{n_suspended} pestañas inactivas (no gastan RAM)\nRAM del sistema: {}%  ·  suspende tras {}s{}",
+                    "{n_suspended} pestañas inactivas (no gastan RAM)\nRAM del sistema: {}%  ·  suspende tras {}s{}{}",
                     self.mem_load,
                     self.current_threshold.as_secs(),
                     if self.adaptive { " (adaptativo)" } else { "" },
+                    quality_line,
                 ));
         });
     }
@@ -1773,6 +1794,17 @@ fn memory_load() -> u32 {
 /// Umbral de suspensión adaptativo: relajado cuando sobra RAM, agresivo bajo
 /// presión (como el bitrate de streaming se adapta al ancho de banda). `base`
 /// es el umbral relajado (config del usuario); `load` es el % de RAM en uso.
+/// Factor de calidad de render según la presión de RAM (1.0 = nítido). Bajo
+/// presión, menos escala = menos memoria de GPU, algo más borroso.
+fn quality_factor(load: u32) -> f64 {
+    match load {
+        0..=69 => 1.0,
+        70..=84 => 0.85,
+        85..=91 => 0.75,
+        _ => 0.65,
+    }
+}
+
 fn adaptive_threshold(base: Duration, load: u32) -> Duration {
     let base = base.as_secs().max(2);
     let secs = match load {
