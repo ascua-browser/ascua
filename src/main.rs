@@ -11,7 +11,7 @@ mod tabs;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -248,6 +248,10 @@ struct KazeApp {
     bolt_texture: Option<egui::TextureHandle>,
     favicon_seq: u64,
     suspend_after: Duration,
+    adaptive: bool,
+    last_mem_check: Option<Instant>,
+    mem_load: u32,
+    current_threshold: Duration,
     last_bounds: Option<RECT>,
     last_session_snapshot: String,
     last_window_title: String,
@@ -265,8 +269,21 @@ impl eframe::App for KazeApp {
         }
 
         self.decode_favicons(ui.ctx());
-        if self.suspend_after.as_secs() > 0 {
-            self.tabs.tick_suspend(self.suspend_after);
+        // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
+        let due = self
+            .last_mem_check
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1));
+        if due {
+            self.last_mem_check = Some(Instant::now());
+            self.mem_load = memory_load();
+            self.current_threshold = if self.adaptive {
+                adaptive_threshold(self.suspend_after, self.mem_load)
+            } else {
+                self.suspend_after
+            };
+        }
+        if self.current_threshold.as_secs() > 0 {
+            self.tabs.tick_suspend(self.current_threshold);
         }
 
         let mut pending: Vec<Action> = Vec::new();
@@ -348,6 +365,10 @@ impl KazeApp {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(300);
         self.suspend_after = Duration::from_secs(secs.max(2));
+        // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
+        // está baja y se relaja cuando sobra. KAZE_ADAPTIVE=0 lo desactiva.
+        self.adaptive = std::env::var("KAZE_ADAPTIVE").map(|v| v != "0").unwrap_or(true);
+        self.current_threshold = self.suspend_after;
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -778,6 +799,14 @@ impl KazeApp {
                 Some(ui.ctx().load_texture("kaze-bolt", img, egui::TextureOptions::LINEAR));
         }
         let bolt_tex = self.bolt_texture.clone();
+        let n_suspended = self.tabs.tabs.iter().filter(|t| t.suspended).count();
+        let bolt_hover = format!(
+            "Kaze — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}\n{} pestañas suspendidas",
+            self.mem_load,
+            self.current_threshold.as_secs(),
+            if self.adaptive { " (adaptativo)" } else { "" },
+            n_suspended,
+        );
 
         ui.horizontal(|ui| {
             ui.add_space(6.0);
@@ -789,7 +818,7 @@ impl KazeApp {
                             .fit_to_exact_size(egui::vec2(22.0, 22.0))
                             .sense(egui::Sense::click()),
                     )
-                    .on_hover_text("Kaze — nueva pestaña");
+                    .on_hover_text(&bolt_hover);
                 if resp.clicked() {
                     pending.push(Action::NewTab);
                 }
@@ -1564,6 +1593,37 @@ fn logo_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
         .to_rgba8();
     let (w, h) = rgba.dimensions();
     Some((rgba.into_raw(), w, h))
+}
+
+/// Carga de memoria del sistema en % (0-100), vía GlobalMemoryStatusEx.
+fn memory_load() -> u32 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut s = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GlobalMemoryStatusEx(&mut s).is_ok() {
+            s.dwMemoryLoad
+        } else {
+            0
+        }
+    }
+}
+
+/// Umbral de suspensión adaptativo: relajado cuando sobra RAM, agresivo bajo
+/// presión (como el bitrate de streaming se adapta al ancho de banda). `base`
+/// es el umbral relajado (config del usuario); `load` es el % de RAM en uso.
+fn adaptive_threshold(base: Duration, load: u32) -> Duration {
+    let base = base.as_secs().max(2);
+    let secs = match load {
+        0..=59 => base,               // RAM de sobra: no molestar
+        60..=74 => (base / 3).max(60), // empieza a apretar
+        75..=84 => 45,                 // presión media
+        85..=91 => 15,                 // presión alta
+        _ => 5,                        // crítico: suspender casi ya
+    };
+    Duration::from_secs(secs)
 }
 
 fn rect_eq(a: RECT, b: RECT) -> bool {
