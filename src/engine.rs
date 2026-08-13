@@ -17,13 +17,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment, ICoreWebView2_15, ICoreWebView2_2,
+    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2_15, ICoreWebView2_2,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
@@ -88,11 +89,27 @@ impl Engine {
         );
         let data_dir = HSTRING::from(data_dir);
 
+        // Flags de bajo consumo de Chromium (experimento R10): low-end-device-mode
+        // recorta memoria de render/tiles; process-per-site reúsa renderers entre
+        // pestañas del mismo sitio.
+        let options = CoreWebView2EnvironmentOptions::default();
+        unsafe {
+            options.set_additional_browser_arguments(
+                "--enable-low-end-device-mode --process-per-site".to_owned(),
+            );
+        }
+        let options: ICoreWebView2EnvironmentOptions = options.into();
+
         let (tx, rx) = mpsc::channel();
         CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
             Box::new(move |handler| unsafe {
-                CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &data_dir, None, &handler)
-                    .map_err(Into::into)
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    &data_dir,
+                    &options,
+                    &handler,
+                )
+                .map_err(Into::into)
             }),
             Box::new(move |error_code, environment| {
                 error_code?;
