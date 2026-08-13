@@ -247,7 +247,8 @@ struct KazeApp {
     group_name_buf: String,
     bolt_texture: Option<egui::TextureHandle>,
     favicon_seq: u64,
-    menu_open: std::cell::Cell<bool>,
+    tab_menu: Option<usize>,
+    group_menu: Option<u32>,
     suspend_after: Duration,
     adaptive: bool,
     last_mem_check: Option<Instant>,
@@ -280,7 +281,6 @@ impl eframe::App for KazeApp {
         }
 
         self.decode_favicons(ui.ctx());
-        self.menu_open.set(false);
         // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
         let due = self
             .last_mem_check
@@ -302,6 +302,8 @@ impl eframe::App for KazeApp {
         self.drain_accels(&mut pending);
         self.collect_shortcuts(ui, &mut pending);
         self.draw_tabstrip(ui, &mut pending);
+        self.draw_tab_menu(ui, &mut pending);
+        self.draw_group_menu(ui, &mut pending);
         self.draw_toolbar(ui, &mut pending);
         self.draw_suggestions(ui, &mut pending);
         self.draw_history_panel(ui, &mut pending);
@@ -325,11 +327,9 @@ impl eframe::App for KazeApp {
         // Reposicionar el WebView activo cada frame (barato) — evita huecos por
         // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
         self.tabs.set_bounds_active(bounds);
-        // Ocultar el WebView solo si hay un menú contextual abierto (deliberado y
-        // breve): al ser ventana nativa taparía el menú. No se oculta al pasar el
-        // puntero (causaba parpadeo). El fondo opaco (clear_color) evita que se
-        // vea el escritorio detrás mientras está oculto.
-        self.tabs.set_active_visible(!self.menu_open.get());
+        // El WebView activo queda visible; los menús se dibujan en el flujo del
+        // layout (no como overlays), así que nunca los tapa.
+        self.tabs.set_active_visible(true);
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
@@ -361,6 +361,8 @@ enum Action {
     DeleteBookmark(i64),
     SuspendTab(usize),
     ResumeTab(usize),
+    OpenTabMenu(usize),
+    OpenGroupMenu(u32),
 }
 
 impl KazeApp {
@@ -699,7 +701,6 @@ impl KazeApp {
         let groups = self.tabs.groups_snapshot();
         let close_icon = self.icon(ICON_CLOSE, "x");
         let add_icon = self.icon(ICON_ADD, "+");
-        let menu_flag = &self.menu_open;
 
         ui.horizontal(|ui| {
             let plus_w = 40.0;
@@ -720,13 +721,7 @@ impl KazeApp {
                                 if !shown_pill.contains(gid) {
                                     shown_pill.insert(*gid);
                                     if let Some(g) = groups.iter().find(|g| g.id == *gid) {
-                                        draw_group_pill(
-                                            ui,
-                                            g,
-                                            count_group(&rows, *gid),
-                                            pending,
-                                            menu_flag,
-                                        );
+                                        draw_group_pill(ui, g, count_group(&rows, *gid), pending);
                                     }
                                 }
                                 groups
@@ -768,55 +763,11 @@ impl KazeApp {
                             if *selected && just_switched {
                                 resp.scroll_to_me(Some(egui::Align::Center));
                             }
-                            // Menú contextual (click derecho) para agrupar/suspender.
-                            let idx = *i;
-                            let cur_group = *group;
-                            let is_suspended = *suspended;
-                            let is_loaded = *loaded;
-                            let is_active = *selected;
-                            let cm = resp.context_menu(|ui| {
-                                if !is_active {
-                                    if is_loaded && !is_suspended {
-                                        if ui.button("💤 Suspender (liberar RAM)").clicked() {
-                                            pending.push(Action::SuspendTab(idx));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                    } else if is_loaded && is_suspended {
-                                        if ui.button("Reanudar").clicked() {
-                                            pending.push(Action::ResumeTab(idx));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                    }
-                                    // Sin cargar (lazy): ya está inactiva, no hay
-                                    // nada que suspender.
-                                }
-                                if ui.button("Nuevo grupo con esta pestaña").clicked() {
-                                    pending.push(Action::NewGroup(idx));
-                                    ui.close();
-                                }
-                                if !groups.is_empty() {
-                                    ui.menu_button("Añadir a grupo", |ui| {
-                                        for g in &groups {
-                                            if Some(g.id) != cur_group
-                                                && ui.button(&g.name).clicked()
-                                            {
-                                                pending.push(Action::AddToGroup(idx, g.id));
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-                                }
-                                if cur_group.is_some()
-                                    && ui.button("Quitar del grupo").clicked()
-                                {
-                                    pending.push(Action::UngroupTab(idx));
-                                    ui.close();
-                                }
-                            });
-                            if cm.is_some() {
-                                menu_flag.set(true);
+                            // Click derecho: abre el menú de la pestaña en el flujo
+                            // (barra desplegable), no como overlay flotante (que
+                            // el WebView nativo taparía).
+                            if resp.secondary_clicked() {
+                                pending.push(Action::OpenTabMenu(*i));
                             }
                             if ui
                                 .small_button(close_icon.clone())
@@ -856,6 +807,111 @@ impl KazeApp {
                     self.editing_group = None;
                 }
             });
+        }
+    }
+
+    /// Menú de pestaña, en el flujo (barra desplegable) — nunca lo tapa el WebView.
+    fn draw_tab_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let Some(idx) = self.tab_menu else { return };
+        let Some(tab) = self.tabs.tabs.get(idx) else {
+            self.tab_menu = None;
+            return;
+        };
+        let is_active = idx == self.tabs.active;
+        let loaded = tab.live.is_some();
+        let suspended = tab.suspended;
+        let cur_group = tab.group;
+        let label = tab.label();
+        let groups = self.tabs.groups_snapshot();
+        let mut close = false;
+
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("“{label}”")).weak());
+                    ui.separator();
+                    if !is_active && loaded && !suspended && ui.button("💤 Suspender").clicked() {
+                        pending.push(Action::SuspendTab(idx));
+                        close = true;
+                    }
+                    if !is_active && loaded && suspended && ui.button("Reanudar").clicked() {
+                        pending.push(Action::ResumeTab(idx));
+                        close = true;
+                    }
+                    if ui.button("Nuevo grupo").clicked() {
+                        pending.push(Action::NewGroup(idx));
+                        close = true;
+                    }
+                    for g in &groups {
+                        if Some(g.id) != cur_group
+                            && ui.button(format!("→ {}", g.name)).clicked()
+                        {
+                            pending.push(Action::AddToGroup(idx, g.id));
+                            close = true;
+                        }
+                    }
+                    if cur_group.is_some() && ui.button("Quitar del grupo").clicked() {
+                        pending.push(Action::UngroupTab(idx));
+                        close = true;
+                    }
+                    if ui.button("Cerrar pestaña").clicked() {
+                        pending.push(Action::CloseTab(idx));
+                        close = true;
+                    }
+                    ui.separator();
+                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.tab_menu = None;
+        }
+    }
+
+    /// Menú de grupo, en el flujo (renombrar/color/deshacer).
+    fn draw_group_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let Some(gid) = self.group_menu else { return };
+        let Some(group) = self.tabs.group(gid) else {
+            self.group_menu = None;
+            return;
+        };
+        let name = group.name.clone();
+        let mut close = false;
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("Grupo “{name}”")).weak());
+                    ui.separator();
+                    if ui.button("Renombrar").clicked() {
+                        pending.push(Action::BeginRenameGroup(gid));
+                        close = true;
+                    }
+                    ui.label("Color:");
+                    for c in tabs::GROUP_COLORS {
+                        let swatch = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                        if ui
+                            .add(egui::Button::new("     ").fill(swatch).corner_radius(4.0))
+                            .clicked()
+                        {
+                            pending.push(Action::RecolorGroup(gid, *c));
+                            close = true;
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Deshacer grupo").clicked() {
+                        pending.push(Action::DeleteGroup(gid));
+                        close = true;
+                    }
+                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.group_menu = None;
         }
     }
 
@@ -1425,6 +1481,18 @@ impl KazeApp {
                 }
                 Action::SuspendTab(i) => self.tabs.suspend_tab(i),
                 Action::ResumeTab(i) => self.tabs.resume_tab(i),
+                Action::OpenTabMenu(i) => {
+                    self.tab_menu = if self.tab_menu == Some(i) { None } else { Some(i) };
+                    self.group_menu = None;
+                }
+                Action::OpenGroupMenu(gid) => {
+                    self.group_menu = if self.group_menu == Some(gid) {
+                        None
+                    } else {
+                        Some(gid)
+                    };
+                    self.tab_menu = None;
+                }
             }
         }
     }
@@ -1542,7 +1610,6 @@ fn draw_group_pill(
     group: &tabs::TabGroup,
     count: usize,
     pending: &mut Vec<Action>,
-    menu_flag: &std::cell::Cell<bool>,
 ) {
     let color = egui::Color32::from_rgb(group.color[0], group.color[1], group.color[2]);
     let arrow = if group.collapsed { "▸" } else { "▾" };
@@ -1557,35 +1624,14 @@ fn draw_group_pill(
         egui::Color32::WHITE
     };
     let text = egui::RichText::new(label).color(fg).strong();
-    let resp = ui.add(egui::Button::new(text).fill(color).corner_radius(6.0));
+    let resp = ui
+        .add(egui::Button::new(text).fill(color).corner_radius(6.0))
+        .on_hover_text("Click: colapsar · Click derecho: opciones");
     if resp.clicked() {
         pending.push(Action::ToggleGroup(group.id));
     }
-    let gid = group.id;
-    let cm = resp.context_menu(|ui| {
-        if ui.button("Renombrar grupo").clicked() {
-            pending.push(Action::BeginRenameGroup(gid));
-            ui.close();
-        }
-        ui.menu_button("Color", |ui| {
-            for c in tabs::GROUP_COLORS {
-                let swatch = egui::Color32::from_rgb(c[0], c[1], c[2]);
-                if ui
-                    .add(egui::Button::new("        ").fill(swatch).corner_radius(4.0))
-                    .clicked()
-                {
-                    pending.push(Action::RecolorGroup(gid, *c));
-                    ui.close();
-                }
-            }
-        });
-        if ui.button("Deshacer grupo").clicked() {
-            pending.push(Action::DeleteGroup(gid));
-            ui.close();
-        }
-    });
-    if cm.is_some() {
-        menu_flag.set(true);
+    if resp.secondary_clicked() {
+        pending.push(Action::OpenGroupMenu(group.id));
     }
     ui.add_space(2.0);
 }
