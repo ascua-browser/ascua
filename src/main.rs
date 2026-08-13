@@ -260,6 +260,17 @@ struct KazeApp {
 }
 
 impl eframe::App for KazeApp {
+    /// Color de fondo opaco (indigo de marca): evita que la ventana se
+    /// transparente al escritorio donde no dibuja egui (área del WebView).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [
+            KAZE_INDIGO.r() as f32 / 255.0,
+            KAZE_INDIGO.g() as f32 / 255.0,
+            KAZE_INDIGO.b() as f32 / 255.0,
+            1.0,
+        ]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // El contenido de la página cambia sin producir eventos egui: refrescar solo.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -314,15 +325,11 @@ impl eframe::App for KazeApp {
         // Reposicionar el WebView activo cada frame (barato) — evita huecos por
         // bounds desfasados cuando cambia el layout (paneles, grupos, etc.).
         self.tabs.set_bounds_active(bounds);
-        // Ocultar el WebView cuando el puntero está sobre la barra superior (o hay
-        // un menú abierto): al ser ventana nativa, taparía los tooltips/menús de
-        // egui que caen sobre la página. Fuera de la barra, el WebView es visible.
-        let pointer_in_chrome = ui
-            .ctx()
-            .pointer_latest_pos()
-            .map_or(false, |p| p.y < content.top());
-        let hide_webview = self.menu_open.get() || pointer_in_chrome;
-        self.tabs.set_active_visible(!hide_webview);
+        // Ocultar el WebView solo si hay un menú contextual abierto (deliberado y
+        // breve): al ser ventana nativa taparía el menú. No se oculta al pasar el
+        // puntero (causaba parpadeo). El fondo opaco (clear_color) evita que se
+        // vea el escritorio detrás mientras está oculto.
+        self.tabs.set_active_visible(!self.menu_open.get());
 
         self.sync_engine_state(ui.ctx());
         self.persist_session_if_changed();
