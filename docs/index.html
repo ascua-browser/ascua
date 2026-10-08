@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0D0D12">
+<title>Kaze — browser ligero para Windows 11</title>
+<meta name="description" content="Kaze: navegador ligero para Windows 11. Shell en Rust sobre WebView2, adblock nativo del motor de Brave, cero telemetría. Hasta 24% menos RAM que Brave suspendiendo pestañas inactivas.">
+<meta property="og:title" content="Kaze — browser ligero para Windows 11">
+<meta property="og:description" content="Shell en Rust sobre WebView2, adblock nativo del motor de Brave, cero telemetría. Hasta 24% menos RAM que Brave.">
+<meta property="og:image" content="assets/shot-newtab.png">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/png" href="assets/logo.png">
+<noscript><style>.reveal,.bar{opacity:1!important;transform:none!important}.bar .bar__fill{width:var(--pct)!important}</style></noscript>
+<style>
+  @font-face{
+    font-family:"Space Grotesk";
+    src:url("assets/fonts/SpaceGrotesk.ttf") format("truetype");
+    font-weight:300 700;
+    font-style:normal;
+    font-display:swap;
+  }
+
+  :root{
+    --purple:#7C3AED;
+    --electric:#AB55F7;
+    --magenta:#EC4899;
+    --indigo:#1E1B2E;
+    --charcoal:#0D0D12;
+    --fog:#F4F5F7;
+    --fog-70:rgba(244,245,247,.72);
+    --fog-50:rgba(244,245,247,.5);
+    --border:rgba(244,245,247,.12);
+    --border-soft:rgba(244,245,247,.07);
+    --radius-lg:20px;
+    --radius-md:14px;
+    --radius-sm:9px;
+    --maxw:1180px;
+    --ease:cubic-bezier(.16,.84,.44,1);
+    color-scheme:dark;
+  }
+
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+  body{
+    background:var(--charcoal);
+    color:var(--fog);
+    font-family:"Space Grotesk",system-ui,-apple-system,sans-serif;
+    font-weight:400;
+    line-height:1.5;
+    overflow-x:hidden;
+    position:relative;
+  }
+  img{max-width:100%;display:block}
+  a{color:inherit;text-decoration:none}
+  ul{list-style:none}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  svg.icon{width:22px;height:22px;flex-shrink:0}
+
+  :focus-visible{outline:2px solid var(--electric);outline-offset:3px;border-radius:4px}
+
+  .wrap{max-width:var(--maxw);margin-inline:auto;padding-inline:clamp(1rem,4vw,2rem)}
+
+  /* ambient grain, very subtle, no external requests */
+  body::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+    opacity:.035;
+    mix-blend-mode:overlay;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  body::after{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+    background:
+      radial-gradient(640px 420px at 88% -6%, rgba(124,58,237,.16), transparent 70%),
+      radial-gradient(520px 360px at -6% 70%, rgba(236,72,153,.08), transparent 70%);
+  }
+  header,main,footer{position:relative;z-index:1}
+
+  /* ---------- NAV ---------- */
+  .nav{
+    position:sticky;top:0;z-index:50;
+    background:rgba(13,13,18,.78);
+    backdrop-filter:blur(14px) saturate(140%);
+    -webkit-backdrop-filter:blur(14px) saturate(140%);
+    border-bottom:1px solid var(--border-soft);
+  }
+  .nav__row{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;font-size:1.05rem;letter-spacing:.04em}
+  .brand img{height:26px;width:auto}
+  .nav__links{display:flex;align-items:center;gap:2rem;font-size:.92rem;color:var(--fog-70)}
+  .nav__links a{transition:color .2s var(--ease)}
+  .nav__links a:hover{color:var(--fog)}
+  .nav__actions{display:flex;align-items:center;gap:.9rem}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
+    padding:.7rem 1.3rem;border-radius:999px;
+    font-weight:600;font-size:.92rem;letter-spacing:.01em;
+    transition:transform .25s var(--ease),box-shadow .25s var(--ease),background .25s var(--ease),border-color .25s var(--ease);
+    white-space:nowrap;
+  }
+  .btn--primary{background:var(--purple);color:#fff;box-shadow:0 8px 24px -8px rgba(124,58,237,.6)}
+  .btn--primary:hover{background:#8a46f2;transform:translateY(-2px);box-shadow:0 14px 32px -10px rgba(124,58,237,.75)}
+  .btn--ghost{border:1px solid var(--border);color:var(--fog-70)}
+  .btn--ghost:hover{color:var(--fog);border-color:var(--electric)}
+  .btn--sm{padding:.55rem 1.05rem;font-size:.85rem}
+  .nav .btn--ghost{display:flex}
+  @media (max-width:760px){
+    .nav__links{display:none}
+    .nav .btn--ghost{display:none}
+  }
+
+  /* ---------- HERO ---------- */
+  .hero{position:relative;overflow:hidden;padding-top:clamp(3rem,9vw,6rem)}
+  .hero__beams{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+  .hero__beams span{
+    position:absolute;width:170%;height:110px;left:-40%;
+    background:linear-gradient(90deg,transparent,var(--purple) 35%,var(--magenta) 58%,transparent);
+    filter:blur(44px);opacity:.16;transform:rotate(-16deg);
+    animation:drift 30s linear infinite;
+  }
+  .hero__beams span:nth-child(1){top:-10%}
+  .hero__beams span:nth-child(2){top:34%;opacity:.1;animation-duration:40s;animation-direction:reverse}
+  .hero__beams span:nth-child(3){top:72%;opacity:.08;animation-duration:48s}
+  @keyframes drift{from{transform:translateX(0) rotate(-16deg)}to{transform:translateX(14%) rotate(-16deg)}}
+
+  .hero__inner{position:relative;z-index:1;text-align:center;padding-block:1rem clamp(2.5rem,6vw,4rem)}
+  .hero__logo{height:clamp(52px,8vw,76px);width:auto;margin-inline:auto;margin-bottom:1.1rem}
+  .hero__word{
+    display:flex;flex-direction:column;align-items:center;gap:.7rem;
+    font-size:clamp(2.2rem,8vw,3.6rem);font-weight:700;letter-spacing:.09em;
+    line-height:1;margin-bottom:1.6rem;
+  }
+  .hero__tagline{
+    display:block;font-size:clamp(.78rem,1.6vw,.95rem);font-weight:600;
+    letter-spacing:.5em;color:var(--electric);text-transform:uppercase;
+  }
+  .hero h1{
+    font-size:clamp(2rem,5.6vw,3.4rem);font-weight:700;line-height:1.08;
+    letter-spacing:-.01em;max-width:18ch;margin-inline:auto;margin-bottom:1.1rem;
+  }
+  .hero__sub{
+    font-size:clamp(1rem,2vw,1.15rem);color:var(--fog-70);max-width:52ch;
+    margin-inline:auto;margin-bottom:2.3rem;
+  }
+  .hero__ctas{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:1rem;margin-bottom:.9rem}
+  .hero__ctas .btn{padding:1rem 1.8rem;font-size:1rem}
+  .hero__ctas .btn svg{width:18px;height:18px}
+  .hero__hint{font-size:.82rem;color:var(--fog-50);letter-spacing:.02em}
+
+  .shot-hero-wrap{max-width:980px;margin:clamp(2.5rem,6vw,4.2rem) auto 0;perspective:1600px;position:relative;z-index:1}
+  .shot{
+    aspect-ratio:16/10;border-radius:var(--radius-lg);overflow:hidden;
+    background:var(--indigo);border:1px solid var(--border);
+    position:relative;
+  }
+  .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top}
+  .shot-hero{
+    box-shadow:0 40px 90px -24px rgba(124,58,237,.4),0 14px 36px -10px rgba(0,0,0,.55);
+    transform:rotateX(5deg) rotateY(-7deg) scale(.97);
+    transition:transform .7s var(--ease);
+  }
+  .shot-hero-wrap:hover .shot-hero{transform:rotateX(0) rotateY(0) scale(1)}
+
+  /* ---------- STATS STRIP ---------- */
+  .stats{position:relative;z-index:2}
+  .stats__card{
+    max-width:1060px;margin-inline:auto;
+    margin-top:clamp(-2.2rem,-4vw,-1rem);
+    background:var(--indigo);border:1px solid var(--border);
+    border-radius:var(--radius-lg);
+    display:grid;grid-template-columns:repeat(3,1fr);
+    box-shadow:0 20px 50px -24px rgba(0,0,0,.6);
+  }
+  .stat{padding:1.8rem 1.4rem;text-align:center;border-left:1px solid var(--border-soft)}
+  .stat:first-child{border-left:0}
+  .stat__num{font-size:clamp(1.6rem,3.6vw,2.3rem);font-weight:700;color:var(--fog)}
+  .stat__num em{font-style:normal;color:var(--electric)}
+  .stat__label{font-size:.82rem;color:var(--fog-70);margin-top:.4rem;line-height:1.4}
+  @media (max-width:700px){
+    .stats__card{grid-template-columns:1fr;margin-top:1.6rem}
+    .stat{border-left:0;border-top:1px solid var(--border-soft)}
+    .stat:first-child{border-top:0}
+  }
+
+  /* ---------- SECTION SHELL ---------- */
+  section{padding-block:clamp(4rem,9vw,7rem)}
+  .section__head{max-width:640px;margin-bottom:clamp(2rem,5vw,3.2rem)}
+  .section__kicker{
+    display:block;font-size:.78rem;font-weight:700;letter-spacing:.22em;
+    text-transform:uppercase;color:var(--magenta);margin-bottom:.8rem;
+  }
+  .section__head h2{font-size:clamp(1.7rem,4vw,2.5rem);font-weight:700;letter-spacing:-.01em;margin-bottom:.8rem}
+  .section__head p{color:var(--fog-70);font-size:1.02rem;max-width:56ch}
+
+  .reveal{opacity:0;transform:translateY(18px);transition:opacity .7s var(--ease),transform .7s var(--ease)}
+  .reveal.is-visible{opacity:1;transform:none}
+
+  /* ---------- FEATURES ---------- */
+  .features__grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1.1rem}
+  .feature{
+    background:var(--indigo);border:1px solid var(--border-soft);
+    border-radius:var(--radius-md);padding:1.7rem;
+    transition:border-color .25s var(--ease),transform .25s var(--ease),background .25s var(--ease);
+  }
+  .feature:hover{border-color:rgba(171,85,247,.45);transform:translateY(-3px);background:#221d35}
+  .feature--wide{grid-column:span 2}
+  .feature__icon{
+    width:46px;height:46px;border-radius:var(--radius-sm);
+    background:rgba(124,58,237,.14);border:1px solid rgba(171,85,247,.3);
+    display:flex;align-items:center;justify-content:center;color:var(--electric);
+    flex-shrink:0;margin-bottom:1.1rem;
+  }
+  .feature h3{font-size:1.1rem;font-weight:600;margin-bottom:.5rem}
+  .feature p{color:var(--fog-70);font-size:.92rem;line-height:1.55}
+  .feature--closer{grid-column:span 3;display:flex;align-items:center;gap:1.4rem}
+  .feature--closer .feature__icon{margin-bottom:0}
+  .feature--closer .feature__closer-text{display:flex;align-items:baseline;flex-wrap:wrap;gap:.5rem 1.2rem}
+  .feature--closer h3{margin-bottom:0}
+  .feature--closer p{font-size:1.05rem}
+  @media (max-width:860px){
+    .features__grid{grid-template-columns:1fr 1fr}
+    .feature--wide{grid-column:span 2}
+    .feature--closer{grid-column:span 2}
+  }
+  @media (max-width:560px){
+    .features__grid{grid-template-columns:1fr}
+    .feature--wide{grid-column:span 1}
+    .feature--closer{grid-column:span 1;align-items:flex-start}
+    .feature--closer .feature__closer-text{flex-direction:column;align-items:flex-start;gap:.4rem}
+    .feature--closer p{font-size:.92rem}
+  }
+
+  /* ---------- PERFORMANCE ---------- */
+  .perf__grid{display:grid;grid-template-columns:1.25fr 1fr;gap:2.4rem;align-items:center}
+  .bars{display:flex;flex-direction:column;gap:1.25rem;margin-bottom:1.6rem}
+  .bar{display:grid;grid-template-columns:72px 1fr 78px;align-items:center;gap:.9rem}
+  .bar__name{font-size:.88rem;color:var(--fog-70);font-weight:600}
+  .bar__track{display:block;height:14px;border-radius:999px;background:rgba(244,245,247,.06);overflow:hidden}
+  .bar__fill{display:block;height:100%;border-radius:999px;width:0;transition:width 1.1s var(--ease)}
+  .bar--kaze .bar__fill{background:linear-gradient(90deg,var(--purple),var(--electric))}
+  .bar--other .bar__fill{background:rgba(244,245,247,.3)}
+  .bar.is-visible .bar__fill{width:var(--pct)}
+  .bar__val{font-size:.88rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+  .perf__note{color:var(--fog-70);font-size:.92rem;border-left:2px solid var(--electric);padding-left:1rem;max-width:52ch}
+  @media (max-width:860px){.perf__grid{grid-template-columns:1fr}}
+
+  /* ---------- HOW IT WORKS ---------- */
+  .how__grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1.6rem;align-items:start}
+  .step__num{
+    font-size:.85rem;font-weight:700;color:var(--electric);
+    border:1px solid rgba(171,85,247,.4);border-radius:999px;
+    width:34px;height:34px;display:flex;align-items:center;justify-content:center;
+    margin-bottom:1rem;
+  }
+  .step h3{font-size:1.05rem;font-weight:600;margin-bottom:.5rem}
+  .step p{color:var(--fog-70);font-size:.92rem;line-height:1.55}
+  .how__shot{margin-top:2.4rem;max-width:320px}
+  .how__shot .shot{aspect-ratio:16/10;border-radius:var(--radius-md);box-shadow:0 18px 40px -18px rgba(124,58,237,.3)}
+  @media (max-width:760px){.how__grid{grid-template-columns:1fr}}
+
+  /* ---------- DOWNLOAD ---------- */
+  .download__card{
+    background:linear-gradient(165deg,#241f3a,var(--indigo) 60%);
+    border:1px solid rgba(171,85,247,.3);
+    border-radius:var(--radius-lg);
+    padding:clamp(2rem,5vw,3.2rem);
+    display:grid;grid-template-columns:1.1fr 1fr;gap:2.4rem;
+  }
+  .download__card h2{font-size:clamp(1.5rem,3.4vw,2rem);font-weight:700;margin-bottom:.7rem}
+  .download__card > div:first-child > p{color:var(--fog-70);margin-bottom:1.6rem;max-width:44ch}
+  .download__meta{display:flex;flex-wrap:wrap;gap:1.2rem;margin-top:1.4rem;font-size:.84rem;color:var(--fog-50)}
+  .smartscreen{
+    display:flex;gap:.8rem;background:rgba(244,245,247,.05);border:1px solid var(--border);
+    border-radius:var(--radius-sm);padding:1rem 1.1rem;margin-top:1.6rem;font-size:.85rem;color:var(--fog-70);
+  }
+  .smartscreen svg{flex-shrink:0;color:var(--magenta);margin-top:.1rem}
+  .shortcuts{width:100%;border-collapse:collapse;font-size:.86rem}
+  .shortcuts caption{text-align:left;color:var(--fog-70);font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;margin-bottom:.8rem}
+  .shortcuts td{padding:.55rem .2rem;border-top:1px solid var(--border-soft)}
+  .shortcuts tr:first-child td{border-top:0}
+  .shortcuts td:first-child{font-weight:700;white-space:nowrap;padding-right:1rem}
+  kbd{
+    background:rgba(244,245,247,.08);border:1px solid var(--border);
+    border-radius:5px;padding:.15rem .45rem;font-family:inherit;font-size:.82em;
+  }
+  @media (max-width:760px){.download__card{grid-template-columns:1fr}}
+
+  /* ---------- FAQ ---------- */
+  .faq{max-width:780px}
+  .faq details{border-bottom:1px solid var(--border-soft);padding-block:1.1rem}
+  .faq summary{
+    display:flex;align-items:center;justify-content:space-between;gap:1rem;
+    cursor:pointer;font-weight:600;font-size:1rem;list-style:none;
+  }
+  .faq summary::-webkit-details-marker{display:none}
+  .faq summary .plus{
+    width:22px;height:22px;flex-shrink:0;position:relative;
+  }
+  .faq summary .plus::before,.faq summary .plus::after{
+    content:"";position:absolute;background:var(--electric);border-radius:2px;
+    top:50%;left:50%;transform:translate(-50%,-50%);transition:transform .3s var(--ease);
+  }
+  .faq summary .plus::before{width:14px;height:2px}
+  .faq summary .plus::after{width:2px;height:14px}
+  .faq details[open] summary .plus::after{transform:translate(-50%,-50%) rotate(90deg);opacity:0}
+  .faq p{color:var(--fog-70);font-size:.94rem;line-height:1.6;margin-top:.8rem;max-width:62ch}
+
+  /* ---------- FOOTER ---------- */
+  .site-footer{border-top:1px solid var(--border-soft);padding-block:2.6rem}
+  .site-footer__row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1.2rem}
+  .site-footer__brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.04em}
+  .site-footer__brand img{height:20px}
+  .site-footer__meta{font-size:.82rem;color:var(--fog-50)}
+  .site-footer__links{display:flex;gap:1.4rem;font-size:.85rem;color:var(--fog-70)}
+  .site-footer__links a:hover{color:var(--electric)}
+  .site-footer__links span{color:var(--fog-50);cursor:default}
+  .site-footer__tag{font-size:.74rem;letter-spacing:.3em;color:var(--fog-50);text-transform:uppercase;margin-top:1.6rem;text-align:center}
+
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{
+      animation-duration:.001ms!important;animation-iteration-count:1!important;
+      transition-duration:.001ms!important;scroll-behavior:auto!important;
+    }
+  }
+</style>
+</head>
+<body>
+<script>
+  var KAZE_LINKS = {
+    download: "https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe",
+    repo: "https://github.com/JuanManiglia/kaze",
+    license: "https://github.com/JuanManiglia/kaze/blob/master/LICENSE.md"
+  };
+  document.querySelectorAll('[data-link]').forEach(function(el){
+    var key = el.getAttribute('data-link');
+    if (KAZE_LINKS[key]) el.setAttribute('href', KAZE_LINKS[key]);
+  });
+</script>
+
+<header class="nav">
+  <div class="wrap nav__row">
+    <a class="brand" href="#top">
+      <img src="assets/logo.png" alt="" width="26" height="26">
+      KAZE
+    </a>
+    <nav class="nav__links" aria-label="Secciones">
+      <a href="#caracteristicas">Características</a>
+      <a href="#rendimiento">Rendimiento</a>
+      <a href="#descargar">Descargar</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--ghost btn--sm" data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M14 4l-4 16"/></svg>
+        GitHub
+      </a>
+      <a class="btn btn--primary btn--sm" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">Descargar</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="hero__beams" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="wrap hero__inner">
+      <img class="hero__logo" src="assets/logo.png" alt="Kaze">
+      <div class="hero__word">KAZE<span class="hero__tagline">SPEED. FOCUS. FREEDOM.</span></div>
+      <h1>Un browser sin grasa para Windows 11</h1>
+      <p class="hero__sub">Shell en Rust sobre el WebView2 que ya trae tu Windows, adblock nativo del motor de Brave y cero servicios de fondo. Las pestañas que no miras se suspenden solas.</p>
+      <div class="hero__ctas">
+        <a class="btn btn--primary" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
+          Descargar para Windows 11
+        </a>
+        <a class="btn btn--ghost" data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M14 4l-4 16"/></svg>
+          Ver el código
+        </a>
+      </div>
+      <p class="hero__hint">kaze.exe · sin instalador · ~21 MB · gratis para uso personal</p>
+    </div>
+    <div class="wrap">
+      <div class="shot-hero-wrap">
+        <div class="shot shot-hero">
+          <img src="assets/shot-newtab.png" alt="Página de nueva pestaña de Kaze, fondo oscuro con buscador centrado" onerror="this.style.display='none'">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats" aria-label="Datos de rendimiento">
+    <div class="wrap">
+      <div class="stats__card reveal">
+        <div class="stat">
+          <div class="stat__num"><em>−24%</em></div>
+          <div class="stat__label">de RAM que Brave · 8 pestañas, 7 suspendidas</div>
+        </div>
+        <div class="stat">
+          <div class="stat__num">0 <em>/</em> 0</div>
+          <div class="stat__label">telemetría · servicios de fondo</div>
+        </div>
+        <div class="stat">
+          <div class="stat__num"><em>Nativo</em></div>
+          <div class="stat__label">adblock integrado · motor de Brave (adblock-rust)</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="caracteristicas">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Características</span>
+        <h2>Lo esencial, hecho bien</h2>
+        <p>Nada que no uses todos los días. Cada feature se justifica contra su costo en RAM.</p>
+      </div>
+      <div class="features__grid">
+        <article class="feature feature--wide reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M8.6 12.4l2.3 2.3 4.6-4.7"/></svg>
+          </div>
+          <h3>Adblock nativo</h3>
+          <p>Filtrado de red + cosmético + scriptlets con las listas EasyList, EasyPrivacy y uBO. Badge y whitelist por sitio, sin instalar ninguna extensión.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.8 4.3A8 8 0 1 0 20 17a6.5 6.5 0 0 1-3.2-12.7z"/></svg>
+          </div>
+          <h3>Suspensión adaptativa</h3>
+          <p>Lo que no miras no gasta RAM. El umbral se aprieta solo cuando el sistema anda justo de memoria.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="12" height="4" rx="1.6"/><rect x="3" y="13" width="18" height="4" rx="1.6"/><circle cx="19" cy="8" r="1.4" fill="currentColor" stroke="none"/></svg>
+          </div>
+          <h3>Grupos de pestañas</h3>
+          <p>Color, colapsar, renombrar. Organiza veinte pestañas sin perder el hilo.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.6c1.6-1.9 3.7-2.6 5.6-1.9 1.3.5 2 1.6 3.4 1.6s2.1-1.1 3.4-1.6c1.9-.7 4-.1 5.6 1.9"/><circle cx="7" cy="12.6" r="2.2"/><circle cx="17" cy="12.6" r="2.2"/><path d="M9.2 12.6h5.6"/></svg>
+          </div>
+          <h3>Incógnito real</h3>
+          <p>Navegación InPrivate de verdad. Nada de esa sesión queda guardado en el dispositivo.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V7.6a4 4 0 0 1 8 0V11"/><circle cx="12" cy="15.3" r="1.2" fill="currentColor" stroke="none"/></svg>
+          </div>
+          <h3>Privacidad por defecto</h3>
+          <p>Prompts de permisos claros, panel del candado por sitio. Todo vive en <code>%APPDATA%\kaze</code>.</p>
+        </article>
+        <article class="feature feature--closer reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12h8"/></svg>
+          </div>
+          <div class="feature__closer-text">
+            <h3>Sin grasa</h3>
+            <p>Sin rewards, sin wallet, sin updater, sin telemetría. Solo navegar.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="rendimiento">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Rendimiento</span>
+        <h2>Menos RAM, con física honesta</h2>
+        <p>Medido con 8 pestañas abiertas, 7 de ellas suspendidas por inactividad.</p>
+      </div>
+      <div class="perf__grid">
+        <div class="reveal">
+          <div class="bars" id="bars">
+            <div class="bar bar--kaze" style="--pct:67%">
+              <span class="bar__name">Kaze</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1298 MB</span>
+            </div>
+            <div class="bar bar--other" style="--pct:89%">
+              <span class="bar__name">Brave</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1714 MB</span>
+            </div>
+            <div class="bar bar--other" style="--pct:100%">
+              <span class="bar__name">Chrome</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1929 MB</span>
+            </div>
+          </div>
+          <p class="perf__note">Por pestaña activa, WebView2 es Chromium estándar y no gana a Brave. El ahorro viene de suspender agresivamente lo que no estás mirando.</p>
+        </div>
+        <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(124,58,237,.3)">
+          <img src="assets/shot-tabs.png" alt="Varias pestañas abiertas en la barra de Kaze, algunas suspendidas" loading="lazy" onerror="this.style.display='none'">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="como-funciona">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Cómo funciona</span>
+        <h2>Tres piezas, cada una donde corresponde</h2>
+      </div>
+      <div class="how__grid">
+        <div class="step reveal">
+          <div class="step__num">1</div>
+          <h3>Shell en Rust</h3>
+          <p>Ventana, pestañas, barra de direcciones e historial: todo el shell es Rust nativo, sin runtime pesado encima.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step__num">2</div>
+          <h3>Motor: el WebView2 de tu sistema</h3>
+          <p>El mismo Chromium que usa Edge, ya instalado en Windows 11. Compatibilidad total y Microsoft lo parchea por ti.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step__num">3</div>
+          <h3>Adblock en el camino</h3>
+          <p>Cada request pasa por adblock-rust antes de salir a la red. Sin extensión, sin configuración.</p>
+        </div>
+      </div>
+      <div class="how__shot reveal">
+        <div class="shot">
+          <img src="assets/shot-history.png" alt="Overlay de historial de navegación en Kaze" loading="lazy" onerror="this.closest('.how__shot').style.display='none'">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="descargar">
+    <div class="wrap">
+      <div class="download__card reveal">
+        <div>
+          <h2>Descargar Kaze</h2>
+          <p>Un ejecutable, sin instalador, sin cuentas. Lo que ves es lo que corre.</p>
+          <a class="btn btn--primary" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
+            Descargar para Windows 11
+          </a>
+          <div class="download__meta">
+            <span>Windows 11</span>
+            <span>Runtime WebView2 ya incluido</span>
+            <span>~21 MB · sin instalador</span>
+          </div>
+          <div class="smartscreen">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3.5v5c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10v-5L12 3z"/><path d="M12 8v5.5M12 16.3v.1"/></svg>
+            <p>Windows puede avisar porque el ejecutable no está firmado: pulsa «Más información» → «Ejecutar de todas formas». El código es público, puedes auditarlo tú mismo.</p>
+          </div>
+        </div>
+        <div>
+          <table class="shortcuts">
+            <caption>Atajos principales</caption>
+            <tbody>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>Nueva pestaña</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Cerrar pestaña</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Foco en la barra de URL</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Historial</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Nuevo marcador</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></td><td>Panel de marcadores</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd></td><td>Pestaña de incógnito</td></tr>
+              <tr><td><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Atrás / adelante</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">FAQ</span>
+        <h2>Preguntas frecuentes</h2>
+      </div>
+      <div class="faq reveal">
+        <details>
+          <summary>¿Por qué WebView2 y no un motor propio?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Compatibilidad total, RAM compartida con el sistema y parches de seguridad que pone Microsoft. Kaze arrancó sobre Servo, un motor propio en Rust, pero el spike inicial mostró que no soportaba sitios reales como Outlook o YouTube. WebView2 sí.</p>
+        </details>
+        <details>
+          <summary>¿Qué NO hace Kaze?<span class="plus" aria-hidden="true"></span></summary>
+          <p>No tiene extensiones, sincronización entre dispositivos, PWAs ni multi-perfil. Netflix y otros sitios con DRM no están garantizados, aunque a veces funcionan porque el runtime de Edge trae su propio DRM.</p>
+        </details>
+        <details>
+          <summary>¿Dónde están mis datos?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Todo vive en <code>%APPDATA%\kaze</code>. Borrar esa carpeta es un reset de fábrica. Las cookies y la sesión las guarda WebView2 ahí mismo, en tu máquina.</p>
+        </details>
+        <details>
+          <summary>¿Es gratis?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Sí, bajo licencia PolyForm Small Business 1.0.0: gratis para personas y organizaciones de menos de 100 empleados y menos de 1 millón de dólares de ingresos anuales. Empresas más grandes necesitan una licencia comercial.</p>
+        </details>
+        <details>
+          <summary>¿Es seguro?<span class="plus" aria-hidden="true"></span></summary>
+          <p>El motor es el Chromium que Microsoft mantiene y actualiza a través de Edge. El código de Kaze es abierto y auditable.</p>
+        </details>
+        <details>
+          <summary>¿Hay versión para Linux o Mac?<span class="plus" aria-hidden="true"></span></summary>
+          <p>No. WebView2 solo existe en Windows, así que Kaze es exclusivamente para Windows 11.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="site-footer__row">
+      <div class="site-footer__brand">
+        <img src="assets/logo.png" alt="Kaze" width="20" height="20">
+        KAZE
+      </div>
+      <p class="site-footer__meta">Hecho en Rust · PolyForm Small Business 1.0.0</p>
+      <div class="site-footer__links">
+        <a data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">GitHub</a>
+        <a data-link="license" href="https://github.com/JuanManiglia/kaze/blob/master/LICENSE.md" target="_blank" rel="noopener">Licencia</a>
+        <span title="Documentación interna de diseño, no publicada">Vault de diseño</span>
+      </div>
+    </div>
+    <p class="site-footer__tag">Speed. Focus. Freedom.</p>
+  </div>
+</footer>
+
+<script>
+  (function(){
+    var io = window.IntersectionObserver ? new IntersectionObserver(function(entries){
+      entries.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('is-visible'); io.unobserve(e.target); } });
+    }, {threshold:.15, rootMargin:'0px 0px -40px 0px'}) : null;
+    var targets = document.querySelectorAll('.reveal, .bar');
+    if(io){ targets.forEach(function(t){ io.observe(t); }); }
+    else { targets.forEach(function(t){ t.classList.add('is-visible'); }); }
+  })();
+</script>
+</body>
+</html>
