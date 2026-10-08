@@ -1,17 +1,24 @@
 //! TabManager: vec de tabs, activa, ciclo de vida de controllers.
 //! Restauración lazy: una tab restaurada no crea controller hasta activarse.
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use windows::Win32::Foundation::RECT;
 
 use crate::adblock::Adblock;
 use crate::engine::{self, Engine, FaviconSlot, WebView};
 
+/// Contador global de ids de tab (empieza en 1; 0 queda libre como "sin opener").
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Tab {
+    /// Id estable de la tab (no cambia al reordenar el Vec); usado para
+    /// relacionar popups con su opener y localizar la tab tras un ProcessFailed.
+    pub id: u64,
     pub url: String,
     pub title: String,
     pub live: Option<WebView>,
@@ -55,6 +62,7 @@ pub const GROUP_COLORS: &[[u8; 3]] = &[
 impl Tab {
     pub fn restored(url: &str, title: &str) -> Self {
         Self {
+            id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             url: url.to_owned(),
             title: title.to_owned(),
             live: None,
@@ -104,6 +112,11 @@ impl TabManager {
         self.tabs.get(self.active)
     }
 
+    /// Índice de la tab con el id dado (los ids son estables; el índice no).
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
     pub fn new_tab(&mut self, engine: &Engine, bounds: RECT, url: &str, adblock: &Arc<Adblock>) {
         // Una tab nueva hereda el grupo de la activa (como Chrome: "+" dentro
         // de un grupo abre ahí). Si la activa está suelta, la nueva también.
@@ -121,6 +134,48 @@ impl TabManager {
         self.tabs.push(tab);
         let idx = self.tabs.len() - 1;
         self.activate(idx, engine, bounds, adblock);
+    }
+
+    /// Nueva pestaña para un popup (NewWindowRequested): se inserta justo a la
+    /// derecha del opener (como Chrome) y hereda su grupo e incógnito. Crea el
+    /// WebView con `create_popup_webview` (sin navegar: WebView2 navega él solo
+    /// tras `SetNewWindow`) y lo deja activo de inmediato. Devuelve el
+    /// `ICoreWebView2` recién creado para que el caller complete el deferral.
+    pub fn new_popup_tab(
+        &mut self,
+        engine: &Engine,
+        bounds: RECT,
+        url: &str,
+        adblock: &Arc<Adblock>,
+        private: bool,
+        opener: u64,
+    ) -> Option<ICoreWebView2> {
+        let opener_idx = self.index_of(opener);
+        let inherit = opener_idx
+            .and_then(|i| self.tabs[i].group)
+            .or_else(|| self.active_tab().and_then(|t| t.group));
+        let mut tab = Tab::restored(url, "");
+        tab.group = inherit;
+        tab.private = private;
+        let tab_id = tab.id;
+        let idx = opener_idx.map(|i| i + 1).unwrap_or(self.tabs.len());
+        self.tabs.insert(idx, tab);
+        let counter = Arc::clone(&self.tabs[idx].blocked);
+        let favicon = Arc::clone(&self.tabs[idx].favicon_png);
+        match engine.create_popup_webview(bounds, Arc::clone(adblock), counter, favicon, private, tab_id)
+        {
+            Ok(wv) => {
+                let core = wv.core.clone();
+                self.tabs[idx].live = Some(wv);
+                // No recreará el controller: `live` ya tiene Some.
+                self.activate(idx, engine, bounds, adblock);
+                Some(core)
+            }
+            Err(_) => {
+                self.tabs.remove(idx);
+                None
+            }
+        }
     }
 
     // ---- Grupos ----
@@ -198,8 +253,16 @@ impl TabManager {
             let counter = Arc::clone(&self.tabs[idx].blocked);
             let favicon = Arc::clone(&self.tabs[idx].favicon_png);
             let private = self.tabs[idx].private;
-            match engine.create_webview(bounds, &url, Arc::clone(adblock), counter, favicon, private)
-            {
+            let tab_id = self.tabs[idx].id;
+            match engine.create_webview(
+                bounds,
+                &url,
+                Arc::clone(adblock),
+                counter,
+                favicon,
+                private,
+                tab_id,
+            ) {
                 Ok(wv) => self.tabs[idx].live = Some(wv),
                 Err(_) => return,
             }
@@ -249,6 +312,43 @@ impl TabManager {
                 tab.suspended = false;
                 tab.last_active = Instant::now();
             }
+        }
+    }
+
+    /// Recarga una tab tras un crash del renderer (ProcessFailed, RNF-05):
+    /// si tiene controller vivo, Reload y la marca como activa/no suspendida.
+    pub fn reload_tab(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if let Some(wv) = &tab.live {
+                unsafe {
+                    let _ = wv.core.Reload();
+                }
+                tab.suspended = false;
+                tab.last_active = Instant::now();
+            }
+        }
+    }
+
+    /// Descarta el WebView de una tab (crash de su renderer estando inactiva):
+    /// vuelve al estado lazy y se recrea al activarla. Conserva url/título/
+    /// grupo/favicon. No gasta RAM mientras tanto.
+    pub fn drop_webview(&mut self, idx: usize) {
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if let Some(wv) = tab.live.take() {
+                unsafe {
+                    let _ = wv.controller.Close();
+                }
+            }
+            tab.suspended = false;
+        }
+    }
+
+    /// Invalida todos los controllers vivos (el proceso browser murió: RNF-05).
+    /// Conserva url/título/grupo/favicon de cada tab; las pestañas recrean su
+    /// WebView de forma lazy la próxima vez que se activen.
+    pub fn invalidate_all(&mut self) {
+        for idx in 0..self.tabs.len() {
+            self.drop_webview(idx);
         }
     }
 
@@ -314,6 +414,7 @@ impl TabManager {
                 let counter = Arc::clone(&self.tabs[idx].blocked);
                 let favicon = Arc::clone(&self.tabs[idx].favicon_png);
                 let private = self.tabs[idx].private;
+                let tab_id = self.tabs[idx].id;
                 if let Ok(wv) = engine.create_webview(
                     bounds,
                     &url,
@@ -321,6 +422,7 @@ impl TabManager {
                     counter,
                     favicon,
                     private,
+                    tab_id,
                 ) {
                     unsafe {
                         let _ = wv.controller.SetIsVisible(idx == self.active);

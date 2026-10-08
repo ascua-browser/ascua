@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Kaze popup test</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center;
+         font: 28px sans-serif; background: #1b1530; color: #e6e1ff; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="msg">Click en cualquier parte: window.open(example.com)</div>
+<script>
+  let n = 0;
+  document.body.addEventListener('click', () => {
+    n += 1;
+    const t0 = performance.now();
+    const target = location.hash === '#same' ? 'popup-target.html' : 'https://example.com/';
+    const w = window.open(target, '_blank');
+    const dt = Math.round(performance.now() - t0);
+    document.getElementById('msg').textContent =
+      'popup #' + n + ' -> ' + (w ? 'WindowProxy OK' : 'null (bloqueado)') + ' en ' + dt + ' ms';
+    document.title = 'popup ' + n + ' ' + (w ? 'ok' : 'null');
+  });
+</script>
+</body>
+</html>

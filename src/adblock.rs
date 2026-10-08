@@ -260,6 +260,11 @@ impl Adblock {
 }
 
 fn log_line(msg: &str) {
+    log_to("adblock.log", msg);
+}
+
+/// Añade una línea con timestamp a %APPDATA%/kaze/logs/<file>.
+pub fn log_to(file: &str, msg: &str) {
     use std::io::Write;
     let dir = format!("{}\\kaze\\logs", std::env::var("APPDATA").unwrap_or_default());
     let _ = std::fs::create_dir_all(&dir);
@@ -270,7 +275,7 @@ fn log_line(msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(format!("{dir}\\adblock.log"))
+        .open(format!("{dir}\\{file}"))
     {
         let _ = f.write_all(format!("[{ts}] {msg}\n").as_bytes());
     }

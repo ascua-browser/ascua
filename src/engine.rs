@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -21,9 +21,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Controller3, ICoreWebView2Environment, ICoreWebView2Environment10,
-    ICoreWebView2Deferral, ICoreWebView2EnvironmentOptions, ICoreWebView2PermissionRequestedEventArgs,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2,
+    ICoreWebView2Controller, ICoreWebView2Controller3, ICoreWebView2Environment,
+    ICoreWebView2Environment10, ICoreWebView2Deferral, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
 };
 use webview2_com::{
@@ -31,10 +35,11 @@ use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    GetCookiesCompletedHandler, NavigationStartingEventHandler, PermissionRequestedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    GetCookiesCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    WebResourceRequestedEventHandler,
 };
-use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR, BOOL};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -216,6 +221,245 @@ fn hook_permissions(core: &ICoreWebView2) -> Result<(), webview2_com::Error> {
     Ok(())
 }
 
+// ---- Ventanas nuevas (target=_blank / window.open) ----
+// Mismo patrón que los permisos: el evento corre en el hilo UI y las COM son
+// !Send, así que la cola de popups pendientes vive en un thread-local.
+
+struct PendingNewWindow {
+    id: u64,
+    uri: String,
+    private: bool,
+    opener: u64,
+    /// Ya entregado a la UI (evita duplicados si un frame reentra).
+    delivered: bool,
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+/// Log de diagnóstico del engine (%APPDATA%/kaze/logs/engine.log).
+pub fn log(msg: &str) {
+    crate::adblock::log_to("engine.log", msg);
+}
+
+// ---- Watchdog de frames (diagnóstico de congelamientos) ----
+// La UI marca en qué fase del frame está; un hilo aparte avisa en el log si
+// el frame lleva >5 s sin terminar, con la fase y la profundidad de reentrada.
+
+/// Fase actual del frame de la UI (0 = entre frames). Tabla en main.rs.
+pub static FRAME_PHASE: AtomicUsize = AtomicUsize::new(0);
+/// Frames anidados en curso (>1 = reentrada desde un bombeo de mensajes).
+pub static FRAME_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static LAST_FRAME_END_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn phase(p: usize) {
+    FRAME_PHASE.store(p, Ordering::Relaxed);
+}
+
+/// Marca el fin de un frame completo.
+pub fn frame_done() {
+    LAST_FRAME_END_MS.store(now_ms(), Ordering::Relaxed);
+    FRAME_PHASE.store(0, Ordering::Relaxed);
+}
+
+/// Arranca el hilo watchdog (una vez). Loguea un STALL como mucho cada 10 s.
+pub fn start_watchdog() {
+    std::thread::Builder::new()
+        .name("kaze-watchdog".into())
+        .spawn(|| {
+            let mut last_report = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let last = LAST_FRAME_END_MS.load(Ordering::Relaxed);
+                let phase = FRAME_PHASE.load(Ordering::Relaxed);
+                if last == 0 || phase == 0 {
+                    continue;
+                }
+                let stalled = now_ms().saturating_sub(last);
+                if stalled > 5000 && now_ms().saturating_sub(last_report) > 10_000 {
+                    last_report = now_ms();
+                    log(&format!(
+                        "STALL: frame sin terminar desde hace {stalled} ms, fase={phase}, profundidad={}",
+                        FRAME_DEPTH.load(Ordering::Relaxed)
+                    ));
+                }
+            }
+        })
+        .ok();
+}
+
+thread_local! {
+    static NEWWIN_PENDING: RefCell<Vec<PendingNewWindow>> = const { RefCell::new(Vec::new()) };
+    static NEWWIN_NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static PROC_FAILED: RefCell<Vec<ProcessFailedEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Datos de una ventana nueva pendiente de resolver (para que la UI la abra
+/// como pestaña propia en vez de dejar que WebView2 cree una ventana suelta).
+pub struct NewWindowRequest {
+    pub id: u64,
+    pub uri: String,
+    pub private: bool,
+    pub opener: u64,
+}
+
+/// Motivo de un ProcessFailed (RNF-05): distingue un crash recuperable del
+/// renderer (recarga la pestaña) de la muerte del proceso browser completo
+/// (hay que recrear el Engine entero).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProcessFailure {
+    RendererCrashed,
+    RendererUnresponsive,
+    BrowserExited,
+    Other,
+}
+
+pub struct ProcessFailedEvent {
+    pub tab: u64,
+    pub kind: ProcessFailure,
+}
+
+/// Ventanas nuevas pendientes de resolver (para la UI). Cada pedido sale UNA
+/// sola vez aunque la UI vuelva a preguntar antes de resolverlo: crear el
+/// controller del popup bombea mensajes y puede reentrar un frame; sin esta
+/// marca se abriría el mismo popup en bucle. El pedido sigue en la cola hasta
+/// `resolve_new_window` para no perder su deferral.
+pub fn take_new_windows() -> Vec<NewWindowRequest> {
+    NEWWIN_PENDING.with(|p| {
+        p.borrow_mut()
+            .iter_mut()
+            .filter(|x| !x.delivered)
+            .map(|x| {
+                x.delivered = true;
+                NewWindowRequest {
+                    id: x.id,
+                    uri: x.uri.clone(),
+                    private: x.private,
+                    opener: x.opener,
+                }
+            })
+            .collect()
+    })
+}
+
+/// Resuelve una ventana nueva pendiente: si `core` es `Some`, la asocia como
+/// el WebView2 destino del popup (SetNewWindow) para que la relación opener
+/// siga viva (necesario para popups de OAuth). Con `None` el popup queda
+/// bloqueado silenciosamente — preferible a una ventana suelta.
+pub fn resolve_new_window(id: u64, core: Option<&ICoreWebView2>) {
+    NEWWIN_PENDING.with(|p| {
+        let mut v = p.borrow_mut();
+        if let Some(pos) = v.iter().position(|x| x.id == id) {
+            let pend = v.remove(pos);
+            unsafe {
+                let mut r1 = Ok(());
+                if let Some(core) = core {
+                    r1 = pend.args.SetNewWindow(core);
+                }
+                let r2 = pend.args.SetHandled(true);
+                let r3 = pend.deferral.Complete();
+                log(&format!(
+                    "resolve_new_window id={id} con_core={} SetNewWindow={:?} SetHandled={:?} Complete={:?}",
+                    core.is_some(),
+                    r1.err(),
+                    r2.err(),
+                    r3.err()
+                ));
+            }
+        }
+    });
+}
+
+/// Drena la cola de fallos de proceso (ProcessFailed) para que la UI reaccione.
+pub fn take_process_failures() -> Vec<ProcessFailedEvent> {
+    PROC_FAILED.with(|p| std::mem::take(&mut *p.borrow_mut()))
+}
+
+/// Registra NewWindowRequested: target=_blank / window.open. Si no lo inició
+/// el usuario (popup no solicitado), se bloquea de inmediato como hace Chrome.
+/// Si sí, se encola con un deferral para que la UI decida (abrir como tab).
+fn hook_new_window(
+    core: &ICoreWebView2,
+    private: bool,
+    tab_id: u64,
+) -> Result<(), webview2_com::Error> {
+    let handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut is_user_initiated = BOOL(0);
+            args.IsUserInitiated(&mut is_user_initiated)?;
+            let mut uri_pw = PWSTR::null();
+            args.Uri(&mut uri_pw)?;
+            let uri = webview2_com::take_pwstr(uri_pw);
+            if !is_user_initiated.as_bool() {
+                log(&format!("NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={uri}"));
+                args.SetHandled(true)?;
+                return Ok(());
+            }
+            let deferral = args.GetDeferral()?;
+            let id = NEWWIN_NEXT_ID.with(|c| {
+                let v = c.get();
+                c.set(v + 1);
+                v
+            });
+            log(&format!("NewWindowRequested id={id} opener={tab_id} private={private} uri={uri}"));
+            NEWWIN_PENDING.with(|p| {
+                p.borrow_mut().push(PendingNewWindow {
+                    id,
+                    uri,
+                    private,
+                    opener: tab_id,
+                    delivered: false,
+                    args: args.clone(),
+                    deferral,
+                });
+            });
+        }
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        core.add_NewWindowRequested(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Registra ProcessFailed (RNF-05): mapea el tipo de WebView2 al enum propio
+/// y lo encola para que la UI recargue la pestaña o recree el Engine.
+fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Error> {
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            let mapped = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                ProcessFailure::BrowserExited
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                ProcessFailure::RendererCrashed
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                ProcessFailure::RendererUnresponsive
+            } else {
+                ProcessFailure::Other
+            };
+            PROC_FAILED.with(|p| {
+                p.borrow_mut().push(ProcessFailedEvent { tab: tab_id, kind: mapped });
+            });
+        }
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        core.add_ProcessFailed(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
 use crate::adblock::{host_of, Adblock};
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
@@ -341,7 +585,44 @@ impl Engine {
         blocked_counter: Arc<AtomicU32>,
         favicon_slot: FaviconSlot,
         private: bool,
+        tab_id: u64,
     ) -> Result<WebView, webview2_com::Error> {
+        self.create_webview_inner(
+            bounds,
+            adblock,
+            blocked_counter,
+            favicon_slot,
+            private,
+            tab_id,
+            Some(url),
+        )
+    }
+
+    /// Crea un WebView para un popup (NewWindowRequested) sin navegar: WebView2
+    /// navegará él solo tras `SetNewWindow` en el deferral del opener.
+    pub fn create_popup_webview(
+        &self,
+        bounds: RECT,
+        adblock: Arc<Adblock>,
+        blocked_counter: Arc<AtomicU32>,
+        favicon_slot: FaviconSlot,
+        private: bool,
+        tab_id: u64,
+    ) -> Result<WebView, webview2_com::Error> {
+        self.create_webview_inner(bounds, adblock, blocked_counter, favicon_slot, private, tab_id, None)
+    }
+
+    fn create_webview_inner(
+        &self,
+        bounds: RECT,
+        adblock: Arc<Adblock>,
+        blocked_counter: Arc<AtomicU32>,
+        favicon_slot: FaviconSlot,
+        private: bool,
+        tab_id: u64,
+        navigate_to: Option<&str>,
+    ) -> Result<WebView, webview2_com::Error> {
+        phase(20); // creando controller (bombeo de mensajes anidado)
         let (tx, rx) = mpsc::channel();
         let env = self.environment.clone();
         let hwnd = self.hwnd;
@@ -371,6 +652,7 @@ impl Engine {
             }),
         )?;
         let controller: ICoreWebView2Controller = rx.recv().expect("recv controller")?;
+        phase(21); // controller creado; registrando hooks
 
         self.hook_accelerators(&controller);
 
@@ -383,12 +665,17 @@ impl Engine {
         self.hook_cosmetics(&core, adblock)?;
         let _ = hook_favicon(&core, favicon_slot);
         let _ = hook_permissions(&core);
-        if url == NEWTAB_URL {
-            navigate_to_string(&core, newtab_html());
-        } else if url == PRIVATE_NEWTAB_URL {
-            navigate_to_string(&core, private_html());
-        } else {
-            navigate(&core, url);
+        let _ = hook_new_window(&core, private, tab_id);
+        let _ = hook_process_failed(&core, tab_id);
+        phase(22); // navegación inicial
+        if let Some(url) = navigate_to {
+            if url == NEWTAB_URL {
+                navigate_to_string(&core, newtab_html());
+            } else if url == PRIVATE_NEWTAB_URL {
+                navigate_to_string(&core, private_html());
+            } else {
+                navigate(&core, url);
+            }
         }
         Ok(WebView { controller, core })
     }
@@ -680,9 +967,11 @@ pub fn suspend(core: &ICoreWebView2) {
         return;
     };
     let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+    phase(23); // TrySuspend
     unsafe {
         let _ = c3.TrySuspend(&handler);
     }
+    phase(4);
 }
 
 /// Escala de rasterización del controller (ICoreWebView2Controller3): baja la

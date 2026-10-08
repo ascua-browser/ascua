@@ -268,6 +268,9 @@ struct KazeApp {
     last_window_title: String,
     init_error: Option<String>,
     hwnd: Option<HWND>,
+    /// Aviso transitorio en la barra de hints (popup bloqueado, crash, etc.),
+    /// con la hora en que se mostró para que se borre solo tras unos segundos.
+    notice: Option<(String, Instant)>,
 }
 
 impl eframe::App for KazeApp {
@@ -286,11 +289,36 @@ impl eframe::App for KazeApp {
         // El contenido de la página cambia sin producir eventos egui: refrescar solo.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
 
+        // Diagnóstico (watchdog en engine.rs): fases del frame.
+        //  1 init · 2 favicons · 3 memoria · 4 tick_suspend · 5 drenar eventos
+        //  6 atajos · 7 tabstrip · 8 menús · 9 toolbar · 10 hints/permisos/sugerencias
+        //  11 overlay · 12 apply_actions · 13 bounds/visibilidad · 14 sync · 15 persistir
+        //  20-23 dentro de engine (crear controller, hooks, navegar, TrySuspend)
+        let depth = engine::FRAME_DEPTH.fetch_add(1, Ordering::Relaxed) + 1;
+        if depth > 1 {
+            engine::log(&format!(
+                "REENTRADA de frame: profundidad={depth} fase_previa={}",
+                engine::FRAME_PHASE.load(Ordering::Relaxed)
+            ));
+        }
+        self.ui_inner(ui, frame);
+        engine::FRAME_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        if depth == 1 {
+            engine::frame_done();
+        }
+    }
+}
+
+impl KazeApp {
+    fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        engine::phase(1);
         if !self.initialized {
             self.init(frame);
         }
 
+        engine::phase(2);
         self.decode_favicons(ui.ctx());
+        engine::phase(3);
         // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
         let due = self
             .last_mem_check
@@ -313,18 +341,26 @@ impl eframe::App for KazeApp {
                 }
             }
         }
+        engine::phase(4);
         if self.current_threshold.as_secs() > 0 {
             self.tabs.tick_suspend(self.current_threshold);
         }
 
         let mut pending: Vec<Action> = Vec::new();
         self.hover_hint.clear();
+        engine::phase(5);
         self.drain_accels(&mut pending);
+        self.drain_engine_events(&mut pending);
+        engine::phase(6);
         self.collect_shortcuts(ui, &mut pending);
+        engine::phase(7);
         self.draw_tabstrip(ui, &mut pending);
+        engine::phase(8);
         self.draw_tab_menu(ui, &mut pending);
         self.draw_group_menu(ui, &mut pending);
+        engine::phase(9);
         self.draw_toolbar(ui, &mut pending);
+        engine::phase(10);
         self.draw_hint_bar(ui);
         self.draw_permission_prompt(ui);
         self.draw_suggestions(ui, &mut pending);
@@ -338,6 +374,7 @@ impl eframe::App for KazeApp {
         let overlay_open =
             self.show_menu || self.show_history || self.show_bookmarks || self.show_site_info;
         if overlay_open {
+            engine::phase(11);
             self.draw_overlay(ui, &mut pending);
         }
 
@@ -351,12 +388,16 @@ impl eframe::App for KazeApp {
             bottom: (content.bottom() * ppp).round() as i32,
         };
 
+        engine::phase(12);
         self.apply_actions(pending, bounds);
 
+        engine::phase(13);
         self.tabs.set_bounds_active(bounds);
         self.tabs.set_active_visible(!overlay_open);
 
+        engine::phase(14);
         self.sync_engine_state(ui.ctx());
+        engine::phase(15);
         self.persist_session_if_changed();
     }
 }
@@ -390,6 +431,8 @@ enum Action {
     ResumeTab(usize),
     OpenTabMenu(usize),
     OpenGroupMenu(u32),
+    OpenPopup(engine::NewWindowRequest),
+    ProcessFailed(engine::ProcessFailedEvent),
 }
 
 impl KazeApp {
@@ -405,6 +448,8 @@ impl KazeApp {
 
     fn init(&mut self, frame: &eframe::Frame) {
         self.initialized = true;
+        engine::start_watchdog();
+        engine::log("arranque");
         // Suspender pestañas inactivas tras N segundos (env KAZE_SUSPEND_SECS,
         // por defecto 5 min). Es la palanca real de RAM: lo que no miras, no gasta.
         let secs = std::env::var("KAZE_SUSPEND_SECS")
@@ -516,6 +561,37 @@ impl KazeApp {
                 _ => {}
             }
         }
+    }
+
+    /// Eventos del engine que no vienen del teclado: popups pendientes de abrir
+    /// como tab (NewWindowRequested) y fallos de proceso (ProcessFailed, RNF-05).
+    fn drain_engine_events(&mut self, pending: &mut Vec<Action>) {
+        for r in engine::take_new_windows() {
+            if self.engine.is_none() {
+                // Sin engine no hay dónde abrirlo: cerrar el deferral para no
+                // dejar al opener colgado en window.open.
+                engine::resolve_new_window(r.id, None);
+                continue;
+            }
+            pending.push(Action::OpenPopup(r));
+        }
+        // Si muere el proceso browser, CADA WebView vivo dispara su propio
+        // ProcessFailed; con uno basta para recrear el Engine.
+        let mut browser_exited = false;
+        for e in engine::take_process_failures() {
+            if e.kind == engine::ProcessFailure::BrowserExited {
+                if browser_exited {
+                    continue;
+                }
+                browser_exited = true;
+            }
+            pending.push(Action::ProcessFailed(e));
+        }
+    }
+
+    /// Muestra un aviso transitorio en la barra de hints (ver `draw_hint_bar`).
+    fn set_notice(&mut self, msg: impl Into<String>) {
+        self.notice = Some((msg.into(), Instant::now()));
     }
 
     /// Devuelve el foco Win32 a nuestra ventana (el WebView lo retiene) y
@@ -1228,17 +1304,24 @@ impl KazeApp {
     /// del control bajo el ratón. Reemplaza los tooltips flotantes, que el WebView
     /// nativo taparía.
     fn draw_hint_bar(&mut self, ui: &mut egui::Ui) {
+        // El aviso transitorio (popup bloqueado, crash recuperado…) pisa el
+        // hover_hint normal durante unos segundos y luego se borra solo.
+        if let Some((_, at)) = &self.notice {
+            if at.elapsed() >= Duration::from_secs(6) {
+                self.notice = None;
+            }
+        }
+        let (text, color) = match &self.notice {
+            Some((msg, _)) => (msg.clone(), egui::Color32::from_rgb(0xe0, 0xaf, 0x68)),
+            None => (self.hover_hint.clone(), egui::Color32::from_rgb(0x8b, 0x84, 0xa3)),
+        };
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 16.0;
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&self.hover_hint)
-                            .size(11.5)
-                            .color(egui::Color32::from_rgb(0x8b, 0x84, 0xa3)),
-                    )
-                    .truncate(),
+                    egui::Label::new(egui::RichText::new(&text).size(11.5).color(color))
+                        .truncate(),
                 );
             });
         });
@@ -1899,8 +1982,76 @@ impl KazeApp {
                     };
                     self.tab_menu = None;
                 }
+                Action::OpenPopup(req) => {
+                    engine::log(&format!("OpenPopup id={} creando tab...", req.id));
+                    let core = if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs
+                            .new_popup_tab(engine, bounds, &req.uri, ab, req.private, req.opener)
+                    } else {
+                        None
+                    };
+                    engine::log(&format!("OpenPopup id={} tab creada={}", req.id, core.is_some()));
+                    engine::resolve_new_window(req.id, core.as_ref());
+                    if core.is_none() {
+                        self.set_notice("No se pudo abrir la ventana emergente");
+                    }
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
+                Action::ProcessFailed(ev) => match ev.kind {
+                    engine::ProcessFailure::RendererCrashed => {
+                        if let Some(i) = self.tabs.index_of(ev.tab) {
+                            if i == self.tabs.active {
+                                // La visible se recarga ya.
+                                self.tabs.reload_tab(i);
+                                self.set_notice(
+                                    "La pestaña se reinició tras un fallo del renderizador",
+                                );
+                            } else {
+                                // Una inactiva vuelve a lazy: se recrea al activarla
+                                // (recargarla ahora resucitaría su renderer sin que
+                                // nadie la mire).
+                                self.tabs.drop_webview(i);
+                            }
+                        }
+                    }
+                    engine::ProcessFailure::RendererUnresponsive => {
+                        self.set_notice("La página no responde (F5 para recargar)");
+                    }
+                    engine::ProcessFailure::BrowserExited => {
+                        self.recreate_engine(bounds);
+                    }
+                    engine::ProcessFailure::Other => {}
+                },
             }
         }
+    }
+
+    /// RNF-05: el proceso browser de WebView2 murió. Invalida todos los
+    /// controllers y recrea el Engine entero; las pestañas recargan su
+    /// WebView de forma lazy la próxima vez que se activen.
+    fn recreate_engine(&mut self, bounds: RECT) {
+        self.tabs.invalidate_all();
+        self.engine = None;
+        self.accel_rx = None;
+        let Some(hwnd) = self.hwnd else {
+            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            return;
+        };
+        match Engine::new(hwnd) {
+            Ok(mut engine) => {
+                self.accel_rx = engine.take_accel_rx();
+                self.engine = Some(engine);
+            }
+            Err(e) => {
+                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                return;
+            }
+        }
+        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+            self.tabs.activate(self.tabs.active, engine, bounds, ab);
+        }
+        self.set_notice("WebView2 se reinició; las pestañas se recargarán al activarlas");
     }
 
     fn navigate_from_input(&self) {
