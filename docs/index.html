@@ -335,10 +335,15 @@
 </head>
 <body>
 <script>
+  var REPO = "https://github.com/JuanManiglia/kaze-browser";
+  var DOWNLOAD = REPO + "/releases/latest/download/kaze.exe";
+  var LICENSE = REPO + "/blob/main/LICENSE.md";
+  var RELEASES = REPO + "/releases";
   var KAZE_LINKS = {
-    download: "https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe",
-    repo: "https://github.com/JuanManiglia/kaze",
-    license: "https://github.com/JuanManiglia/kaze/blob/master/LICENSE.md"
+    download: DOWNLOAD,
+    repo: REPO,
+    license: LICENSE,
+    releases: RELEASES
   };
   document.querySelectorAll('[data-link]').forEach(function(el){
     var key = el.getAttribute('data-link');
@@ -359,11 +364,11 @@
       <a href="#faq">FAQ</a>
     </nav>
     <div class="nav__actions">
-      <a class="btn btn--ghost btn--sm" data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M14 4l-4 16"/></svg>
-        GitHub
+      <a class="btn btn--ghost btn--sm" data-link="releases" href="https://github.com/JuanManiglia/kaze-browser/releases" target="_blank" rel="noopener">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3h6a2 2 0 0 1 2 2v6l-9.5 9.5a1.5 1.5 0 0 1-2.1 0L3 15.1a1.5 1.5 0 0 1 0-2.1L12 3z"/><circle cx="16.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+        Versiones
       </a>
-      <a class="btn btn--primary btn--sm" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">Descargar</a>
+      <a class="btn btn--primary btn--sm" data-link="download" href="https://github.com/JuanManiglia/kaze-browser/releases/latest/download/kaze.exe">Descargar</a>
     </div>
   </div>
 </header>
@@ -377,13 +382,13 @@
       <h1>Un browser sin grasa para Windows 11</h1>
       <p class="hero__sub">Shell en Rust sobre el WebView2 que ya trae tu Windows, adblock nativo del motor de Brave y cero servicios de fondo. Las pestañas que no miras se suspenden solas.</p>
       <div class="hero__ctas">
-        <a class="btn btn--primary" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">
+        <a class="btn btn--primary" data-link="download" download href="https://github.com/JuanManiglia/kaze-browser/releases/latest/download/kaze.exe">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
           Descargar para Windows 11
         </a>
-        <a class="btn btn--ghost" data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M14 4l-4 16"/></svg>
-          Ver el código
+        <a class="btn btn--ghost" data-link="releases" href="https://github.com/JuanManiglia/kaze-browser/releases" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3h6a2 2 0 0 1 2 2v6l-9.5 9.5a1.5 1.5 0 0 1-2.1 0L3 15.1a1.5 1.5 0 0 1 0-2.1L12 3z"/><circle cx="16.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+          Notas de la versión
         </a>
       </div>
       <p class="hero__hint">kaze.exe · sin instalador · ~21 MB · gratis para uso personal</p>
@@ -544,7 +549,7 @@
         <div>
           <h2>Descargar Kaze</h2>
           <p>Un ejecutable, sin instalador, sin cuentas. Lo que ves es lo que corre.</p>
-          <a class="btn btn--primary" data-link="download" href="https://github.com/JuanManiglia/kaze/releases/latest/download/kaze.exe">
+          <a class="btn btn--primary" data-link="download" download href="https://github.com/JuanManiglia/kaze-browser/releases/latest/download/kaze.exe">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
             Descargar para Windows 11
           </a>
@@ -555,7 +560,7 @@
           </div>
           <div class="smartscreen">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3.5v5c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10v-5L12 3z"/><path d="M12 8v5.5M12 16.3v.1"/></svg>
-            <p>Windows puede avisar porque el ejecutable no está firmado: pulsa «Más información» → «Ejecutar de todas formas». El código es público, puedes auditarlo tú mismo.</p>
+            <p>Windows puede avisar porque el ejecutable no está firmado: pulsa «Más información» → «Ejecutar de todas formas». Comprueba el hash SHA-256 publicado en la página de la versión.</p>
           </div>
         </div>
         <div>
@@ -602,7 +607,7 @@
         </details>
         <details>
           <summary>¿Es seguro?<span class="plus" aria-hidden="true"></span></summary>
-          <p>El motor es el Chromium que Microsoft mantiene y actualiza a través de Edge. El código de Kaze es abierto y auditable.</p>
+          <p>El motor es el Chromium que Microsoft mantiene y actualiza a través de Edge. Kaze no pide cuentas, no envía telemetría y guarda todo su estado en <code>%APPDATA%\kaze</code>. Cada versión se publica con su hash SHA-256 para que compruebes que el archivo es el original.</p>
         </details>
         <details>
           <summary>¿Hay versión para Linux o Mac?<span class="plus" aria-hidden="true"></span></summary>
@@ -622,9 +627,8 @@
       </div>
       <p class="site-footer__meta">Hecho en Rust · PolyForm Small Business 1.0.0</p>
       <div class="site-footer__links">
-        <a data-link="repo" href="https://github.com/JuanManiglia/kaze" target="_blank" rel="noopener">GitHub</a>
-        <a data-link="license" href="https://github.com/JuanManiglia/kaze/blob/master/LICENSE.md" target="_blank" rel="noopener">Licencia</a>
-        <span title="Documentación interna de diseño, no publicada">Vault de diseño</span>
+        <a data-link="releases" href="https://github.com/JuanManiglia/kaze-browser/releases" target="_blank" rel="noopener">Versiones</a>
+        <a data-link="license" href="https://github.com/JuanManiglia/kaze-browser/blob/main/LICENSE.md" target="_blank" rel="noopener">Licencia</a>
       </div>
     </div>
     <p class="site-footer__tag">Speed. Focus. Freedom.</p>
