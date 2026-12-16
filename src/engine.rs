@@ -236,7 +236,7 @@ struct PendingNewWindow {
     deferral: ICoreWebView2Deferral,
 }
 
-/// Log de diagnóstico del engine (%APPDATA%/kaze/logs/engine.log).
+/// Log de diagnóstico del engine (%APPDATA%/ascua/logs/engine.log).
 pub fn log(msg: &str) {
     crate::adblock::log_to("engine.log", msg);
 }
@@ -271,7 +271,7 @@ pub fn frame_done() {
 /// Arranca el hilo watchdog (una vez). Loguea un STALL como mucho cada 10 s.
 pub fn start_watchdog() {
     std::thread::Builder::new()
-        .name("kaze-watchdog".into())
+        .name("ascua-watchdog".into())
         .spawn(|| {
             let mut last_report = 0u64;
             loop {
@@ -464,9 +464,9 @@ use crate::adblock::{host_of, Adblock};
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
 /// con NavigateToString desde HTML embebido).
-pub const NEWTAB_URL: &str = "kaze://newtab";
+pub const NEWTAB_URL: &str = "ascua://newtab";
 /// URL interna de la nueva pestaña privada (incógnito).
-pub const PRIVATE_NEWTAB_URL: &str = "kaze://private";
+pub const PRIVATE_NEWTAB_URL: &str = "ascua://private";
 
 /// HTML de la nueva pestaña, con logo y Space Grotesk embebidos (base64).
 /// Se construye una vez.
@@ -521,10 +521,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(hwnd: HWND) -> Result<Self, webview2_com::Error> {
-        let data_dir = format!(
-            "{}\\kaze\\webview2-data",
-            std::env::var("APPDATA").unwrap_or_default()
-        );
+        let data_dir = format!("{}\\webview2-data", crate::storage::data_dir());
         let data_dir = HSTRING::from(data_dir);
 
         // Flags de bajo consumo de Chromium (experimento R10): low-end-device-mode
@@ -534,7 +531,7 @@ impl Engine {
         // compartan pocos procesos (modelo tipo Firefox) en vez del proceso-por-sitio
         // de Chromium. process-per-site refuerza el compartir; low-end-device-mode
         // recorta memoria de tiles/render.
-        let limit = std::env::var("KAZE_RENDERER_LIMIT").unwrap_or_else(|_| "4".to_owned());
+        let limit = std::env::var("ASCUA_RENDERER_LIMIT").unwrap_or_else(|_| "4".to_owned());
         let options = CoreWebView2EnvironmentOptions::default();
         unsafe {
             options.set_additional_browser_arguments(format!(

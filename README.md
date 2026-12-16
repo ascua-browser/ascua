@@ -1,4 +1,4 @@
-# 風 Kaze
+# Ascua
 
 Browser personal ligero para Windows 11: shell en Rust sobre el runtime **WebView2** del sistema (el Chromium de Edge, sin bundlear engine), con adblock nativo ([adblock-rust](https://github.com/brave/adblock-rust), el engine de Brave) y cero servicios de fondo.
 
@@ -28,11 +28,11 @@ Con 8 tabs abiertas (7 suspendidas):
 
 | Browser | RAM |
 |---|---|
-| Kaze | 1298 MB |
+| Ascua | 1298 MB |
 | Brave | 1714 MB |
 | Chrome | 1929 MB |
 
-Kaze usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañas, Kaze sube a 2103 MB (24% peor que Brave): por pestaña activa WebView2 es Chromium stock y no baja de Brave — el ahorro viene de suspender lo que no se está mirando.
+Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañas, Ascua sube a 2103 MB (24% peor que Brave): por pestaña activa WebView2 es Chromium stock y no baja de Brave — el ahorro viene de suspender lo que no se está mirando.
 
 ### Atajos
 
@@ -54,11 +54,11 @@ Kaze usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestaña
 
 | Variable | Default | Qué hace |
 |---|---|---|
-| `KAZE_SUSPEND_SECS` | 300 | Segundos de inactividad antes de suspender una pestaña |
-| `KAZE_ADAPTIVE` | 1 | Ajusta la suspensión según la presión de RAM del sistema |
-| `KAZE_ADAPTIVE_QUALITY` | 0 | Escala de rasterización adaptativa (off por defecto) |
-| `KAZE_RENDERER_LIMIT` | 4 | Límite de procesos renderer (`--renderer-process-limit`) |
-| `KAZE_LOAD_ALL` | — | Modo benchmark: carga todas las pestañas sin lazy |
+| `ASCUA_SUSPEND_SECS` | 300 | Segundos de inactividad antes de suspender una pestaña |
+| `ASCUA_ADAPTIVE` | 1 | Ajusta la suspensión según la presión de RAM del sistema |
+| `ASCUA_ADAPTIVE_QUALITY` | 0 | Escala de rasterización adaptativa (off por defecto) |
+| `ASCUA_RENDERER_LIMIT` | 4 | Límite de procesos renderer (`--renderer-process-limit`) |
+| `ASCUA_LOAD_ALL` | — | Modo benchmark: carga todas las pestañas sin lazy |
 
 ### Pendiente
 
@@ -82,4 +82,4 @@ El vault de diseño (visión, PRD, TRD, arquitectura, decisiones) vive en un rep
 
 ## Licencia
 
-[PolyForm Small Business 1.0.0](LICENSE.md) — gratis para individuos y organizaciones de menos de 100 personas y menos de 1 M USD de ingresos anuales; por encima de eso, contactar al autor para una licencia comercial.
+[Mozilla Public License 2.0 (MPL-2.0)](LICENSE) — software libre, gratis para cualquier uso, con el código disponible en este repositorio.

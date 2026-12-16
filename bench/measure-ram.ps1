@@ -1,13 +1,13 @@
-# Kaze — medición de RAM comparada (protocolo PRD §2 del vault)
+# Ascua — medición de RAM comparada (protocolo PRD §2 del vault)
 #
 # Uso:
-#   1. Abre en Kaze y en Brave (y opcionalmente Chrome/Edge) LAS MISMAS tabs (misma lista de URLs).
+#   1. Abre en Ascua y en Brave (y opcionalmente Chrome/Edge) LAS MISMAS tabs (misma lista de URLs).
 #   2. Espera ~1 min a que asienten.
 #   3. pwsh bench/measure-ram.ps1
 #
 # Suma el working set de TODO el árbol de procesos de cada browser.
-# Para Kaze: kaze.exe + los procesos msedgewebview2.exe cuyo command line
-# apunta a nuestra user data folder (kaze\webview2-data) — así NO se cuelan
+# Para Ascua: ascua.exe + los procesos msedgewebview2.exe cuyo command line
+# apunta a nuestra user data folder (ascua\webview2-data) — así NO se cuelan
 # WebView2 de otras apps (Widgets, Office, etc.).
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -18,16 +18,16 @@ function Sum-MB {
     [math]::Round((($Procs | Measure-Object -Property WorkingSet64 -Sum).Sum) / 1MB, 1)
 }
 
-# --- Kaze: shell + sus procesos WebView2 (filtrados por user data folder) ---
-$kazeShell = @(Get-Process -Name kaze)
-$kazeWvIds = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
-    Where-Object { $_.CommandLine -match 'kaze\\webview2-data' } |
+# --- Ascua: shell + sus procesos WebView2 (filtrados por user data folder) ---
+$ascuaShell = @(Get-Process -Name ascua)
+$ascuaWvIds = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+    Where-Object { $_.CommandLine -match 'ascua\\webview2-data' } |
     Select-Object -ExpandProperty ProcessId
-$kazeWv = @($kazeWvIds | ForEach-Object { Get-Process -Id $_ })
-$kazeProcs = @($kazeShell) + @($kazeWv)
+$ascuaWv = @($ascuaWvIds | ForEach-Object { Get-Process -Id $_ })
+$ascuaProcs = @($ascuaShell) + @($ascuaWv)
 
 $browsers = [ordered]@{
-    'Kaze'    = $kazeProcs
+    'Ascua'    = $ascuaProcs
     'Brave'   = @(Get-Process -Name brave)
     'Chrome'  = @(Get-Process -Name chrome)
     'Edge'    = @(Get-Process -Name msedge)
@@ -49,13 +49,13 @@ foreach ($name in $browsers.Keys) {
     $results += [pscustomobject]@{ Timestamp = $stamp; Browser = $name; Processes = $procs.Count; RamMB = $mb }
 }
 
-if ($kazeProcs.Count -gt 0 -and ($browsers['Brave'] | Where-Object { $_ }).Count -gt 0) {
-    $k = Sum-MB $kazeProcs
+if ($ascuaProcs.Count -gt 0 -and ($browsers['Brave'] | Where-Object { $_ }).Count -gt 0) {
+    $k = Sum-MB $ascuaProcs
     $b = Sum-MB $browsers['Brave']
     if ($b -gt 0) {
         $delta = [math]::Round((1 - $k / $b) * 100, 1)
         Write-Host ""
-        Write-Host ("Kaze vs Brave: {0}% menos RAM (objetivo: 20-30%)" -f $delta) -ForegroundColor Yellow
+        Write-Host ("Ascua vs Brave: {0}% menos RAM (objetivo: 20-30%)" -f $delta) -ForegroundColor Yellow
     }
 }
 

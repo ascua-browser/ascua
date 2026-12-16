@@ -48,10 +48,10 @@ pub struct TabGroup {
     pub collapsed: bool,
 }
 
-/// Paleta para grupos nuevos (se cicla por orden de creación). Marca Kaze
+/// Paleta para grupos nuevos (se cicla por orden de creación). Marca Ascua
 /// primero (morado, eléctrico, magenta), luego hues distintos para diferenciar.
 pub const GROUP_COLORS: &[[u8; 3]] = &[
-    [0x7c, 0x3a, 0xed], // kaze purple
+    [0x7c, 0x3a, 0xed], // ascua purple
     [0xab, 0x55, 0xf7], // electric
     [0xec, 0x40, 0x99], // magenta
     [0x9e, 0xce, 0x6a], // verde
@@ -474,7 +474,7 @@ impl TabManager {
         let url = engine::source_url(&wv.core);
         let title = engine::document_title(&wv.core);
         // La nueva pestaña se pinta con NavigateToString → Source == "about:blank";
-        // no sobrescribir la url interna (kaze://newtab) con eso.
+        // no sobrescribir la url interna (ascua://newtab) con eso.
         if !url.is_empty() && url != "about:blank" && url != tab.url {
             tab.url = url;
             outcome.url_changed = true;

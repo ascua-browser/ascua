@@ -1,4 +1,4 @@
-// Scriptlet dedicado de Kaze para YouTube — inyectado a document-start.
+// Scriptlet dedicado de Ascua para YouTube — inyectado a document-start.
 // Equivale a lo que logran juntas las reglas +js(set/json-prune/replace-fetch)
 // de uBlock: quitar los campos de anuncios del player response de YouTube,
 // tanto del bootstrap (ytInitialPlayerResponse) como de las respuestas
@@ -93,14 +93,14 @@
   try {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
-      this.__kazeYtAd =
+      this.__ascuaYtAd =
         typeof url === "string" &&
         /\/youtubei\/v1\/(player|next|reel_watch_sequence)/.test(url);
       return origOpen.apply(this, arguments);
     };
     var origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function () {
-      if (this.__kazeYtAd) {
+      if (this.__ascuaYtAd) {
         var xhr = this;
         this.addEventListener("readystatechange", function () {
           if (xhr.readyState === 4 && xhr.responseType === "" && xhr.responseText) {

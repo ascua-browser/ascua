@@ -1,10 +1,10 @@
 [package]
-name = "kaze"
+name = "ascua"
 version = "0.1.0"
 edition = "2024"
-description = "Kaze (風) — lightweight personal browser for Windows: Rust shell over the system WebView2 runtime, with native adblock"
-license = "PolyForm-Small-Business-1.0.0"
-repository = ""
+description = "Ascua Browser: lightweight browser for Windows. Rust shell with swappable engines (system WebView2 today, Servo experimental), native adblock"
+license = "MPL-2.0"
+repository = "https://github.com/ascua-browser/ascua"
 
 [dependencies]
 # default-features incluye "single-thread" (Rc, !Send) — lo quitamos para poder

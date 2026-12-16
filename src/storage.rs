@@ -19,15 +19,80 @@ fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
+/// Directorio de datos del usuario: %APPDATA%\ascua.
+pub fn data_dir() -> String {
+    format!("{}\\ascua", std::env::var("APPDATA").unwrap_or_default())
+}
+
+/// Resultado de intentar migrar los datos del nombre anterior.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// No había nada que migrar.
+    Nothing,
+    /// Se movió el directorio antiguo y/o se renombró la base de datos.
+    Migrated,
+}
+
+/// Migra los datos del nombre anterior dentro de `base`. Nunca borra ni
+/// sobrescribe nada. Dos pasos independientes:
+/// 1. Si `<base>\ascua` no existe y `<base>\kaze` sí, mueve el directorio.
+/// 2. Siempre, si `<base>\ascua\kaze.db*` existe y el `ascua.db*` correspondiente
+///    no, lo renombra (así un fallo a medias del paso 2 se reintenta en el
+///    siguiente arranque aunque el directorio nuevo ya exista).
+///
+/// Devuelve `Migrated` si hizo algún cambio. Un `Err` deja el estado tal cual
+/// (el directorio nuevo no se crea si falla el paso 1).
+fn migrate_in(base: &std::path::Path) -> std::io::Result<Migration> {
+    let old = base.join("kaze");
+    let new = base.join("ascua");
+    let mut changed = false;
+    if !new.exists() && old.exists() {
+        std::fs::rename(&old, &new)?;
+        changed = true;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let from = new.join(format!("kaze.db{suffix}"));
+        let to = new.join(format!("ascua.db{suffix}"));
+        if from.exists() && !to.exists() {
+            std::fs::rename(&from, &to)?;
+            changed = true;
+        }
+    }
+    Ok(if changed { Migration::Migrated } else { Migration::Nothing })
+}
+
+/// Migra los datos de la versión anterior (%APPDATA%\kaze) a %APPDATA%\ascua.
+/// Llamar al principio de `main()`, antes de crear nada en el directorio nuevo.
+/// Si falla (p. ej. el navegador antiguo sigue abierto) devuelve el error y no
+/// crea nada: el llamador debe avisar y terminar el proceso, de modo que
+/// %APPDATA%\ascua no exista y el siguiente arranque reintente la migración.
+pub fn migrate_legacy_data_dir() -> std::io::Result<Migration> {
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    if appdata.is_empty() {
+        return Ok(Migration::Nothing);
+    }
+    migrate_in(std::path::Path::new(&appdata))
+}
+
+/// Convierte las URLs internas del nombre anterior (guardadas en la sesión) a
+/// las actuales. Cualquier otra URL se devuelve igual.
+pub fn normalize_legacy_url(url: String) -> String {
+    match url.as_str() {
+        "kaze://newtab" => crate::engine::NEWTAB_URL.to_owned(),
+        "kaze://private" => crate::engine::PRIVATE_NEWTAB_URL.to_owned(),
+        _ => url,
+    }
+}
+
 pub struct Storage {
     conn: Connection,
 }
 
 impl Storage {
     pub fn new() -> rusqlite::Result<Self> {
-        let dir = format!("{}\\kaze", std::env::var("APPDATA").unwrap_or_default());
+        let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let conn = Connection::open(format!("{dir}\\kaze.db"))?;
+        let conn = Connection::open(format!("{dir}\\ascua.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS session_tabs (
@@ -331,7 +396,7 @@ impl Storage {
             if is_active != 0 {
                 active = tabs.len();
             }
-            tabs.push((url, title, group.map(|g| g as u32)));
+            tabs.push((normalize_legacy_url(url), title, group.map(|g| g as u32)));
         }
         Ok((tabs, active))
     }
@@ -344,5 +409,108 @@ fn parse_hex_color(s: &str) -> [u8; 3] {
         [byte(0), byte(2), byte(4)]
     } else {
         [0x7a, 0xa2, 0xf7]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Directorio temporal único bajo temp_dir(); se borra al soltarse.
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("ascua-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn migra_solo_antiguo() {
+        let t = Tmp::new("solo-antiguo");
+        let old = t.0.join("kaze");
+        std::fs::create_dir_all(old.join("filters")).unwrap();
+        std::fs::write(old.join("kaze.db"), b"db").unwrap();
+        std::fs::write(old.join("kaze.db-wal"), b"wal").unwrap();
+        std::fs::write(old.join("kaze.db-shm"), b"shm").unwrap();
+
+        assert_eq!(migrate_in(&t.0).unwrap(), Migration::Migrated);
+        let new = t.0.join("ascua");
+        assert!(!old.exists());
+        assert!(new.join("filters").is_dir());
+        assert_eq!(std::fs::read(new.join("ascua.db")).unwrap(), b"db");
+        assert_eq!(std::fs::read(new.join("ascua.db-wal")).unwrap(), b"wal");
+        assert_eq!(std::fs::read(new.join("ascua.db-shm")).unwrap(), b"shm");
+        assert!(!new.join("kaze.db").exists());
+    }
+
+    #[test]
+    fn existen_ambos_no_toca_nada() {
+        let t = Tmp::new("ambos");
+        let (old, new) = (t.0.join("kaze"), t.0.join("ascua"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("kaze.db"), b"viejo").unwrap();
+        std::fs::write(new.join("ascua.db"), b"nuevo").unwrap();
+
+        assert_eq!(migrate_in(&t.0).unwrap(), Migration::Nothing);
+        assert_eq!(std::fs::read(old.join("kaze.db")).unwrap(), b"viejo");
+        assert_eq!(std::fs::read(new.join("ascua.db")).unwrap(), b"nuevo");
+        assert!(!new.join("kaze.db").exists());
+    }
+
+    #[test]
+    fn renombra_db_si_el_directorio_nuevo_ya_existe() {
+        // Caso: el rename del directorio tuvo éxito pero el de la base de datos falló.
+        let t = Tmp::new("db-pendiente");
+        let new = t.0.join("ascua");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("kaze.db"), b"db").unwrap();
+        std::fs::write(new.join("kaze.db-wal"), b"wal").unwrap();
+
+        assert_eq!(migrate_in(&t.0).unwrap(), Migration::Migrated);
+        assert_eq!(std::fs::read(new.join("ascua.db")).unwrap(), b"db");
+        assert_eq!(std::fs::read(new.join("ascua.db-wal")).unwrap(), b"wal");
+        assert!(!new.join("kaze.db").exists());
+        assert!(!new.join("kaze.db-wal").exists());
+    }
+
+    #[test]
+    fn no_sobrescribe_db_nueva_en_directorio_nuevo() {
+        let t = Tmp::new("db-ambas");
+        let new = t.0.join("ascua");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("kaze.db"), b"viejo").unwrap();
+        std::fs::write(new.join("ascua.db"), b"nuevo").unwrap();
+
+        assert_eq!(migrate_in(&t.0).unwrap(), Migration::Nothing);
+        assert_eq!(std::fs::read(new.join("kaze.db")).unwrap(), b"viejo");
+        assert_eq!(std::fs::read(new.join("ascua.db")).unwrap(), b"nuevo");
+    }
+
+    #[test]
+    fn no_existe_ninguno() {
+        let t = Tmp::new("ninguno");
+        assert_eq!(migrate_in(&t.0).unwrap(), Migration::Nothing);
+        assert!(!t.0.join("ascua").exists());
+        assert!(!t.0.join("kaze").exists());
+    }
+
+    #[test]
+    fn normaliza_urls_antiguas() {
+        assert_eq!(normalize_legacy_url("kaze://newtab".into()), "ascua://newtab");
+        assert_eq!(normalize_legacy_url("kaze://private".into()), "ascua://private");
+        assert_eq!(
+            normalize_legacy_url("https://example.com/kaze://newtab".into()),
+            "https://example.com/kaze://newtab"
+        );
     }
 }

@@ -1,5 +1,5 @@
 //! Adblock nativo: el engine adblock-rust de Brave + listas EasyList/EasyPrivacy
-//! cacheadas en %APPDATA%/kaze/filters. Módulo engine-agnóstico: la capa COM
+//! cacheadas en %APPDATA%/ascua/filters. Módulo engine-agnóstico: la capa COM
 //! (engine.rs) le pregunta should_block por cada request de red.
 
 use std::collections::HashSet;
@@ -29,7 +29,7 @@ const RESOURCES_URL: &str =
     "https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json";
 const REFRESH_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// Scriptlet propio de Kaze para YouTube. adblock-rust 0.13 no puede resolver
+/// Scriptlet propio de Ascua para YouTube. adblock-rust 0.13 no puede resolver
 /// los scriptlets modernos de uBO (json-prune-fetch-response, etc.) que las
 /// reglas de YouTube necesitan — su ensamblador solo lee el formato viejo.
 /// En vez de eso inyectamos este script dedicado. Ver youtube_adblock.js.
@@ -68,10 +68,7 @@ impl Adblock {
     }
 
     fn filters_dir() -> PathBuf {
-        let dir = PathBuf::from(format!(
-            "{}\\kaze\\filters",
-            std::env::var("APPDATA").unwrap_or_default()
-        ));
+        let dir = PathBuf::from(format!("{}\\filters", crate::storage::data_dir()));
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -263,10 +260,10 @@ fn log_line(msg: &str) {
     log_to("adblock.log", msg);
 }
 
-/// Añade una línea con timestamp a %APPDATA%/kaze/logs/<file>.
+/// Añade una línea con timestamp a %APPDATA%/ascua/logs/<file>.
 pub fn log_to(file: &str, msg: &str) {
     use std::io::Write;
-    let dir = format!("{}\\kaze\\logs", std::env::var("APPDATA").unwrap_or_default());
+    let dir = format!("{}\\logs", crate::storage::data_dir());
     let _ = std::fs::create_dir_all(&dir);
     let ts = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

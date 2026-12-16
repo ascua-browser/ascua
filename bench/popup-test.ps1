@@ -1,9 +1,9 @@
-# Kaze — prueba automatizada del flujo NewWindowRequested (popups como pestañas).
+# Ascua — prueba automatizada del flujo NewWindowRequested (popups como pestañas).
 #
-# Lanza kaze.exe (debug), navega por la barra (Ctrl+L) a bench/popup-test.html,
+# Lanza ascua.exe (debug), navega por la barra (Ctrl+L) a bench/popup-test.html,
 # simula un click en el contenido (user gesture → window.open) y comprueba que
 # la UI sigue viva: proceso Responding, CPU en reposo, título de ventana = página
-# del popup. Imprime el engine.log con la traza del evento. Cierra Kaze al final.
+# del popup. Imprime el engine.log con la traza del evento. Cierra Ascua al final.
 #
 # Uso (desde la raíz del repo, tras `cargo build`):
 #   pwsh bench/popup-test.ps1                     # popup a otro sitio (example.com)
@@ -28,14 +28,14 @@ public static class W {
 }
 "@
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
-$exe = Join-Path $root 'target\debug\kaze.exe'
+$exe = Join-Path $root 'target\debug\ascua.exe'
 $html = if ($Same) { 'popup-test-same.html' } else { 'popup-test.html' }
 $page = 'file:///' + ((Join-Path $PSScriptRoot $html) -replace '\\', '/')
-$log = "$env:APPDATA\kaze\logs\engine.log"
+$log = "$env:APPDATA\ascua\logs\engine.log"
 
-Get-Process kaze | Stop-Process -Force; Start-Sleep 2
+Get-Process ascua | Stop-Process -Force; Start-Sleep 2
 if (Test-Path $log) { Remove-Item $log }
-if ($RendererLimit) { $env:KAZE_RENDERER_LIMIT = $RendererLimit } else { Remove-Item Env:KAZE_RENDERER_LIMIT -ErrorAction SilentlyContinue }
+if ($RendererLimit) { $env:ASCUA_RENDERER_LIMIT = $RendererLimit } else { Remove-Item Env:ASCUA_RENDERER_LIMIT -ErrorAction SilentlyContinue }
 "limit=$RendererLimit same=$Same"
 $p = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
 Start-Sleep 8
@@ -67,6 +67,6 @@ for ($i = 1; $i -le $Clicks; $i++) {
 }
 "--- engine.log ---"
 if (Test-Path $log) { Get-Content $log } else { "(sin engine.log)" }
-"--- procesos WebView2 de Kaze: " + @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'kaze\\webview2-data' }).Count
-Get-Process kaze | Stop-Process -Force
+"--- procesos WebView2 de Ascua: " + @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'ascua\\webview2-data' }).Count
+Get-Process ascua | Stop-Process -Force
 "fin"

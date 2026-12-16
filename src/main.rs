@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Kaze — Fase 1: multi-tab + sesión + historial (panel Ctrl+H y autocompletado),
+//! Ascua — Fase 1: multi-tab + sesión + historial (panel Ctrl+H y autocompletado),
 //! atajos capturados también dentro del WebView, iconos Fluent del sistema.
 
 mod adblock;
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use adblock::Adblock;
@@ -52,32 +54,42 @@ const ICON_INFO: char = '\u{E946}';
 const ICON_PRIVATE: char = '\u{E727}';
 
 fn main() -> eframe::Result {
+    // Antes de crear nada en %APPDATA%\ascua: mueve los datos de la versión anterior.
+    // Si falla se avisa y se sale sin crear nada, para que el siguiente arranque reintente.
+    if let Err(e) = storage::migrate_legacy_data_dir() {
+        let text = HSTRING::from(format!(
+            "No se pudieron mover tus datos de la versión anterior (Kaze). \
+             Cierra Kaze si sigue abierto y vuelve a abrir Ascua. \
+             Tus datos no se han modificado.\n\n{e}"
+        ));
+        unsafe {
+            MessageBoxW(None, &text, w!("Ascua"), MB_OK | MB_ICONERROR);
+        }
+        std::process::exit(1);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
-            .with_title("Kaze")
+            .with_title("Ascua")
             .with_icon(std::sync::Arc::new(
-                logo_rgba(128)
-                    .map(|(rgba, width, height)| egui::IconData {
+                {
+                    let (rgba, width, height) = window_icon_rgba(128);
+                    egui::IconData {
                         rgba,
                         width,
                         height,
-                    })
-                    .unwrap_or_else(|| egui::IconData {
-                        rgba: kaze_bolt_rgba(128, true),
-                        width: 128,
-                        height: 128,
-                    }),
+                    }
+                },
             )),
         ..Default::default()
     };
     eframe::run_native(
-        "kaze",
+        "ascua",
         options,
         Box::new(|cc| {
             let icons_loaded = load_fonts(&cc.egui_ctx);
             apply_style(&cc.egui_ctx);
-            Ok(Box::new(KazeApp {
+            Ok(Box::new(AscuaApp {
                 icons_loaded,
                 ..Default::default()
             }))
@@ -176,38 +188,38 @@ fn load_fonts(ctx: &egui::Context) -> bool {
     icons_loaded
 }
 
-// Paleta de marca Kaze (brand book) — dirección "Voltage".
-const KAZE_PURPLE: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x3a, 0xed);
-const KAZE_ELECTRIC: egui::Color32 = egui::Color32::from_rgb(0xab, 0x55, 0xf7);
-const KAZE_MAGENTA: egui::Color32 = egui::Color32::from_rgb(0xec, 0x40, 0x99);
-const KAZE_INDIGO: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1b, 0x2e);
-const KAZE_INK: egui::Color32 = egui::Color32::from_rgb(0xec, 0xe9, 0xf6);
+// Paleta de marca Ascua (brand book) — dirección "Voltage".
+const BRAND_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x3a, 0xed);
+const BRAND_ACCENT: egui::Color32 = egui::Color32::from_rgb(0xab, 0x55, 0xf7);
+const BRAND_HOT: egui::Color32 = egui::Color32::from_rgb(0xec, 0x40, 0x99);
+const BRAND_BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1b, 0x2e);
+const BRAND_INK: egui::Color32 = egui::Color32::from_rgb(0xec, 0xe9, 0xf6);
 
 /// Tema propio "Voltage": indigo profundo, acento morado eléctrico de marca.
 fn apply_style(ctx: &egui::Context) {
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     let mut v = egui::Visuals::dark();
 
-    let bg = KAZE_INDIGO;
+    let bg = BRAND_BG;
     let field = egui::Color32::from_rgb(0x10, 0x0e, 0x18); // fondo de barra URL / inputs
     let raised = egui::Color32::from_rgb(0x2a, 0x25, 0x40); // superficie elevada / hover
-    let accent = KAZE_PURPLE;
+    let accent = BRAND_PRIMARY;
 
-    v.override_text_color = Some(KAZE_INK);
+    v.override_text_color = Some(BRAND_INK);
     v.panel_fill = bg;
     v.window_fill = bg;
     v.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x2b, 0x25, 0x40));
     v.extreme_bg_color = field;
     // Pestaña activa / selección: relleno morado sólido de marca.
     v.selection.bg_fill = accent;
-    v.selection.stroke = egui::Stroke::new(1.0, KAZE_ELECTRIC);
-    v.hyperlink_color = KAZE_ELECTRIC;
+    v.selection.stroke = egui::Stroke::new(1.0, BRAND_ACCENT);
+    v.hyperlink_color = BRAND_ACCENT;
     v.widgets.noninteractive.bg_fill = bg;
     v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
     v.widgets.inactive.bg_fill = raised;
-    v.widgets.hovered.weak_bg_fill = KAZE_ELECTRIC.linear_multiply(0.20);
-    v.widgets.active.weak_bg_fill = KAZE_ELECTRIC.linear_multiply(0.32);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, KAZE_ELECTRIC.linear_multiply(0.5));
+    v.widgets.hovered.weak_bg_fill = BRAND_ACCENT.linear_multiply(0.20);
+    v.widgets.active.weak_bg_fill = BRAND_ACCENT.linear_multiply(0.32);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, BRAND_ACCENT.linear_multiply(0.5));
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -226,7 +238,7 @@ fn apply_style(ctx: &egui::Context) {
 }
 
 #[derive(Default)]
-struct KazeApp {
+struct AscuaApp {
     initialized: bool,
     icons_loaded: bool,
     engine: Option<Engine>,
@@ -273,14 +285,14 @@ struct KazeApp {
     notice: Option<(String, Instant)>,
 }
 
-impl eframe::App for KazeApp {
+impl eframe::App for AscuaApp {
     /// Color de fondo opaco (indigo de marca): evita que la ventana se
     /// transparente al escritorio donde no dibuja egui (área del WebView).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [
-            KAZE_INDIGO.r() as f32 / 255.0,
-            KAZE_INDIGO.g() as f32 / 255.0,
-            KAZE_INDIGO.b() as f32 / 255.0,
+            BRAND_BG.r() as f32 / 255.0,
+            BRAND_BG.g() as f32 / 255.0,
+            BRAND_BG.b() as f32 / 255.0,
             1.0,
         ]
     }
@@ -309,7 +321,7 @@ impl eframe::App for KazeApp {
     }
 }
 
-impl KazeApp {
+impl AscuaApp {
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         engine::phase(1);
         if !self.initialized {
@@ -435,7 +447,7 @@ enum Action {
     ProcessFailed(engine::ProcessFailedEvent),
 }
 
-impl KazeApp {
+impl AscuaApp {
     fn icon(&self, glyph: char, fallback: &str) -> egui::RichText {
         if self.icons_loaded {
             egui::RichText::new(glyph.to_string())
@@ -450,21 +462,21 @@ impl KazeApp {
         self.initialized = true;
         engine::start_watchdog();
         engine::log("arranque");
-        // Suspender pestañas inactivas tras N segundos (env KAZE_SUSPEND_SECS,
+        // Suspender pestañas inactivas tras N segundos (env ASCUA_SUSPEND_SECS,
         // por defecto 5 min). Es la palanca real de RAM: lo que no miras, no gasta.
-        let secs = std::env::var("KAZE_SUSPEND_SECS")
+        let secs = std::env::var("ASCUA_SUSPEND_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(300);
         self.suspend_after = Duration::from_secs(secs.max(2));
         // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
-        // está baja y se relaja cuando sobra. KAZE_ADAPTIVE=0 lo desactiva.
-        self.adaptive = std::env::var("KAZE_ADAPTIVE").map(|v| v != "0").unwrap_or(true);
+        // está baja y se relaja cuando sobra. ASCUA_ADAPTIVE=0 lo desactiva.
+        self.adaptive = std::env::var("ASCUA_ADAPTIVE").map(|v| v != "0").unwrap_or(true);
         // Calidad adaptativa: baja la escala de rasterización bajo presión de RAM.
         // Palanca menor (memoria de GPU), off por defecto para no perder nitidez;
-        // KAZE_ADAPTIVE_QUALITY=1 la activa.
+        // ASCUA_ADAPTIVE_QUALITY=1 la activa.
         self.adaptive_quality =
-            std::env::var("KAZE_ADAPTIVE_QUALITY").map(|v| v != "0").unwrap_or(false);
+            std::env::var("ASCUA_ADAPTIVE_QUALITY").map(|v| v != "0").unwrap_or(false);
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -518,7 +530,7 @@ impl KazeApp {
             self.tabs
                 .activate(active.min(restored.len() - 1), engine, bounds, ab);
             // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
-            if std::env::var("KAZE_LOAD_ALL").is_ok() {
+            if std::env::var("ASCUA_LOAD_ALL").is_ok() {
                 self.tabs.load_all(engine, bounds, ab);
             }
         }
@@ -855,14 +867,14 @@ impl KazeApp {
                             // Texto de la etiqueta según estado.
                             let text = if *selected {
                                 let t = egui::RichText::new(label).strong();
-                                if *private { t.color(KAZE_ELECTRIC) } else { t }
+                                if *private { t.color(BRAND_ACCENT) } else { t }
                             } else if dormant {
                                 egui::RichText::new(label)
                                     .italics()
                                     .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
                             } else if *private {
                                 egui::RichText::new(label)
-                                    .color(KAZE_ELECTRIC.linear_multiply(0.85))
+                                    .color(BRAND_ACCENT.linear_multiply(0.85))
                             } else {
                                 egui::RichText::new(label)
                             };
@@ -1121,7 +1133,7 @@ impl KazeApp {
         if is_private {
             ui.label(
                 egui::RichText::new("🕶  Navegación privada")
-                    .color(KAZE_ELECTRIC)
+                    .color(BRAND_ACCENT)
                     .size(14.0),
             );
         } else if url.starts_with("https://") {
@@ -1133,7 +1145,7 @@ impl KazeApp {
         } else if url.starts_with("http://") {
             ui.label(
                 egui::RichText::new("⚠  La conexión NO es segura (HTTP)")
-                    .color(KAZE_MAGENTA)
+                    .color(BRAND_HOT)
                     .size(14.0),
             );
             ui.label(
@@ -1144,7 +1156,7 @@ impl KazeApp {
                 .size(12.5),
             );
         } else {
-            ui.label(egui::RichText::new("Página interna de Kaze").weak().size(14.0));
+            ui.label(egui::RichText::new("Página interna de Ascua").weak().size(14.0));
         }
 
         ui.add_space(16.0);
@@ -1165,7 +1177,7 @@ impl KazeApp {
                     let col = if *allow {
                         egui::Color32::from_rgb(0x9e, 0xce, 0x6a)
                     } else {
-                        KAZE_MAGENTA
+                        BRAND_HOT
                     };
                     ui.label(egui::RichText::new(state).color(col).size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1288,7 +1300,7 @@ impl KazeApp {
                             engine::resolve_permission(req.id, false, self.perm_remember);
                         }
                         if ui
-                            .button(egui::RichText::new("Permitir").color(KAZE_INK))
+                            .button(egui::RichText::new("Permitir").color(BRAND_INK))
                             .clicked()
                         {
                             engine::resolve_permission(req.id, true, self.perm_remember);
@@ -1328,13 +1340,12 @@ impl KazeApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        // Logo Kaze (rayo de marca) generado por código, cacheado como textura.
+        // Logo de la marca (assets/icon.png), cacheado como textura.
         if self.bolt_texture.is_none() {
-            let (rgba, w, h) =
-                logo_rgba(48).unwrap_or_else(|| (kaze_bolt_rgba(48, false), 48, 48));
+            let (rgba, w, h) = toolbar_logo_rgba(48);
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
             self.bolt_texture =
-                Some(ui.ctx().load_texture("kaze-bolt", img, egui::TextureOptions::LINEAR));
+                Some(ui.ctx().load_texture("ascua-logo", img, egui::TextureOptions::LINEAR));
         }
         let bolt_tex = self.bolt_texture.clone();
         // Inactivas = suspendidas O nunca cargadas (lazy); ninguna gasta RAM.
@@ -1347,7 +1358,7 @@ impl KazeApp {
             .filter(|(i, t)| *i != active_idx && (t.suspended || t.live.is_none()))
             .count();
         let bolt_hover = format!(
-            "Kaze — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}\n{} pestañas inactivas",
+            "Ascua — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}\n{} pestañas inactivas",
             self.mem_load,
             self.current_threshold.as_secs(),
             if self.adaptive { " (adaptativo)" } else { "" },
@@ -1400,7 +1411,7 @@ impl KazeApp {
                 .and_then(|u| self.storage.as_ref().map(|s| s.bookmark_id(u).is_some()))
                 .unwrap_or(false);
             let star = if bookmarked {
-                self.icon(ICON_STAR_FILLED, "*").color(KAZE_ELECTRIC)
+                self.icon(ICON_STAR_FILLED, "*").color(BRAND_ACCENT)
             } else {
                 self.icon(ICON_STAR, "*")
             };
@@ -1446,11 +1457,11 @@ impl KazeApp {
                 let url = t.map(|t| t.url.clone()).unwrap_or_default();
                 let soft = egui::Color32::from_rgb(0x8b, 0x84, 0xa3);
                 if is_priv {
-                    (ICON_PRIVATE, KAZE_ELECTRIC, "Navegación privada")
+                    (ICON_PRIVATE, BRAND_ACCENT, "Navegación privada")
                 } else if url.starts_with("https://") {
                     (ICON_LOCK, soft, "Conexión segura (HTTPS)")
                 } else if url.starts_with("http://") {
-                    (ICON_INFO, KAZE_MAGENTA, "Conexión no segura (HTTP)")
+                    (ICON_INFO, BRAND_HOT, "Conexión no segura (HTTP)")
                 } else {
                     (ICON_GLOBE, soft, "")
                 }
@@ -1532,11 +1543,11 @@ impl KazeApp {
             // Indicador de RAM siempre visible: 💤 inactivas · % del sistema.
             // (No usa tooltip: los tooltips los taparía el WebView nativo.)
             let ram_col = if self.mem_load >= 85 {
-                KAZE_MAGENTA
+                BRAND_HOT
             } else if self.mem_load >= 70 {
-                KAZE_ELECTRIC
+                BRAND_ACCENT
             } else {
-                KAZE_INK
+                BRAND_INK
             };
             let chip = egui::RichText::new(format!("💤 {n_suspended}  ·  {}%", self.mem_load))
                 .color(ram_col)
@@ -1578,7 +1589,7 @@ impl KazeApp {
         let icon = if off || !ready {
             self.icon(ICON_SHIELD, "S").weak()
         } else {
-            self.icon(ICON_SHIELD, "S").color(KAZE_MAGENTA)
+            self.icon(ICON_SHIELD, "S").color(BRAND_HOT)
         };
         let hover = if !ready {
             "Adblock: cargando listas de filtros…".to_owned()
@@ -2102,9 +2113,9 @@ impl KazeApp {
         }
 
         let window_title = if title.trim().is_empty() {
-            "Kaze".to_owned()
+            "Ascua".to_owned()
         } else {
-            format!("{title} — Kaze")
+            format!("{title} — Ascua")
         };
         if window_title != self.last_window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
@@ -2195,122 +2206,33 @@ fn draw_group_pill(
     ui.add_space(2.0);
 }
 
-// ---------- Logo de marca (rayo Kaze) generado por código ----------
+// ---------- Logos de marca (PNG embebidos) ----------
 
-/// Polígono del rayo (normalizado, y hacia abajo).
-const BOLT: &[(f32, f32)] = &[
-    (0.58, 0.06),
-    (0.30, 0.52),
-    (0.47, 0.52),
-    (0.42, 0.94),
-    (0.72, 0.44),
-    (0.55, 0.44),
-];
-
-fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = poly[i];
-        let (xj, yj) = poly[j];
-        if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
-    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
-}
-
-fn rounded_rect_contains(px: f32, py: f32, size: f32, r: f32) -> bool {
-    if px < 0.0 || py < 0.0 || px > size || py > size {
-        return false;
-    }
-    let cx = if px < r {
-        r
-    } else if px > size - r {
-        size - r
-    } else {
-        return true;
-    };
-    let cy = if py < r {
-        r
-    } else if py > size - r {
-        size - r
-    } else {
-        return true;
-    };
-    let dx = px - cx;
-    let dy = py - cy;
-    dx * dx + dy * dy <= r * r
-}
-
-/// Rayo Kaze en RGBA. `with_bg`: cuadrado redondeado indigo detrás (icono de
-/// ventana) o transparente (para la toolbar). Gradiente eléctrico→morado, con
-/// antialiasing por supersampleo 3x3.
-fn kaze_bolt_rgba(size: usize, with_bg: bool) -> Vec<u8> {
-    let mut rgba = vec![0u8; size * size * 4];
-    let s = size as f32;
-    let radius = 0.22 * s;
-    for y in 0..size {
-        for x in 0..size {
-            let idx = (y * size + x) * 4;
-            if with_bg && rounded_rect_contains(x as f32 + 0.5, y as f32 + 0.5, s, radius) {
-                rgba[idx] = 0x1e;
-                rgba[idx + 1] = 0x1b;
-                rgba[idx + 2] = 0x2e;
-                rgba[idx + 3] = 0xff;
-            }
-            let mut cover = 0u32;
-            for sy in 0..3 {
-                for sx in 0..3 {
-                    let fx = (x as f32 + (sx as f32 + 0.5) / 3.0) / s;
-                    let fy = (y as f32 + (sy as f32 + 0.5) / 3.0) / s;
-                    if point_in_poly(fx, fy, BOLT) {
-                        cover += 1;
-                    }
-                }
-            }
-            if cover > 0 {
-                let fy = (y as f32 + 0.5) / s;
-                let t = ((fy - 0.06) / 0.88).clamp(0.0, 1.0);
-                let (r, g, b) = (
-                    lerp_u8(0xab, 0x7c, t),
-                    lerp_u8(0x55, 0x3a, t),
-                    lerp_u8(0xf7, 0xed, t),
-                );
-                let a = (cover as f32 / 9.0 * 255.0) as u8;
-                if with_bg {
-                    let af = a as f32 / 255.0;
-                    rgba[idx] = (r as f32 * af + rgba[idx] as f32 * (1.0 - af)) as u8;
-                    rgba[idx + 1] = (g as f32 * af + rgba[idx + 1] as f32 * (1.0 - af)) as u8;
-                    rgba[idx + 2] = (b as f32 * af + rgba[idx + 2] as f32 * (1.0 - af)) as u8;
-                    rgba[idx + 3] = rgba[idx + 3].max(a);
-                } else {
-                    rgba[idx] = r;
-                    rgba[idx + 1] = g;
-                    rgba[idx + 2] = b;
-                    rgba[idx + 3] = a;
-                }
-            }
-        }
-    }
-    rgba
-}
-
-/// Logo Kaze real (assets/logo.png, transparente) decodificado a RGBA cuadrado
-/// de `size`px. None si el PNG no se pudo decodificar (cae al bolt procedural).
-fn logo_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?;
+/// Decodifica un PNG embebido a RGBA cuadrado de `size`px. None si no decodifica.
+fn png_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(bytes).ok()?;
     let rgba = img
         .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
     let (w, h) = rgba.dimensions();
     Some((rgba.into_raw(), w, h))
+}
+
+/// Respaldo si un PNG no decodifica: cuadrado de color de marca.
+fn solid_rgba(size: u32) -> (Vec<u8>, u32, u32) {
+    let c = BRAND_PRIMARY;
+    let px = [c.r(), c.g(), c.b(), 0xff];
+    (px.repeat((size * size) as usize), size, size)
+}
+
+/// Icono de ventana (assets/icon-tile.png: icono sobre cuadrado oscuro).
+fn window_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
+    png_rgba(include_bytes!("../assets/icon-tile.png"), size).unwrap_or_else(|| solid_rgba(size))
+}
+
+/// Logo de la barra de herramientas (assets/icon.png, fondo transparente).
+fn toolbar_logo_rgba(size: u32) -> (Vec<u8>, u32, u32) {
+    png_rgba(include_bytes!("../assets/icon.png"), size).unwrap_or_else(|| solid_rgba(size))
 }
 
 /// Carga de memoria del sistema en % (0-100), vía GlobalMemoryStatusEx.
