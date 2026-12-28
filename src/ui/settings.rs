@@ -6,12 +6,13 @@ use crate::app::AscuaApp;
 use crate::downloads::{ENV_DEBUG_DOWNLOAD_DIR, carpeta_valida};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::settings::{
-    AjusteIdioma, ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_LANG, ENV_RENDERER_LIMIT,
+    AjusteIdioma, ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_LANG, ENV_NO_UPDATE, ENV_RENDERER_LIMIT,
     ENV_SUSPEND_SECS, Key, MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS, MIN_RENDERER_LIMIT,
     MIN_SUSPEND_SECS, SearchEngine, is_valid_template,
 };
 use crate::storage;
 use crate::ui::theme::{BRAND_HOT, SURFACE_FIELD, TEXT_DORMANT, field_outline};
+use crate::update::{puede_buscar, texto_estado};
 
 /// Alto de las filas con control numérico.
 const ROW_HEIGHT: f32 = 28.0;
@@ -27,6 +28,9 @@ impl AscuaApp {
         let env = self.env.clone();
         let usuario = self.carpeta_usuario.to_string_lossy().into_owned();
         let depuracion = self.carpeta_depuracion.clone();
+        let estado = self.actualizador.estado();
+        let mut buscar = false;
+        let mut reiniciar = false;
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -201,6 +205,30 @@ impl AscuaApp {
                     );
                     ui.weak(t(Texto::NotaYoutube));
 
+                    section(ui, t(Texto::SeccionActualizaciones));
+                    let fixed = env.auto_update.is_some();
+                    let mut on = env.auto_update(&draft);
+                    if checkbox(ui, !fixed, &mut on, t(Texto::ActualizarAutomaticamente)) {
+                        draft.auto_update = on;
+                    }
+                    env_note(ui, fixed, ENV_NO_UPDATE);
+                    ui.label(i18n::version_actual(idioma, env!("CARGO_PKG_VERSION")));
+                    ui.label(texto_estado(idioma, &estado, on));
+                    ui.horizontal(|ui| {
+                        let r = ui.add_enabled(
+                            puede_buscar(&estado, on),
+                            egui::Button::new(t(Texto::BuscarAhora)),
+                        );
+                        follow_focus(&r);
+                        buscar = r.clicked();
+                        if estado.version_lista().is_some() {
+                            let r = ui.button(t(Texto::ReiniciarYActualizar));
+                            follow_focus(&r);
+                            reiniciar = r.clicked();
+                        }
+                    });
+                    ui.weak(t(Texto::NotaActualizaciones));
+
                     ui.add_space(24.0);
                     ui.separator();
                     ui.weak(i18n::acerca_de(
@@ -217,6 +245,12 @@ impl AscuaApp {
             .collect();
         if !changed.is_empty() {
             self.commit_settings(draft, &changed);
+        }
+        if buscar {
+            self.actualizador.buscar_ahora();
+        }
+        if reiniciar {
+            self.reiniciar_para_actualizar(ui.ctx());
         }
     }
 }

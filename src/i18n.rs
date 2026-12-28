@@ -196,6 +196,19 @@ textos! {
     SeccionBloqueo,
     BloquearYoutube,
     NotaYoutube,
+    // Actualizaciones.
+    SeccionActualizaciones,
+    ActualizarAutomaticamente,
+    BuscarAhora,
+    ReiniciarYActualizar,
+    NotaActualizaciones,
+    ActualizacionSinBuscar,
+    ActualizacionComprobando,
+    ActualizacionDescargando,
+    ActualizacionAlDia,
+    ActualizacionSinInstalador,
+    ActualizacionesDesactivadas,
+    NoSeActualizo,
     // Descargas.
     VaciarLista,
     SinDescargas,
@@ -366,6 +379,23 @@ fn espanol(texto: Texto) -> &'static str {
         T::NotaYoutube => {
             "Se aplica al recargar la página. El filtrado de red de las listas sigue activo."
         }
+        T::SeccionActualizaciones => "Actualizaciones",
+        T::ActualizarAutomaticamente => "Buscar e instalar actualizaciones automáticamente",
+        T::BuscarAhora => "Buscar ahora",
+        T::ReiniciarYActualizar => "Reiniciar y actualizar",
+        T::NotaActualizaciones => {
+            "La comprobación consulta la API pública de GitHub (api.github.com) y descarga de \
+             GitHub, sin ningún identificador. Se puede desactivar aquí."
+        }
+        T::ActualizacionSinBuscar => "Todavía no se ha buscado",
+        T::ActualizacionComprobando => "Comprobando…",
+        T::ActualizacionDescargando => "Descargando…",
+        T::ActualizacionAlDia => "Al día",
+        T::ActualizacionSinInstalador => {
+            "No instalado con el instalador: actualizaciones desactivadas"
+        }
+        T::ActualizacionesDesactivadas => "Actualizaciones desactivadas",
+        T::NoSeActualizo => "No se pudo iniciar la actualización",
         T::VaciarLista => "Vaciar lista",
         T::SinDescargas => "No hay descargas",
         T::PendienteConfirmacion => "Pendiente de tu confirmación en el aviso de seguridad",
@@ -536,6 +566,21 @@ fn ingles(texto: Texto) -> &'static str {
         T::NotaYoutube => {
             "Takes effect when you reload the page. Network filtering from the lists stays on."
         }
+        T::SeccionActualizaciones => "Updates",
+        T::ActualizarAutomaticamente => "Check for and install updates automatically",
+        T::BuscarAhora => "Check now",
+        T::ReiniciarYActualizar => "Restart and update",
+        T::NotaActualizaciones => {
+            "Checking queries GitHub's public API (api.github.com) and downloads from GitHub, \
+             without any identifier. You can turn it off here."
+        }
+        T::ActualizacionSinBuscar => "Not checked yet",
+        T::ActualizacionComprobando => "Checking…",
+        T::ActualizacionDescargando => "Downloading…",
+        T::ActualizacionAlDia => "Up to date",
+        T::ActualizacionSinInstalador => "Not installed with the installer: updates are off",
+        T::ActualizacionesDesactivadas => "Updates are off",
+        T::NoSeActualizo => "Couldn't start the update",
         T::VaciarLista => "Clear list",
         T::SinDescargas => "No downloads",
         T::PendienteConfirmacion => "Waiting for you to confirm in the security warning",
@@ -869,6 +914,35 @@ pub fn acerca_de(idioma: Idioma, version: &str, datos: &str) -> String {
     }
 }
 
+pub fn version_actual(idioma: Idioma, version: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("Versión actual: {version}"),
+        Idioma::En => format!("Current version: {version}"),
+    }
+}
+
+pub fn actualizacion_lista(idioma: Idioma, version: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("Versión {version} lista: se instalará al reiniciar"),
+        Idioma::En => format!("Version {version} ready: it will be installed on restart"),
+    }
+}
+
+/// Entrada del menú y comando de la paleta.
+pub fn reiniciar_para_actualizar(idioma: Idioma, version: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("Reiniciar para actualizar a {version}"),
+        Idioma::En => format!("Restart to update to {version}"),
+    }
+}
+
+pub fn fallo_actualizacion(idioma: Idioma, error: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("No se pudo buscar actualizaciones: {error}"),
+        Idioma::En => format!("Couldn't check for updates: {error}"),
+    }
+}
+
 pub fn fallo_sqlite(idioma: Idioma, error: &str) -> String {
     match idioma {
         Idioma::Es => format!("SQLite falló (sesión no persistirá): {error}"),
@@ -1028,6 +1102,10 @@ mod tests {
                 fallo_sqlite(idioma, "x.zip"),
                 fallo_webview(idioma, "x.zip"),
                 migracion_fallida(idioma, "x.zip"),
+                version_actual(idioma, "x.zip"),
+                actualizacion_lista(idioma, "x.zip"),
+                reiniciar_para_actualizar(idioma, "x.zip"),
+                fallo_actualizacion(idioma, "x.zip"),
             ] {
                 assert!(texto.contains("x.zip"), "{texto}");
             }

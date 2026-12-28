@@ -251,3 +251,63 @@ pub(crate) fn window_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
 pub(crate) fn toolbar_logo_rgba(size: u32) -> (Vec<u8>, u32, u32) {
     png_rgba(include_bytes!("../../assets/icon.png"), size).unwrap_or_else(|| solid_rgba(size))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tamaños que lleva el icono del ejecutable y del instalador.
+    const TAMANOS_ICO: [u32; 6] = [16, 24, 32, 48, 64, 256];
+    const RUTA_ICO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ascua.ico");
+
+    /// Un `.ico` con una entrada PNG por tamaño, del mismo dibujo que el icono
+    /// de ventana.
+    fn ico() -> Vec<u8> {
+        let imagenes: Vec<Vec<u8>> = TAMANOS_ICO
+            .iter()
+            .map(|&lado| {
+                let (rgba, w, h) = window_icon_rgba(lado);
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbaImage::from_raw(w, h, rgba)
+                    .unwrap()
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                png.into_inner()
+            })
+            .collect();
+        // Cabecera: reservado, tipo icono y número de imágenes.
+        let mut ico = vec![0, 0, 1, 0, TAMANOS_ICO.len() as u8, 0];
+        let mut posicion = 6 + 16 * TAMANOS_ICO.len();
+        for (&lado, png) in TAMANOS_ICO.iter().zip(&imagenes) {
+            // En el directorio, 256 se escribe como 0.
+            let byte = (lado % 256) as u8;
+            ico.extend([byte, byte, 0, 0, 1, 0, 32, 0]);
+            ico.extend((png.len() as u32).to_le_bytes());
+            ico.extend((posicion as u32).to_le_bytes());
+            posicion += png.len();
+        }
+        ico.extend(imagenes.concat());
+        ico
+    }
+
+    /// Regenerar tras cambiar `assets/icon-tile.png`:
+    /// `cargo test generar_ico -- --ignored`
+    #[test]
+    #[ignore = "escribe assets/ascua.ico"]
+    fn generar_ico() {
+        std::fs::write(RUTA_ICO, ico()).unwrap();
+    }
+
+    #[test]
+    fn el_ico_versionado_trae_todos_los_tamanos() {
+        let bytes = std::fs::read(RUTA_ICO).unwrap();
+        assert_eq!(bytes[..6], [0, 0, 1, 0, 6, 0]);
+        let tamanos: Vec<u32> = (0..6)
+            .map(|i| match bytes[6 + 16 * i] {
+                0 => 256,
+                lado => u32::from(lado),
+            })
+            .collect();
+        assert_eq!(tamanos, TAMANOS_ICO);
+    }
+}

@@ -79,6 +79,8 @@ pub(crate) enum Orden {
     Descargas,
     AlternarBloqueo,
     NavegadorExterno,
+    /// Instalar la versión descargada.
+    Actualizar,
     ActivarPestana(usize),
     /// Abrir una dirección en la pestaña actual.
     Abrir(String),
@@ -105,6 +107,8 @@ pub(crate) struct Fuentes<'a> {
     pub(crate) buscador: &'a str,
     /// Hay otro navegador predeterminado al que mandar la página.
     pub(crate) externo: bool,
+    /// Versión descargada que espera un reinicio.
+    pub(crate) actualizacion: Option<&'a str>,
     pub(crate) idioma: Idioma,
 }
 
@@ -222,7 +226,22 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
                 puntos,
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut comandos = comandos;
+    if let Some(version) = fuentes.actualizacion {
+        let etiqueta = i18n::reiniciar_para_actualizar(fuentes.idioma, version);
+        if let Some(puntos) = fuzzy_score_strict(consulta, &etiqueta) {
+            comandos.push(Fila {
+                seccion: Seccion::Comandos,
+                etiqueta,
+                detalle: String::new(),
+                atajo: "",
+                privada: false,
+                orden: Orden::Actualizar,
+                puntos,
+            });
+        }
+    }
     let mut filas: Vec<Fila> = por_puntuacion(comandos).collect();
 
     // Páginas ya listadas, para no repetirlas más abajo.
@@ -348,6 +367,7 @@ impl AscuaApp {
     }
 
     fn filas_paleta(&self) -> Vec<Fila> {
+        let estado = self.actualizador.estado();
         construir_filas(
             &self.paleta.consulta,
             &Fuentes {
@@ -356,13 +376,14 @@ impl AscuaApp {
                 storage: self.storage.as_ref(),
                 buscador: self.settings.search_template(),
                 externo: self.navegador_externo,
+                actualizacion: estado.version_lista(),
                 idioma: i18n::idioma(),
             },
         )
     }
 
     /// Cierra la paleta y hace lo que pide la fila elegida.
-    fn ejecutar_orden(&mut self, orden: Orden, pending: &mut Vec<Action>) {
+    fn ejecutar_orden(&mut self, ctx: &egui::Context, orden: Orden, pending: &mut Vec<Action>) {
         self.close_overlays();
         match orden {
             Orden::NuevaPestana => pending.push(Action::NewTab),
@@ -378,6 +399,7 @@ impl AscuaApp {
             Orden::Descargas => self.toggle_downloads(),
             Orden::AlternarBloqueo => self.toggle_site_adblock(pending),
             Orden::NavegadorExterno => pending.push(Action::OpenInDefaultBrowser),
+            Orden::Actualizar => self.reiniciar_para_actualizar(ctx),
             Orden::ActivarPestana(i) => pending.push(Action::ActivateTab(i)),
             Orden::Abrir(url) => pending.push(Action::NavigateTo(url)),
         }
@@ -470,7 +492,7 @@ impl AscuaApp {
         }
 
         if let Some(fila) = elegida.and_then(|i| filas.get(i)) {
-            self.ejecutar_orden(fila.orden.clone(), pending);
+            self.ejecutar_orden(ui.ctx(), fila.orden.clone(), pending);
             ui.ctx().request_repaint();
         }
     }
@@ -585,6 +607,7 @@ mod tests {
                 storage,
                 buscador: DUCKDUCKGO_TEMPLATE,
                 externo: true,
+                actualizacion: None,
                 idioma: Idioma::Es,
             },
         )
@@ -771,10 +794,37 @@ mod tests {
                 storage: None,
                 buscador: DUCKDUCKGO_TEMPLATE,
                 externo: false,
+                actualizacion: None,
                 idioma: Idioma::Es,
             },
         );
         assert!(lista.iter().all(|f| f.orden != Orden::NavegadorExterno));
+    }
+
+    #[test]
+    fn con_una_version_descargada_se_ofrece_reiniciar() {
+        let tabs = pestanas();
+        let lista = |actualizacion, consulta: &str| {
+            construir_filas(
+                consulta,
+                &Fuentes {
+                    tabs: &tabs,
+                    activa: 0,
+                    storage: None,
+                    buscador: DUCKDUCKGO_TEMPLATE,
+                    externo: false,
+                    actualizacion,
+                    idioma: Idioma::Es,
+                },
+            )
+        };
+        let hay = |filas: &[Fila]| filas.iter().any(|f| f.orden == Orden::Actualizar);
+        assert!(!hay(&lista(None, "")));
+        assert!(hay(&lista(Some("0.2.0"), "")));
+        assert_eq!(
+            elegida(&lista(Some("0.2.0"), "actualizar")),
+            "Reiniciar para actualizar a 0.2.0"
+        );
     }
 
     #[test]
@@ -789,6 +839,7 @@ mod tests {
                     storage: None,
                     buscador: DUCKDUCKGO_TEMPLATE,
                     externo: false,
+                    actualizacion: None,
                     idioma: Idioma::En,
                 },
             )

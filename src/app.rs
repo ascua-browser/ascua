@@ -19,6 +19,7 @@ use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::BRAND_BG;
+use crate::update::Actualizador;
 use crate::util::{adaptive_threshold, display_url, memory_load, quality_factor, url_from_input};
 
 const HOME_URL: &str = engine::NEWTAB_URL;
@@ -67,6 +68,8 @@ pub(crate) struct AscuaApp {
     pub(crate) navegador_externo: bool,
     /// Paleta de comandos (ui/palette.rs).
     pub(crate) paleta: Paleta,
+    /// Actualizaciones (update.rs).
+    pub(crate) actualizador: Actualizador,
     /// Ajustes guardados por el usuario.
     pub(crate) settings: Settings,
     /// Variables de entorno que pisan ajustes, leídas al arrancar.
@@ -158,6 +161,11 @@ impl AscuaApp {
         engine::phase(1);
         if !self.initialized {
             self.init(frame);
+            self.actualizador = Actualizador::iniciar(
+                ui.ctx().clone(),
+                self.env.auto_update(&self.settings),
+                self.env.sin_actualizaciones(),
+            );
             // Depuración: ASCUA_DEBUG_MAXIMIZED=1 maximiza al arrancar, por la
             // misma vía que el botón (pedirlo al crear la ventana la deja con el
             // tamaño inicial).
@@ -459,6 +467,8 @@ impl AscuaApp {
         if let Some(ab) = &self.adblock {
             ab.set_youtube_adblock(self.settings.youtube_adblock);
         }
+        self.actualizador
+            .activar(self.env.auto_update(&self.settings));
     }
 
     /// Guarda los ajustes que han cambiado y los aplica.
@@ -507,6 +517,20 @@ impl AscuaApp {
         if open && let Some(hwnd) = self.hwnd {
             unsafe {
                 let _ = SetFocus(Some(hwnd));
+            }
+        }
+    }
+
+    /// Instala la versión descargada y vuelve a abrir Ascua. Se cierra por la
+    /// vía normal: `on_exit` guarda la sesión e interrumpe las descargas.
+    pub(crate) fn reiniciar_para_actualizar(&mut self, ctx: &egui::Context) {
+        // Antes de lanzar el instalador, por si el cierre se torciera.
+        self.persist_session_if_changed();
+        match self.actualizador.preparar_reinicio() {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                engine::log(&format!("actualizador: {e}"));
+                self.set_notice(t(Texto::NoSeActualizo));
             }
         }
     }

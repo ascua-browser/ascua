@@ -1,0 +1,96 @@
+name: Publicar versión
+
+# Un tag `vX.Y.Z` compila, empaqueta con Velopack y publica el lanzamiento en
+# GitHub, que es de donde se actualizan las instalaciones.
+on:
+  push:
+    tags: ["v*"]
+
+# Escritura solo aquí: hace falta para crear el lanzamiento y subir sus archivos.
+permissions:
+  contents: write
+
+# Sin cancelar: una publicación a medias dejaría el lanzamiento incompleto.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  REPOSITORIO: https://github.com/ascua-browser/ascua
+  # La misma que la del crate `velopack` de Cargo.toml.
+  VPK_VERSION: 1.2.161
+
+jobs:
+  publicar:
+    name: Compilar, empaquetar y publicar
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Comprobar que el tag coincide con la versión de Cargo.toml
+        shell: pwsh
+        run: |
+          $paquete = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          $version = $paquete.version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            Write-Host "::error::El tag $env:GITHUB_REF_NAME no coincide con la versión $version de Cargo.toml"
+            exit 1
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Preparar la carpeta que se empaqueta
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path publish | Out-Null
+          Copy-Item target/release/ascua.exe publish/
+
+      # Aquí irá la firma del ejecutable con SignPath (y, tras `vpk pack`, la del
+      # instalador). Por ahora se publica sin firmar.
+
+      - name: Instalar vpk
+        run: dotnet tool install -g vpk --version ${{ env.VPK_VERSION }}
+
+      # Con la versión anterior a mano, `vpk pack` genera además el delta.
+      - name: Descargar la versión anterior
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          vpk download github --repoUrl $env:REPOSITORIO --token $env:TOKEN
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::No se descargó ninguna versión anterior: no habrá delta"
+          }
+          exit 0
+
+      - name: Empaquetar
+        shell: pwsh
+        run: >
+          vpk pack
+          --packId AscuaBrowser
+          --packVersion $env:VERSION
+          --packDir publish
+          --runtime win-x64
+          --mainExe ascua.exe
+          --packTitle "Ascua"
+          --packAuthors "Ascua Browser"
+          --icon assets/ascua.ico
+
+      - name: Publicar en GitHub
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          vpk upload github
+          --repoUrl $env:REPOSITORIO
+          --publish
+          --releaseName "Ascua $env:VERSION"
+          --tag "v$env:VERSION"
+          --token $env:TOKEN

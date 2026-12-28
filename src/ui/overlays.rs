@@ -224,6 +224,19 @@ impl AscuaApp {
             )
             .clicked()
         };
+        if let Some(version) = self.actualizador.estado().version_lista() {
+            let label = i18n::reiniciar_para_actualizar(i18n::idioma(), version);
+            let boton = egui::Button::new(
+                egui::RichText::new(format!("↻   {label}"))
+                    .size(15.0)
+                    .color(BRAND_ACCENT),
+            )
+            .fill(SURFACE_RAISED);
+            if ui.add_sized([ui.available_width(), 40.0], boton).clicked() {
+                self.reiniciar_para_actualizar(ui.ctx());
+            }
+            ui.add_space(8.0);
+        }
         if item(ui, "⌨", Texto::Comandos) {
             self.open_palette();
         }

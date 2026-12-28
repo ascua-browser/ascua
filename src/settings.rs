@@ -26,6 +26,8 @@ pub const ENV_ADAPTIVE: &str = "ASCUA_ADAPTIVE";
 pub const ENV_ADAPTIVE_QUALITY: &str = "ASCUA_ADAPTIVE_QUALITY";
 pub const ENV_RENDERER_LIMIT: &str = "ASCUA_RENDERER_LIMIT";
 pub const ENV_LANG: &str = "ASCUA_LANG";
+/// Con valor `1` apaga las actualizaciones, diga lo que diga el ajuste.
+pub const ENV_NO_UPDATE: &str = "ASCUA_NO_UPDATE";
 
 /// Ajuste de idioma de la interfaz.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -144,10 +146,11 @@ pub enum Key {
     YoutubeAdblock,
     DownloadDir,
     Language,
+    AutoUpdate,
 }
 
 impl Key {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -157,6 +160,7 @@ impl Key {
         Self::YoutubeAdblock,
         Self::DownloadDir,
         Self::Language,
+        Self::AutoUpdate,
     ];
 
     pub fn name(self) -> &'static str {
@@ -170,6 +174,7 @@ impl Key {
             Self::YoutubeAdblock => "youtube_adblock",
             Self::DownloadDir => "download_dir",
             Self::Language => "language",
+            Self::AutoUpdate => "auto_update",
         }
     }
 }
@@ -188,6 +193,8 @@ pub struct Settings {
     /// conserva aunque no sea válida, para que el usuario pueda corregirla.
     pub download_dir: String,
     pub language: AjusteIdioma,
+    /// Buscar, descargar e instalar versiones nuevas (ver update.rs).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -202,6 +209,7 @@ impl Default for Settings {
             youtube_adblock: true,
             download_dir: String::new(),
             language: AjusteIdioma::Auto,
+            auto_update: true,
         }
     }
 }
@@ -239,6 +247,7 @@ impl Settings {
             language: get(Key::Language)
                 .and_then(|v| AjusteIdioma::from_id(&v))
                 .unwrap_or(d.language),
+            auto_update: flag(Key::AutoUpdate, d.auto_update),
         }
     }
 
@@ -258,6 +267,7 @@ impl Settings {
             Key::YoutubeAdblock => self.youtube_adblock.to_string(),
             Key::DownloadDir => self.download_dir.clone(),
             Key::Language => self.language.id().to_owned(),
+            Key::AutoUpdate => self.auto_update.to_string(),
         }
     }
 
@@ -294,6 +304,8 @@ pub struct EnvOverrides {
     pub renderer_limit: Option<String>,
     /// Solo `es` o `en`; cualquier otra cosa se ignora.
     pub language: Option<Idioma>,
+    /// Solo `ASCUA_NO_UPDATE=1`, y solo para apagar.
+    pub auto_update: Option<bool>,
 }
 
 impl EnvOverrides {
@@ -309,6 +321,7 @@ impl EnvOverrides {
             adaptive_quality: flag(ENV_ADAPTIVE_QUALITY),
             renderer_limit: lookup(ENV_RENDERER_LIMIT),
             language: lookup(ENV_LANG).and_then(|v| Idioma::desde_codigo(&v)),
+            auto_update: lookup(ENV_NO_UPDATE).filter(|v| v == "1").map(|_| false),
         }
     }
 
@@ -344,6 +357,15 @@ impl EnvOverrides {
         )
     }
 
+    pub fn auto_update(&self, settings: &Settings) -> bool {
+        precedence(self.auto_update, Some(settings.auto_update), true)
+    }
+
+    /// El entorno apaga las actualizaciones.
+    pub fn sin_actualizaciones(&self) -> bool {
+        self.auto_update == Some(false)
+    }
+
     pub fn renderer_limit(&self, settings: &Settings) -> String {
         precedence(
             self.renderer_limit.clone(),
@@ -375,6 +397,7 @@ mod tests {
         assert!(!s.adaptive_quality);
         assert_eq!(s.renderer_limit, 4);
         assert!(s.youtube_adblock);
+        assert!(s.auto_update);
         assert_eq!(s.search_template(), DUCKDUCKGO_TEMPLATE);
     }
 
@@ -396,6 +419,7 @@ mod tests {
             ("youtube_adblock", ""),
             ("language", "fr"),
             ("language", "EN"),
+            ("auto_update", "0"),
         ] {
             assert_eq!(desde(&[(key, value)]), Settings::default(), "{key}={value}");
         }
@@ -505,6 +529,24 @@ mod tests {
     }
 
     #[test]
+    fn las_actualizaciones_solo_se_apagan_con_un_uno() {
+        let entorno =
+            |v: &str| EnvOverrides::from_lookup(|n| (n == ENV_NO_UPDATE).then(|| v.to_owned()));
+        let encendido = Settings::default();
+        let apagado = desde(&[("auto_update", "false")]);
+        assert!(!apagado.auto_update);
+        for valor in ["", "0", "true"] {
+            let env = entorno(valor);
+            assert!(!env.sin_actualizaciones(), "{valor:?}");
+            assert!(env.auto_update(&encendido), "{valor:?}");
+            // El entorno no enciende lo que el usuario apagó.
+            assert!(!env.auto_update(&apagado), "{valor:?}");
+        }
+        assert!(entorno("1").sin_actualizaciones());
+        assert!(!entorno("1").auto_update(&encendido));
+    }
+
+    #[test]
     fn ida_y_vuelta_por_la_base_de_datos() {
         let storage = Storage::in_memory().unwrap();
         assert_eq!(Settings::load(&storage), Settings::default());
@@ -518,6 +560,7 @@ mod tests {
             youtube_adblock: false,
             download_dir: "D:\\descargas".to_owned(),
             language: AjusteIdioma::En,
+            auto_update: false,
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();

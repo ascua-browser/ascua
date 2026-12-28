@@ -14,6 +14,7 @@ mod shell;
 mod storage;
 mod tabs;
 mod ui;
+mod update;
 mod util;
 mod ventana;
 
@@ -23,8 +24,14 @@ use windows::core::{HSTRING, w};
 
 use app::{AscuaApp, hwnd_from};
 use ui::theme::{apply_style, load_fonts, window_icon_rgba};
+use velopack::VelopackApp;
 
 fn main() -> eframe::Result {
+    // Lo primero: atiende las llamadas del instalador (puede terminar el
+    // proceso) y aplica una actualización ya descargada (lo reinicia).
+    VelopackApp::build()
+        .set_auto_apply_on_startup(!settings::EnvOverrides::read().sin_actualizaciones())
+        .run();
     // Hasta leer los ajustes: ASCUA_LANG y, si no, el idioma de Windows.
     i18n::fijar(
         settings::EnvOverrides::read()

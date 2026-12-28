@@ -59,6 +59,7 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | `ASCUA_ADAPTIVE_QUALITY` | 0 | Escala de rasterización adaptativa (off por defecto) |
 | `ASCUA_RENDERER_LIMIT` | 4 | Límite de procesos renderer (`--renderer-process-limit`) |
 | `ASCUA_LOAD_ALL` | — | Modo benchmark: carga todas las pestañas sin lazy |
+| `ASCUA_NO_UPDATE` | — | Con `1`, no busca ni instala actualizaciones |
 
 ### Pendiente
 
@@ -68,6 +69,14 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 - Buscador configurable
 - Páginas de error propias
 
+## Instalación y actualizaciones
+
+Descarga el instalador (`AscuaBrowser-win-Setup.exe`) de [los lanzamientos](https://github.com/ascua-browser/ascua/releases) y ejecútalo. Instala Ascua para tu usuario en `%LocalAppData%\AscuaBrowser`; tus datos siguen aparte, en `%APPDATA%\ascua`. El instalador todavía no está firmado, así que Windows SmartScreen puede avisar antes de abrirlo.
+
+Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque.
+
+Para desactivarlo: Ajustes → Actualizaciones, o la variable de entorno `ASCUA_NO_UPDATE=1`. Con el ajuste apagado no se consulta nada, pero una versión que ya estuviera descargada se instala en el siguiente arranque; `ASCUA_NO_UPDATE=1` también lo impide. Compilado desde el código (`cargo run`) no hay actualizaciones.
+
 ## Compilar
 
 ```
@@ -75,6 +84,8 @@ cargo run --release
 ```
 
 Requisitos: Rust estable ≥ 1.95 (edition 2024), Windows 11 con runtime WebView2 Evergreen (ya viene con el sistema). Para medir RAM, ver `bench/measure-ram.ps1`.
+
+Para generar el instalador en local, `./scripts/pack.ps1` (requiere `vpk`). Los lanzamientos los publica `.github/workflows/release.yml` al subir un tag `vX.Y.Z` que coincida con la versión de `Cargo.toml`.
 
 ## Documentación
 
