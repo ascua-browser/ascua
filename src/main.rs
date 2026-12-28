@@ -5,9 +5,11 @@
 
 mod adblock;
 mod app;
+mod downloads;
 mod engine;
 mod fuzzy;
 mod settings;
+mod shell;
 mod storage;
 mod tabs;
 mod ui;

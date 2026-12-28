@@ -186,23 +186,6 @@ pub(crate) fn adaptive_threshold(base: Duration, load: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Abre una URL en Brave si está instalado, si no en el navegador por defecto.
-pub(crate) fn open_in_fallback(url: &str) {
-    let brave = [
-        "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-        "C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-    ]
-    .iter()
-    .find(|p| std::path::Path::new(p).exists());
-    if let Some(brave) = brave {
-        let _ = std::process::Command::new(brave).arg(url).spawn();
-    } else {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn();
-    }
-}
-
 /// Línea de estado del menú (pestañas sin WebView y uso de RAM del sistema), en
 /// dos tramos para poder colorear el de la RAM.
 pub(crate) fn suspended_summary(suspended: usize, mem_load: u32) -> (String, String) {

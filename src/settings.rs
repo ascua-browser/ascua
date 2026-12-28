@@ -95,10 +95,11 @@ pub enum Key {
     AdaptiveQuality,
     RendererLimit,
     YoutubeAdblock,
+    DownloadDir,
 }
 
 impl Key {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -106,6 +107,7 @@ impl Key {
         Self::AdaptiveQuality,
         Self::RendererLimit,
         Self::YoutubeAdblock,
+        Self::DownloadDir,
     ];
 
     pub fn name(self) -> &'static str {
@@ -117,6 +119,7 @@ impl Key {
             Self::AdaptiveQuality => "adaptive_quality",
             Self::RendererLimit => "renderer_limit",
             Self::YoutubeAdblock => "youtube_adblock",
+            Self::DownloadDir => "download_dir",
         }
     }
 }
@@ -131,6 +134,9 @@ pub struct Settings {
     pub adaptive_quality: bool,
     pub renderer_limit: u32,
     pub youtube_adblock: bool,
+    /// Carpeta de las descargas; vacía = la de Descargas del usuario. Se
+    /// conserva aunque no sea válida, para que el usuario pueda corregirla.
+    pub download_dir: String,
 }
 
 impl Default for Settings {
@@ -143,6 +149,7 @@ impl Default for Settings {
             adaptive_quality: false,
             renderer_limit: DEFAULT_RENDERER_LIMIT,
             youtube_adblock: true,
+            download_dir: String::new(),
         }
     }
 }
@@ -174,6 +181,9 @@ impl Settings {
                 .filter(|v| (MIN_RENDERER_LIMIT..=MAX_RENDERER_LIMIT).contains(v))
                 .unwrap_or(d.renderer_limit),
             youtube_adblock: flag(Key::YoutubeAdblock, d.youtube_adblock),
+            download_dir: get(Key::DownloadDir)
+                .filter(|v| v.len() <= MAX_TEMPLATE_LEN && !v.chars().any(char::is_control))
+                .unwrap_or(d.download_dir),
         }
     }
 
@@ -191,6 +201,7 @@ impl Settings {
             Key::AdaptiveQuality => self.adaptive_quality.to_string(),
             Key::RendererLimit => self.renderer_limit.to_string(),
             Key::YoutubeAdblock => self.youtube_adblock.to_string(),
+            Key::DownloadDir => self.download_dir.clone(),
         }
     }
 
@@ -415,6 +426,7 @@ mod tests {
             adaptive_quality: true,
             renderer_limit: 12,
             youtube_adblock: false,
+            download_dir: "D:\\descargas".to_owned(),
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();

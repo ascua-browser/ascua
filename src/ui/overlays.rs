@@ -48,6 +48,10 @@ impl AscuaApp {
                             });
                         } else if self.show_settings {
                             self.overlay_settings(ui);
+                        } else if self.show_downloads {
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                self.overlay_downloads(ui);
+                            });
                         }
                     });
                 });
@@ -64,6 +68,7 @@ impl AscuaApp {
         self.show_bookmarks = false;
         self.show_site_info = false;
         self.show_settings = false;
+        self.show_downloads = false;
         self.paleta.abierta = false;
     }
 
@@ -233,13 +238,19 @@ impl AscuaApp {
             self.show_menu = false;
             self.show_history = true;
         }
+        if item(ui, "⬇   Descargas") {
+            self.toggle_downloads();
+            self.show_downloads = true;
+        }
         if item(ui, "⚙   Ajustes") {
             self.toggle_settings();
         }
-        ui.add_space(8.0);
-        if item(ui, "↗   Abrir esta página en Brave") {
-            pending.push(Action::OpenInFallback);
-            self.show_menu = false;
+        if self.navegador_externo {
+            ui.add_space(8.0);
+            if item(ui, "↗   Abrir en el navegador predeterminado") {
+                pending.push(Action::OpenInDefaultBrowser);
+                self.show_menu = false;
+            }
         }
         ui.add_space(12.0);
         let (tabs, ram) = suspended_summary(self.inactive_tab_count(), self.mem_load);

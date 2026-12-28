@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use crate::app::AscuaApp;
+use crate::downloads::{ENV_DEBUG_DOWNLOAD_DIR, carpeta_valida};
 use crate::settings::{
     ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_RENDERER_LIMIT, ENV_SUSPEND_SECS, Key,
     MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS, MIN_RENDERER_LIMIT, MIN_SUSPEND_SECS, SearchEngine,
@@ -22,6 +23,8 @@ impl AscuaApp {
         // Se edita una copia y después se guarda lo que haya cambiado.
         let mut draft = self.settings.clone();
         let env = self.env.clone();
+        let usuario = self.carpeta_usuario.to_string_lossy().into_owned();
+        let depuracion = self.carpeta_depuracion.clone();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -60,6 +63,55 @@ impl AscuaApp {
                             );
                         }
                     }
+
+                    section(ui, "Descargas");
+                    let fixed = depuracion.is_some();
+                    let label = ui.label("Carpeta de destino");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = ROW_HEIGHT;
+                        let mut ruta = depuracion
+                            .clone()
+                            .unwrap_or_else(|| draft.download_dir.clone());
+                        let field = ui
+                            .add_enabled(
+                                !fixed,
+                                egui::TextEdit::singleline(&mut ruta)
+                                    .desired_width((ui.available_width() - 120.0).min(560.0))
+                                    .margin(egui::Margin::symmetric(8, 5))
+                                    .vertical_align(egui::Align::Center)
+                                    .min_size(egui::vec2(0.0, ROW_HEIGHT))
+                                    .hint_text(usuario.as_str()),
+                            )
+                            .labelled_by(label.id);
+                        field_outline(ui, &field);
+                        follow_focus(&field);
+                        if !fixed && field.changed() {
+                            draft.download_dir = ruta;
+                        }
+                        let r = ui.add_enabled(
+                            !fixed && !draft.download_dir.is_empty(),
+                            egui::Button::new("Restablecer"),
+                        );
+                        follow_focus(&r);
+                        if r.clicked() {
+                            draft.download_dir.clear();
+                        }
+                    });
+                    if !fixed
+                        && !draft.download_dir.is_empty()
+                        && !carpeta_valida(&draft.download_dir)
+                    {
+                        ui.colored_label(
+                            BRAND_HOT,
+                            format!(
+                                "La carpeta no existe o no es un directorio. Mientras tanto se \
+                                 usa {usuario}"
+                            ),
+                        );
+                    } else if !fixed && draft.download_dir.is_empty() {
+                        ui.weak("Vacío: se usa tu carpeta Descargas");
+                    }
+                    env_note(ui, fixed, ENV_DEBUG_DOWNLOAD_DIR);
 
                     section(ui, "Rendimiento");
                     let fixed = env.suspend_secs.is_some();

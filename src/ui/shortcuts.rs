@@ -17,6 +17,9 @@ impl AscuaApp {
         }) {
             self.toggle_palette();
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::J)) {
+            self.toggle_downloads();
+        }
         let (bookmark, bookmarks, private) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::D),

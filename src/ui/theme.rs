@@ -15,6 +15,8 @@ pub(crate) const ICON_LOCK: char = '\u{E72E}';
 pub(crate) const ICON_GLOBE: char = '\u{E774}';
 pub(crate) const ICON_INFO: char = '\u{E946}';
 pub(crate) const ICON_PRIVATE: char = '\u{E727}';
+/// Flecha hacia abajo sobre una bandeja.
+pub(crate) const ICON_DOWNLOAD: char = '\u{E896}';
 
 /// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, y una
 /// cadena de respaldo del sistema para cubrir lo que la marca no trae: símbolos,

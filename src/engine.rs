@@ -4,12 +4,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
@@ -25,19 +28,21 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_15, ICoreWebView2Controller,
-    ICoreWebView2Controller3, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_9,
+    ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2Controller, ICoreWebView2Controller3,
+    ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2Environment,
     ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
-    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetCookiesCompletedHandler,
-    GetFaviconCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
-    WebResourceRequestedEventHandler,
+    BytesReceivedChangedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -468,6 +473,378 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
 }
 
 use crate::adblock::{Adblock, host_of};
+use crate::downloads::{self, Estado, EventoDescarga};
+
+// ---- Descargas ----
+// Mismo patrón que permisos y popups: las COM son !Send y sus eventos llegan al
+// hilo UI, así que las operaciones vivas y la cola de eventos son thread-locals.
+
+struct DescargaActiva {
+    op: ICoreWebView2DownloadOperation,
+    /// WebView que la inició: cerrarlo antes de que acabe la mataría.
+    origen: Option<ICoreWebView2>,
+    url: String,
+    /// Máximo de bytes que ha dado la operación, para reconocer un reinicio.
+    recibidos: u64,
+    ruta: PathBuf,
+    /// Operaciones de antes de un reinicio. No se sueltan mientras la descarga
+    /// viva: hacerlo dejaría muda también a la nueva.
+    anteriores: Vec<ICoreWebView2DownloadOperation>,
+}
+
+/// Descarga que ha reiniciado: id, ruta y operaciones previas.
+type Reinicio = (u64, PathBuf, Vec<ICoreWebView2DownloadOperation>);
+
+thread_local! {
+    static DESCARGAS: RefCell<HashMap<u64, DescargaActiva>> = RefCell::new(HashMap::new());
+    static DESCARGA_EVENTOS: RefCell<Vec<EventoDescarga>> = const { RefCell::new(Vec::new()) };
+    static DESCARGA_NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    /// WebViews de pestañas ya cerradas que aún tienen descargas vivas.
+    static RETENIDOS: RefCell<Vec<WebView>> = const { RefCell::new(Vec::new()) };
+}
+
+fn tiene_descargas(core: &ICoreWebView2) -> bool {
+    DESCARGAS.with(|d| d.borrow().values().any(|a| a.origen.as_ref() == Some(core)))
+}
+
+/// Cierra el WebView de una pestaña. Si tiene descargas sin terminar, WebView2
+/// las cortaría sin avisar: se deja oculto y en blanco hasta que acaben.
+pub fn close_webview(wv: WebView) {
+    if tiene_descargas(&wv.core) {
+        unsafe {
+            let _ = wv.controller.SetIsVisible(false);
+        }
+        // En blanco para que la página cerrada no siga haciendo nada (audio…).
+        navigate(&wv.core, "about:blank");
+        RETENIDOS.with(|r| r.borrow_mut().push(wv));
+    } else {
+        unsafe {
+            let _ = wv.controller.Close();
+        }
+    }
+}
+
+/// Cierra los WebViews retenidos que ya no esperan ninguna descarga.
+fn soltar_retenidos() {
+    let libres: Vec<WebView> = RETENIDOS.with(|r| {
+        r.borrow_mut()
+            .extract_if(.., |wv| !tiene_descargas(&wv.core))
+            .collect()
+    });
+    for wv in libres {
+        unsafe {
+            let _ = wv.controller.Close();
+        }
+    }
+}
+
+/// Novedades de las descargas desde la última llamada.
+pub fn take_download_events() -> Vec<EventoDescarga> {
+    // Fuera de los callbacks de WebView2, que es donde se puede cerrar.
+    soltar_retenidos();
+    DESCARGA_EVENTOS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+fn avisar_descarga(evento: EventoDescarga) {
+    DESCARGA_EVENTOS.with(|e| e.borrow_mut().push(evento));
+}
+
+/// Chromium reinicia una descarga cortada (servidor que no admite continuar) y
+/// vuelve a lanzar DownloadStarting con otra operación; la anterior se queda muda
+/// y a cero. Si la hay, se saca del mapa y la nueva hereda su id y su ruta.
+fn reinicio_de(url: &str, origen: Option<&ICoreWebView2>) -> Option<Reinicio> {
+    let candidatas: Vec<(u64, ICoreWebView2DownloadOperation)> = DESCARGAS.with(|d| {
+        d.borrow()
+            .iter()
+            .filter(|(_, a)| a.recibidos > 0 && a.url == url && a.origen.as_ref() == origen)
+            .map(|(id, a)| (*id, a.op.clone()))
+            .collect()
+    });
+    let (id, _) = candidatas.into_iter().find(|(_, op)| avance(op).0 == 0)?;
+    let mut previa = DESCARGAS.with(|d| d.borrow_mut().remove(&id))?;
+    previa.anteriores.push(previa.op);
+    Some((id, previa.ruta, previa.anteriores))
+}
+
+/// Muestra el panel de descargas de WebView2, donde se confirman los archivos
+/// que SmartScreen retiene.
+pub fn open_security_prompt(core: &ICoreWebView2) {
+    if let Ok(c9) = core.cast::<ICoreWebView2_9>() {
+        unsafe {
+            let _ = c9.OpenDefaultDownloadDialog();
+        }
+    }
+}
+
+/// Copia de la operación, para no tener el mapa prestado durante la llamada COM.
+fn operacion(id: u64) -> Option<ICoreWebView2DownloadOperation> {
+    DESCARGAS.with(|d| d.borrow().get(&id).map(|a| a.op.clone()))
+}
+
+fn estado_de(op: &ICoreWebView2DownloadOperation) -> COREWEBVIEW2_DOWNLOAD_STATE {
+    let mut estado = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    unsafe {
+        let _ = op.State(&mut estado);
+    }
+    estado
+}
+
+pub fn pause_download(id: u64) -> bool {
+    operacion(id).is_some_and(|op| {
+        estado_de(&op) == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && unsafe { op.Pause() }.is_ok()
+    })
+}
+
+pub fn resume_download(id: u64) -> bool {
+    operacion(id).is_some_and(|op| {
+        let mut puede = BOOL(0);
+        unsafe { op.CanResume(&mut puede).is_ok() && puede.as_bool() && op.Resume().is_ok() }
+    })
+}
+
+/// False si ya había terminado o no se pudo cancelar.
+pub fn cancel_download(id: u64) -> bool {
+    let cancelada = operacion(id).is_some_and(|op| {
+        estado_de(&op) != COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED && unsafe { op.Cancel() }.is_ok()
+    });
+    if cancelada {
+        DESCARGAS.with(|d| d.borrow_mut().remove(&id));
+    }
+    cancelada
+}
+
+/// Cancela todo lo que siga vivo (al cerrar, o si el motor web ha muerto).
+pub fn cancel_all_downloads() {
+    let vivas: Vec<DescargaActiva> =
+        DESCARGAS.with(|d| d.borrow_mut().drain().map(|(_, a)| a).collect());
+    for activa in vivas {
+        unsafe {
+            let _ = activa.op.Cancel();
+        }
+    }
+    soltar_retenidos();
+}
+
+/// Carpeta que WebView2 usa para proponer nombres; se comparte por perfil.
+pub fn set_profile_download_dir(core: &ICoreWebView2, carpeta: &Path) {
+    let Ok(c13) = core.cast::<ICoreWebView2_13>() else {
+        return;
+    };
+    let carpeta = HSTRING::from(carpeta.as_os_str());
+    unsafe {
+        if let Ok(perfil) = c13.Profile() {
+            let _ = perfil.SetDefaultDownloadFolderPath(&carpeta);
+        }
+    }
+}
+
+/// Bytes recibidos y total (si el servidor lo dice).
+fn avance(op: &ICoreWebView2DownloadOperation) -> (u64, Option<u64>) {
+    let (mut recibidos, mut total) = (0i64, 0i64);
+    unsafe {
+        let _ = op.BytesReceived(&mut recibidos);
+        let _ = op.TotalBytesToReceive(&mut total);
+    }
+    (recibidos.max(0) as u64, (total > 0).then_some(total as u64))
+}
+
+/// Traduce el motivo de interrupción de WebView2.
+fn motivo_interrupcion(motivo: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
+    use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
+    match motivo {
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => "acceso denegado",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => "disco lleno",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG => "nombre demasiado largo",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE => "archivo demasiado grande",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS => "archivo malicioso",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
+            "bloqueada por seguridad"
+        }
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => "sin conexión",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => "tiempo de espera agotado",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => "error de red",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED => {
+            "el servidor no lo permite"
+        }
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => {
+            "certificado del servidor no válido"
+        }
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => "archivo incompleto",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => {
+            "error del servidor"
+        }
+        _ => "error al descargar",
+    }
+}
+
+/// Cambio de estado de una operación: avisa y suelta las que ya no continuarán.
+fn cambio_de_estado(id: u64, op: &ICoreWebView2DownloadOperation) {
+    use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
+    let (recibidos, total) = avance(op);
+    let mut reanudable = false;
+    let mut viva = true;
+    let estado = match estado_de(op) {
+        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => Estado::EnCurso,
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => {
+            viva = false;
+            Estado::Completada
+        }
+        _ => {
+            let mut motivo = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            let mut puede = BOOL(0);
+            unsafe {
+                let _ = op.InterruptReason(&mut motivo);
+                let _ = op.CanResume(&mut puede);
+            }
+            if motivo == wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
+                Estado::Pausada
+            } else if motivo == wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                viva = false;
+                Estado::Cancelada
+            } else {
+                reanudable = puede.as_bool();
+                viva = reanudable;
+                Estado::Interrumpida(Some(motivo_interrupcion(motivo).to_owned()))
+            }
+        }
+    };
+    if !viva {
+        DESCARGAS.with(|d| d.borrow_mut().remove(&id));
+    }
+    avisar_descarga(EventoDescarga::Cambio {
+        id,
+        estado,
+        recibidos,
+        total,
+        reanudable,
+    });
+}
+
+/// Registra DownloadStarting: oculta el diálogo de WebView2, decide el nombre y
+/// la carpeta, y sigue el avance de la operación.
+fn hook_downloads(
+    core: &ICoreWebView2,
+    private: bool,
+    carpeta: Rc<RefCell<PathBuf>>,
+) -> Result<(), webview2_com::Error> {
+    set_profile_download_dir(core, &carpeta.borrow());
+    let core4: ICoreWebView2_4 = core.cast().map_err(webview2_com::Error::WindowsError)?;
+    let handler = DownloadStartingEventHandler::create(Box::new(move |origen, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let op = args.DownloadOperation()?;
+            let mut pw = PWSTR::null();
+            op.Uri(&mut pw)?;
+            let url = webview2_com::take_pwstr(pw);
+            let mut pw = PWSTR::null();
+            args.ResultFilePath(&mut pw)?;
+            let propuesta = webview2_com::take_pwstr(pw);
+            let nombre = downloads::sanear_nombre(&downloads::nombre_de(&propuesta));
+            // Diálogo de WebView2 oculto, salvo en ejecutables y scripts:
+            // SmartScreen puede retenerlos y solo desde ese diálogo se confirman.
+            args.SetHandled(!downloads::es_peligroso(&nombre))?;
+
+            let previa = reinicio_de(&url, origen.as_ref());
+            let reinicio = previa.is_some();
+            let (id, ruta, anteriores) = match previa {
+                Some(previa) => previa,
+                None => {
+                    let carpeta = carpeta.borrow().clone();
+                    let ruta = downloads::ruta_libre(&carpeta, &nombre, |p| {
+                        // Ocupada en disco, a medio escribir o reservada por otra.
+                        let mut parcial = p.as_os_str().to_owned();
+                        parcial.push(".crdownload");
+                        p.exists()
+                            || Path::new(&parcial).exists()
+                            || DESCARGAS.with(|d| d.borrow().values().any(|a| a.ruta == p))
+                    });
+                    let id = DESCARGA_NEXT_ID.with(|c| {
+                        let v = c.get();
+                        c.set(v + 1);
+                        v
+                    });
+                    (id, ruta, Vec::new())
+                }
+            };
+            args.SetResultFilePath(&HSTRING::from(ruta.as_os_str()))?;
+
+            let ultimo: Cell<Option<u64>> = Cell::new(None);
+            let progreso = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+                let Some(op) = op else { return Ok(()) };
+                let ahora = now_ms();
+                if downloads::debe_avisar(ultimo.get(), ahora) {
+                    ultimo.set(Some(ahora));
+                    let (recibidos, total) = avance(&op);
+                    DESCARGAS.with(|d| {
+                        if let Some(a) = d.borrow_mut().get_mut(&id) {
+                            // El propio reinicio avisa con cero: no olvidar el máximo.
+                            a.recibidos = a.recibidos.max(recibidos);
+                        }
+                    });
+                    avisar_descarga(EventoDescarga::Progreso {
+                        id,
+                        recibidos,
+                        total,
+                    });
+                }
+                Ok(())
+            }));
+            let estado = StateChangedEventHandler::create(Box::new(move |op, _| {
+                if let Some(op) = op {
+                    cambio_de_estado(id, &op);
+                }
+                Ok(())
+            }));
+            let mut token: i64 = 0;
+            op.add_BytesReceivedChanged(&progreso, &mut token)?;
+            op.add_StateChanged(&estado, &mut token)?;
+
+            avisar_descarga(if reinicio {
+                EventoDescarga::Progreso {
+                    id,
+                    recibidos: 0,
+                    total: avance(&op).1,
+                }
+            } else {
+                EventoDescarga::Inicio {
+                    id,
+                    url: url.clone(),
+                    ruta: ruta.to_string_lossy().into_owned(),
+                    total: avance(&op).1,
+                    privada: private,
+                }
+            });
+            DESCARGAS.with(|d| {
+                d.borrow_mut().insert(
+                    id,
+                    DescargaActiva {
+                        op,
+                        origen,
+                        url,
+                        recibidos: 0,
+                        ruta,
+                        anteriores,
+                    },
+                )
+            });
+        }
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        core4.add_DownloadStarting(&handler, &mut token)?;
+    }
+    Ok(())
+}
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
 /// con NavigateToString desde HTML embebido).
@@ -537,6 +914,7 @@ pub enum Accel {
     Bookmarks,
     Settings,
     Palette,
+    Downloads,
     Reload,
     Back,
     Forward,
@@ -555,6 +933,8 @@ pub struct Engine {
     accel_rx: Option<Receiver<Accel>>,
     /// Buscador que se inyecta en las páginas internas que se creen.
     search_template: RefCell<String>,
+    /// Carpeta de destino de las descargas, compartida con los manejadores.
+    download_dir: Rc<RefCell<PathBuf>>,
 }
 
 impl Engine {
@@ -610,11 +990,16 @@ impl Engine {
             accel_tx,
             accel_rx: Some(accel_rx),
             search_template: RefCell::new(search_template.to_owned()),
+            download_dir: Rc::default(),
         })
     }
 
     pub fn set_search_template(&self, template: &str) {
         template.clone_into(&mut self.search_template.borrow_mut());
+    }
+
+    pub fn set_download_dir(&self, carpeta: PathBuf) {
+        *self.download_dir.borrow_mut() = carpeta;
     }
 
     /// El app se lleva el receptor una sola vez y lo drena cada frame.
@@ -721,6 +1106,7 @@ impl Engine {
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
         let _ = hook_process_failed(&core, tab_id);
+        let _ = hook_downloads(&core, private, Rc::clone(&self.download_dir));
         phase(22); // navegación inicial
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {
@@ -880,6 +1266,7 @@ impl Engine {
                     (true, false, 0x09) => Some(Accel::NextTab),             // Ctrl+Tab
                     (true, false, 0x4C) => Some(Accel::FocusBar),            // Ctrl+L
                     (true, false, 0x48) => Some(Accel::History),             // Ctrl+H
+                    (true, false, 0x4A) => Some(Accel::Downloads),           // Ctrl+J
                     (true, false, 0x44) => Some(Accel::Bookmark),            // Ctrl+D
                     (true, false, 0x42) if shift => Some(Accel::Bookmarks),  // Ctrl+Shift+B
                     (true, false, 0x52) => Some(Accel::Reload),              // Ctrl+R

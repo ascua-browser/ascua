@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
@@ -9,15 +10,15 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock::Adblock;
+use crate::downloads::{self, Descargas};
 use crate::engine::{self, Accel, Engine};
 use crate::settings::{EnvOverrides, Key, Settings};
+use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::BRAND_BG;
-use crate::util::{
-    adaptive_threshold, display_url, memory_load, open_in_fallback, quality_factor, url_from_input,
-};
+use crate::util::{adaptive_threshold, display_url, memory_load, quality_factor, url_from_input};
 
 const HOME_URL: &str = engine::NEWTAB_URL;
 
@@ -54,6 +55,15 @@ pub(crate) struct AscuaApp {
     pub(crate) show_menu: bool,
     pub(crate) show_site_info: bool,
     pub(crate) show_settings: bool,
+    pub(crate) show_downloads: bool,
+    /// Lista de descargas (downloads.rs).
+    pub(crate) descargas: Descargas,
+    /// Carpeta Descargas del usuario según Windows.
+    pub(crate) carpeta_usuario: PathBuf,
+    /// `ASCUA_DEBUG_DOWNLOAD_DIR`, leída al arrancar.
+    pub(crate) carpeta_depuracion: Option<String>,
+    /// El navegador predeterminado es otro: se ofrece abrir la página en él.
+    pub(crate) navegador_externo: bool,
     /// Paleta de comandos (ui/palette.rs).
     pub(crate) paleta: Paleta,
     /// Ajustes guardados por el usuario.
@@ -115,6 +125,19 @@ impl eframe::App for AscuaApp {
         if depth == 1 {
             engine::frame_done();
         }
+    }
+
+    /// Cerrar Ascua con descargas en curso las cancela y quedan como
+    /// interrumpidas. Es deliberado: el navegador no sigue en segundo plano y
+    /// no se pide confirmación al cerrar.
+    fn on_exit(&mut self) {
+        // Lo que se completó desde el último frame cuenta como completado.
+        for evento in engine::take_download_events() {
+            self.descargas.aplicar(evento, self.storage.as_ref());
+        }
+        self.descargas
+            .interrumpir_activas("Ascua se cerró", self.storage.as_ref());
+        engine::cancel_all_downloads();
     }
 }
 
@@ -198,6 +221,7 @@ impl AscuaApp {
             || self.show_bookmarks
             || self.show_site_info
             || self.show_settings
+            || self.show_downloads
             || self.paleta.abierta;
         if overlay_open {
             engine::phase(11);
@@ -231,7 +255,7 @@ impl AscuaApp {
 pub(crate) enum Action {
     NewTab,
     NewPrivateTab,
-    OpenInFallback,
+    OpenInDefaultBrowser,
     CloseTab(usize),
     ActivateTab(usize),
     Navigate,
@@ -301,6 +325,17 @@ impl AscuaApp {
             .unwrap_or_default();
         self.adblock = Some(Adblock::new(whitelist));
         self.apply_settings();
+        if let Some(storage) = &self.storage {
+            self.descargas = Descargas::cargar(storage);
+        }
+        self.carpeta_usuario = shell::carpeta_descargas_usuario();
+        self.carpeta_depuracion = std::env::var(downloads::ENV_DEBUG_DOWNLOAD_DIR)
+            .ok()
+            .filter(|v| !v.is_empty());
+        if let Some(dir) = &self.carpeta_depuracion {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        self.navegador_externo = !shell::es_ascua_el_predeterminado();
 
         match self.new_engine(hwnd) {
             Ok(mut engine) => {
@@ -329,6 +364,13 @@ impl AscuaApp {
             tab.group = *group;
             self.tabs.tabs.push(tab);
         }
+        // Depuración: ASCUA_DEBUG_URL es la dirección que abre al arrancar la
+        // pestaña que quedaría activa (para probar sin teclado).
+        if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
+            && let Some(tab) = self.tabs.tabs.get_mut(active.min(restored.len() - 1))
+        {
+            tab.url = url;
+        }
         let bounds = RECT {
             left: 0,
             top: 80,
@@ -347,7 +389,7 @@ impl AscuaApp {
             self.url_input = display_url(&tab.url);
         }
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
-        // info | comandos abre ese panel una sola vez al arrancar (para revisarlo
+        // info | comandos | descargas abre ese panel una sola vez al arrancar (para revisarlo
         // sin clics). Cualquier otro valor se ignora. Con `comandos`,
         // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
         // resultados filtrados sin teclado).
@@ -363,6 +405,7 @@ impl AscuaApp {
             "marcadores" => self.show_bookmarks = true,
             "ajustes" => self.show_settings = true,
             "info" => self.show_site_info = true,
+            "descargas" => self.show_downloads = true,
             "comandos" => {
                 self.open_palette();
                 self.paleta.consulta = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();
@@ -374,7 +417,18 @@ impl AscuaApp {
     fn new_engine(&self, hwnd: HWND) -> Result<Engine, webview2_com::Error> {
         let template = self.settings.search_template();
         engine::log(&format!("buscador: {template}"));
-        Engine::new(hwnd, &self.renderer_limit, template)
+        let engine = Engine::new(hwnd, &self.renderer_limit, template)?;
+        engine.set_download_dir(self.carpeta_descargas());
+        Ok(engine)
+    }
+
+    /// Carpeta en la que se guarda lo que se descargue ahora.
+    fn carpeta_descargas(&self) -> PathBuf {
+        downloads::carpeta_destino(
+            self.carpeta_depuracion.as_deref(),
+            &self.settings.download_dir,
+            &self.carpeta_usuario,
+        )
     }
 
     /// Aplica en caliente los ajustes vigentes.
@@ -403,6 +457,13 @@ impl AscuaApp {
             }
         }
         self.apply_settings();
+        if changed.contains(&Key::DownloadDir) {
+            let carpeta = self.carpeta_descargas();
+            if let Some(engine) = &self.engine {
+                engine.set_download_dir(carpeta.clone());
+            }
+            self.tabs.update_download_dir(&carpeta);
+        }
         if template_changed {
             let template = self.settings.search_template();
             engine::log(&format!("buscador: {template}"));
@@ -448,6 +509,7 @@ impl AscuaApp {
                 Accel::Bookmarks => self.toggle_bookmarks(),
                 Accel::Settings => self.toggle_settings(),
                 Accel::Palette => self.toggle_palette(),
+                Accel::Downloads => self.toggle_downloads(),
                 Accel::Reload => pending.push(Action::Reload),
                 Accel::Back => pending.push(Action::Back),
                 Accel::Forward => pending.push(Action::Forward),
@@ -474,6 +536,11 @@ impl AscuaApp {
             }
             pending.push(Action::OpenPopup(r));
         }
+        for evento in engine::take_download_events() {
+            if let Some(nombre) = self.descargas.aplicar(evento, self.storage.as_ref()) {
+                self.set_notice(format!("Descarga completada: {nombre}"));
+            }
+        }
         // Si muere el proceso browser, CADA WebView vivo dispara su propio
         // ProcessFailed; con uno basta para recrear el Engine.
         let mut browser_exited = false;
@@ -489,7 +556,7 @@ impl AscuaApp {
     }
 
     /// Muestra un aviso transitorio en la zona de ayuda (ver `draw_hint`).
-    fn set_notice(&mut self, msg: impl Into<String>) {
+    pub(crate) fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = Some((msg.into(), Instant::now()));
     }
 
@@ -510,6 +577,7 @@ impl AscuaApp {
             self.paleta.abierta = false;
             self.show_bookmarks = false;
             self.show_settings = false;
+            self.show_downloads = false;
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -524,6 +592,7 @@ impl AscuaApp {
             self.paleta.abierta = false;
             self.show_history = false;
             self.show_settings = false;
+            self.show_downloads = false;
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -572,11 +641,13 @@ impl AscuaApp {
                     self.scroll_to_active = true;
                     self.close_overlays();
                 }
-                Action::OpenInFallback => {
+                Action::OpenInDefaultBrowser => {
                     if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone())
-                        && url.starts_with("http")
+                        && shell::es_url_web(&url)
+                        && self.navegador_externo
+                        && !shell::abrir_en_navegador(&url)
                     {
-                        open_in_fallback(&url);
+                        self.set_notice("No se pudo abrir el navegador predeterminado");
                     }
                 }
                 Action::CloseTab(i) => {
@@ -772,7 +843,11 @@ impl AscuaApp {
     /// controllers y recrea el Engine entero; las pestañas recargan su
     /// WebView de forma lazy la próxima vez que se activen.
     fn recreate_engine(&mut self, bounds: RECT) {
+        // Antes de invalidar: así ningún WebView queda retenido.
+        engine::cancel_all_downloads();
         self.tabs.invalidate_all();
+        self.descargas
+            .interrumpir_activas("el motor web se reinició", self.storage.as_ref());
         self.engine = None;
         self.accel_rx = None;
         let Some(hwnd) = self.hwnd else {

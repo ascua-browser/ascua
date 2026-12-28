@@ -21,9 +21,9 @@ use crate::util::{es_busqueda, short_host, url_from_input};
 pub(crate) const ANCHO_PALETA: f32 = 720.0;
 const ALTO_FILA: f32 = 32.0;
 const ALTO_SECCION: f32 = 24.0;
-/// Unas doce, más media de propina: así asoma la primera pestaña bajo los
+/// Unas trece, más media de propina: así asoma la primera pestaña bajo los
 /// comandos y se ve que la lista sigue.
-const FILAS_VISIBLES: f32 = 13.5;
+const FILAS_VISIBLES: f32 = 14.5;
 /// Coincidencias máximas de marcadores y de historial.
 const MAX_GUARDADAS: usize = 5;
 
@@ -75,6 +75,7 @@ pub(crate) enum Orden {
     Marcadores,
     AlternarMarcador,
     Ajustes,
+    Descargas,
     AlternarBloqueo,
     NavegadorExterno,
     ActivarPestana(usize),
@@ -101,6 +102,8 @@ pub(crate) struct Fuentes<'a> {
     pub(crate) activa: usize,
     pub(crate) storage: Option<&'a Storage>,
     pub(crate) buscador: &'a str,
+    /// Hay otro navegador predeterminado al que mandar la página.
+    pub(crate) externo: bool,
 }
 
 /// Comandos fijos: (orden, etiqueta, atajo, solo en páginas web).
@@ -117,6 +120,7 @@ const COMANDOS: &[(Orden, &str, &str, bool)] = &[
     (Orden::Atras, "Atrás", "Alt+←", false),
     (Orden::Adelante, "Adelante", "Alt+→", false),
     (Orden::Historial, "Historial", "Ctrl+H", false),
+    (Orden::Descargas, "Descargas", "Ctrl+J", false),
     (Orden::Marcadores, "Marcadores", "Ctrl+Shift+B", false),
     (
         Orden::AlternarMarcador,
@@ -133,7 +137,7 @@ const COMANDOS: &[(Orden, &str, &str, bool)] = &[
     ),
     (
         Orden::NavegadorExterno,
-        "Abrir esta página en el navegador externo",
+        "Abrir en el navegador predeterminado",
         "",
         true,
     ),
@@ -203,6 +207,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
     let comandos = COMANDOS
         .iter()
         .filter(|(.., solo_web)| en_web || !solo_web)
+        .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
         .filter_map(|(orden, etiqueta, atajo, _)| {
             let puntos = fuzzy_score_strict(consulta, etiqueta)?;
             let detalle = match orden {
@@ -358,6 +363,7 @@ impl AscuaApp {
                 activa: self.tabs.active,
                 storage: self.storage.as_ref(),
                 buscador: self.settings.search_template(),
+                externo: self.navegador_externo,
             },
         )
     }
@@ -376,8 +382,9 @@ impl AscuaApp {
             Orden::Marcadores => self.toggle_bookmarks(),
             Orden::AlternarMarcador => pending.push(Action::ToggleBookmark),
             Orden::Ajustes => self.toggle_settings(),
+            Orden::Descargas => self.toggle_downloads(),
             Orden::AlternarBloqueo => self.toggle_site_adblock(pending),
-            Orden::NavegadorExterno => pending.push(Action::OpenInFallback),
+            Orden::NavegadorExterno => pending.push(Action::OpenInDefaultBrowser),
             Orden::ActivarPestana(i) => pending.push(Action::ActivateTab(i)),
             Orden::Abrir(url) => pending.push(Action::NavigateTo(url)),
         }
@@ -584,6 +591,7 @@ mod tests {
                 activa: 0,
                 storage,
                 buscador: DUCKDUCKGO_TEMPLATE,
+                externo: true,
             },
         )
     }
@@ -756,6 +764,22 @@ mod tests {
             abiertas(Seccion::Historial),
             [Orden::Abrir("https://marcada.es/otra".to_owned())]
         );
+    }
+
+    #[test]
+    fn sin_otro_navegador_no_se_ofrece_abrir_fuera() {
+        let tabs = pestanas();
+        let lista = construir_filas(
+            "",
+            &Fuentes {
+                tabs: &tabs,
+                activa: 0,
+                storage: None,
+                buscador: DUCKDUCKGO_TEMPLATE,
+                externo: false,
+            },
+        );
+        assert!(lista.iter().all(|f| f.orden != Orden::NavegadorExterno));
     }
 
     #[test]

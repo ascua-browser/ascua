@@ -342,9 +342,7 @@ impl TabManager {
     pub fn drop_webview(&mut self, idx: usize) {
         if let Some(tab) = self.tabs.get_mut(idx) {
             if let Some(wv) = tab.live.take() {
-                unsafe {
-                    let _ = wv.controller.Close();
-                }
+                engine::close_webview(wv);
             }
             tab.suspended = false;
         }
@@ -394,9 +392,7 @@ impl TabManager {
         }
         let tab = self.tabs.remove(idx);
         if let Some(wv) = tab.live {
-            unsafe {
-                let _ = wv.controller.Close();
-            }
+            engine::close_webview(wv);
         }
         self.gc_groups();
         if self.tabs.is_empty() {
@@ -438,6 +434,13 @@ impl TabManager {
                     self.tabs[idx].live = Some(wv);
                 }
             }
+        }
+    }
+
+    /// Lleva la carpeta de descargas vigente a las pestañas ya creadas.
+    pub fn update_download_dir(&self, carpeta: &std::path::Path) {
+        for wv in self.tabs.iter().filter_map(|t| t.live.as_ref()) {
+            engine::set_profile_download_dir(&wv.core, carpeta);
         }
     }
 

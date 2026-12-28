@@ -8,9 +8,10 @@ use crate::adblock;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::ui::theme::{
-    BORDER, BRAND_ACCENT, BRAND_HOT, ICON_BACK, ICON_FOLDER, ICON_FORWARD, ICON_GLOBE,
-    ICON_HISTORY, ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE, ICON_REFRESH, ICON_SHIELD,
-    ICON_STAR, ICON_STAR_FILLED, SURFACE_RAISED, TEXT_SOFT, focus_ring, toolbar_logo_rgba,
+    BORDER, BRAND_ACCENT, BRAND_HOT, BRAND_PRIMARY, ICON_BACK, ICON_DOWNLOAD, ICON_FOLDER,
+    ICON_FORWARD, ICON_GLOBE, ICON_HISTORY, ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE,
+    ICON_REFRESH, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, SURFACE_RAISED, TEXT_SOFT, focus_ring,
+    toolbar_logo_rgba,
 };
 use crate::util::quality_factor;
 
@@ -211,6 +212,7 @@ impl AscuaApp {
             if r.clicked() {
                 self.toggle_history();
             }
+            self.draw_downloads_button(ui);
             let r = ui.button(self.icon(ICON_MENU, "≡"));
             if r.hovered() {
                 self.hover_hint = "Menú".to_owned();
@@ -221,6 +223,7 @@ impl AscuaApp {
                 self.show_settings = false;
                 self.show_history = false;
                 self.show_bookmarks = false;
+                self.show_downloads = false;
             }
 
             // Icono de seguridad del sitio (candado HTTPS / privado / globo).
@@ -253,6 +256,7 @@ impl AscuaApp {
                 self.show_history = false;
                 self.show_bookmarks = false;
                 self.show_settings = false;
+                self.show_downloads = false;
             }
             let _ = sec_hint;
 
@@ -322,6 +326,35 @@ impl AscuaApp {
                 }
             });
         });
+    }
+
+    /// Botón de descargas: solo si ha habido alguna en esta sesión, con una
+    /// barra fina del avance conjunto mientras quede algo en marcha.
+    fn draw_downloads_button(&mut self, ui: &mut egui::Ui) {
+        if !self.descargas.hay_de_sesion() {
+            return;
+        }
+        let r = ui.button(self.icon(ICON_DOWNLOAD, "D"));
+        if let Some(avance) = self.descargas.progreso_conjunto() {
+            let pista = egui::Rect::from_min_max(
+                egui::pos2(r.rect.left() + 6.0, r.rect.bottom() - 4.0),
+                egui::pos2(r.rect.right() - 6.0, r.rect.bottom() - 1.0),
+            );
+            ui.painter().rect_filled(pista, 1.5, BORDER);
+            // Sin totales conocidos, la pista entera a media intensidad.
+            let (ancho, color) = match avance {
+                Some(f) => (pista.width() * f, BRAND_PRIMARY),
+                None => (pista.width(), BRAND_PRIMARY.gamma_multiply(0.5)),
+            };
+            let hecho = egui::Rect::from_min_size(pista.min, egui::vec2(ancho, pista.height()));
+            ui.painter().rect_filled(hecho, 1.5, color);
+        }
+        if r.hovered() {
+            self.hover_hint = "Descargas (Ctrl+J)".to_owned();
+        }
+        if r.clicked() {
+            self.toggle_downloads();
+        }
     }
 
     /// Inactivas = suspendidas O nunca cargadas (lazy); ninguna gasta RAM.

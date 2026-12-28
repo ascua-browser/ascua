@@ -25,6 +25,21 @@ fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
+/// Una descarga guardada.
+pub struct FilaDescarga {
+    pub id: i64,
+    pub url: String,
+    pub path: String,
+    pub total_bytes: Option<u64>,
+    pub received_bytes: u64,
+    pub state: String,
+    /// Fechas en segundos Unix; el panel no las muestra.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub started_at: i64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub finished_at: Option<i64>,
+}
+
 /// Variable de entorno que sustituye el directorio de datos (perfil de pruebas).
 const DATA_DIR_ENV: &str = "ASCUA_DATA_DIR";
 
@@ -176,6 +191,16 @@ impl Storage {
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS downloads (
+                id             INTEGER PRIMARY KEY,
+                url            TEXT NOT NULL,
+                path           TEXT NOT NULL,
+                total_bytes    INTEGER,
+                received_bytes INTEGER NOT NULL,
+                state          TEXT NOT NULL,
+                started_at     INTEGER NOT NULL,
+                finished_at    INTEGER
             );",
         )?;
         // Migración para DBs previas a los grupos: añade la columna si falta.
@@ -221,6 +246,99 @@ impl Storage {
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---- Descargas ----
+    // Borrar filas de aquí nunca borra los archivos descargados.
+
+    pub fn insert_download(
+        &self,
+        url: &str,
+        path: &str,
+        total: Option<u64>,
+        state: &str,
+    ) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO downloads (url, path, total_bytes, received_bytes, state, started_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![url, path, total.map(|t| t as i64), state, now_epoch()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// `finished_at` se fija al dejar de estar en curso o en pausa.
+    pub fn update_download(
+        &self,
+        id: i64,
+        state: &str,
+        received: u64,
+        total: Option<u64>,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE downloads SET
+                state          = ?2,
+                received_bytes = ?3,
+                total_bytes    = ?4,
+                finished_at    = CASE WHEN ?2 IN ('en_curso', 'pausada') THEN NULL ELSE ?5 END
+             WHERE id = ?1",
+            params![
+                id,
+                state,
+                received as i64,
+                total.map(|t| t as i64),
+                now_epoch()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Descargas guardadas, recientes primero.
+    pub fn list_downloads(&self, limit: usize) -> Vec<FilaDescarga> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, url, path, total_bytes, received_bytes, state, started_at, finished_at
+             FROM downloads ORDER BY started_at DESC, id DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(FilaDescarga {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                path: r.get(2)?,
+                total_bytes: r.get::<_, Option<i64>>(3)?.map(|t| t.max(0) as u64),
+                received_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                state: r.get(5)?,
+                started_at: r.get(6)?,
+                finished_at: r.get(7)?,
+            })
+        });
+        rows.map(|rs| rs.filter_map(|r| r.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn delete_download(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn
+            .execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Vacía la lista, salvo lo que sigue en marcha.
+    pub fn clear_downloads(&self) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM downloads WHERE state NOT IN ('en_curso', 'pausada')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Lo que quedó a medias en una sesión anterior ya no va a continuar.
+    pub fn interrupt_unfinished_downloads(&self) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE downloads SET state = 'interrumpida', finished_at = ?1
+             WHERE state IN ('en_curso', 'pausada')",
+            params![now_epoch()],
         )?;
         Ok(())
     }
@@ -496,6 +614,44 @@ fn parse_hex_color(s: &str) -> [u8; 3] {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn descargas_ida_y_vuelta_interrupcion_y_vaciado() {
+        let s = Storage::in_memory().unwrap();
+        let a = s
+            .insert_download("https://a.es/a", "C:\\d\\a", Some(10), "en_curso")
+            .unwrap();
+        let b = s
+            .insert_download("https://a.es/b", "C:\\d\\b", None, "en_curso")
+            .unwrap();
+        s.update_download(a, "completada", 10, Some(10)).unwrap();
+        let filas = s.list_downloads(10);
+        // Recientes primero.
+        assert_eq!(filas.iter().map(|f| f.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(filas[1].url, "https://a.es/a");
+        assert_eq!(filas[1].path, "C:\\d\\a");
+        assert_eq!(filas[1].total_bytes, Some(10));
+        assert_eq!(filas[1].received_bytes, 10);
+        assert_eq!(filas[1].state, "completada");
+        assert!(filas[1].started_at > 0 && filas[1].finished_at.is_some());
+        assert_eq!(filas[0].total_bytes, None);
+        assert_eq!(filas[0].finished_at, None);
+        assert_eq!(s.list_downloads(1).len(), 1);
+
+        // Vaciar no toca lo que sigue en marcha.
+        s.clear_downloads().unwrap();
+        assert_eq!(s.list_downloads(10).len(), 1);
+        s.interrupt_unfinished_downloads().unwrap();
+        assert_eq!(s.list_downloads(10)[0].state, "interrumpida");
+        s.clear_downloads().unwrap();
+        assert!(s.list_downloads(10).is_empty());
+
+        let c = s
+            .insert_download("https://a.es/c", "C:\\d\\c", None, "en_curso")
+            .unwrap();
+        s.delete_download(c).unwrap();
+        assert!(s.list_downloads(10).is_empty());
+    }
 
     #[test]
     fn data_dir_respeta_el_override() {
