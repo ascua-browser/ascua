@@ -13,6 +13,7 @@ use crate::engine::{self, Accel, Engine};
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
+use crate::ui::palette::Paleta;
 use crate::ui::theme::BRAND_BG;
 use crate::util::{
     adaptive_threshold, display_url, memory_load, open_in_fallback, quality_factor, url_from_input,
@@ -51,6 +52,8 @@ pub(crate) struct AscuaApp {
     pub(crate) show_menu: bool,
     pub(crate) show_site_info: bool,
     pub(crate) show_settings: bool,
+    /// Paleta de comandos (ui/palette.rs).
+    pub(crate) paleta: Paleta,
     /// Ajustes guardados por el usuario.
     pub(crate) settings: Settings,
     /// Variables de entorno que pisan ajustes, leídas al arrancar.
@@ -185,7 +188,8 @@ impl AscuaApp {
             || self.show_history
             || self.show_bookmarks
             || self.show_site_info
-            || self.show_settings;
+            || self.show_settings
+            || self.paleta.abierta;
         if overlay_open {
             engine::phase(11);
             self.draw_overlay(ui, &mut pending);
@@ -334,8 +338,10 @@ impl AscuaApp {
             self.url_input = display_url(&tab.url);
         }
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
-        // info abre ese panel una sola vez al arrancar (para revisarlo sin clics).
-        // Cualquier otro valor se ignora.
+        // info | comandos abre ese panel una sola vez al arrancar (para revisarlo
+        // sin clics). Cualquier otro valor se ignora. Con `comandos`,
+        // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
+        // resultados filtrados sin teclado).
         if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
             self.open_panel(&panel);
         }
@@ -348,6 +354,10 @@ impl AscuaApp {
             "marcadores" => self.show_bookmarks = true,
             "ajustes" => self.show_settings = true,
             "info" => self.show_site_info = true,
+            "comandos" => {
+                self.open_palette();
+                self.paleta.consulta = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();
+            }
             _ => {}
         }
     }
@@ -428,6 +438,7 @@ impl AscuaApp {
                 Accel::Bookmark => pending.push(Action::ToggleBookmark),
                 Accel::Bookmarks => self.toggle_bookmarks(),
                 Accel::Settings => self.toggle_settings(),
+                Accel::Palette => self.toggle_palette(),
                 Accel::Reload => pending.push(Action::Reload),
                 Accel::Back => pending.push(Action::Back),
                 Accel::Forward => pending.push(Action::Forward),
@@ -487,6 +498,7 @@ impl AscuaApp {
     pub(crate) fn toggle_history(&mut self) {
         self.show_history = !self.show_history;
         if self.show_history {
+            self.paleta.abierta = false;
             self.show_bookmarks = false;
             self.show_settings = false;
             if let Some(hwnd) = self.hwnd {
@@ -500,6 +512,7 @@ impl AscuaApp {
     pub(crate) fn toggle_bookmarks(&mut self) {
         self.show_bookmarks = !self.show_bookmarks;
         if self.show_bookmarks {
+            self.paleta.abierta = false;
             self.show_history = false;
             self.show_settings = false;
             if let Some(hwnd) = self.hwnd {

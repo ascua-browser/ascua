@@ -56,6 +56,12 @@ pub(crate) fn url_from_input(input: &str, search_template: &str) -> Option<Strin
     )
 }
 
+/// Si `url_from_input` mandaría `input` al buscador en vez de tomarlo como
+/// dirección.
+pub(crate) fn es_busqueda(input: &str, search_template: &str) -> bool {
+    url_from_input(input, search_template) == Some(search_url(search_template, input.trim()))
+}
+
 /// Separa el `:puerto` final (1-5 dígitos) del host, si lo hay.
 fn split_port(authority: &str) -> (&str, Option<&str>) {
     match authority.rsplit_once(':') {

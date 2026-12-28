@@ -10,6 +10,13 @@ impl AscuaApp {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
             self.toggle_settings();
         }
+        // Paleta de comandos: Ctrl+K o Ctrl+Shift+P.
+        if ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL, egui::Key::K)
+                || i.consume_key(ctrl_shift, egui::Key::P)
+        }) {
+            self.toggle_palette();
+        }
         let (bookmark, bookmarks, private) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::D),

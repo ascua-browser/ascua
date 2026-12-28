@@ -3,6 +3,7 @@ use eframe::egui;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::storage;
+use crate::ui::palette::ANCHO_PALETA;
 use crate::ui::theme::{
     BRAND_ACCENT, BRAND_HOT, SURFACE_OVERLAY, SURFACE_RAISED, TEXT_PRIVATE, TEXT_SOFT,
     field_outline,
@@ -21,10 +22,19 @@ impl AscuaApp {
             .show(ui, |ui| {
                 ui.set_min_size(avail);
                 // Columna centrada con ancho máximo (look de "página").
-                let colw = avail.x.min(880.0);
+                let maxw = if self.paleta.abierta {
+                    ANCHO_PALETA
+                } else {
+                    880.0
+                };
+                let colw = avail.x.min(maxw);
                 ui.vertical_centered(|ui| {
                     ui.allocate_ui(egui::vec2(colw, avail.y - 36.0), |ui| {
-                        if self.show_menu {
+                        if self.paleta.abierta {
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                self.overlay_palette(ui, pending);
+                            });
+                        } else if self.show_menu {
                             self.overlay_menu(ui, pending);
                         } else if self.show_history {
                             self.overlay_history(ui, pending);
@@ -54,6 +64,7 @@ impl AscuaApp {
         self.show_bookmarks = false;
         self.show_site_info = false;
         self.show_settings = false;
+        self.paleta.abierta = false;
     }
 
     /// Panel de información del sitio (candado): seguridad + permisos + cookies.
@@ -201,6 +212,10 @@ impl AscuaApp {
             )
             .clicked()
         };
+        if item(ui, "⌨   Comandos") {
+            self.open_palette();
+        }
+        ui.add_space(8.0);
         if item(ui, "+   Nueva pestaña") {
             pending.push(Action::NewTab);
             self.show_menu = false;

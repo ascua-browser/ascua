@@ -1,0 +1,177 @@
+//! Coincidencia difusa por subsecuencia para la paleta de comandos.
+
+/// Cada letra coincidente.
+const PUNTOS_LETRA: i32 = 1;
+/// La letra empieza una palabra.
+const PUNTOS_PALABRA: i32 = 6;
+/// Además, es la primera del texto.
+const PUNTOS_INICIO: i32 = 4;
+/// Va pegada a la coincidencia anterior.
+const PUNTOS_SEGUIDA: i32 = 8;
+
+/// Minúsculas y sin tildes ni diéresis; la ñ se conserva (ñ ≠ n).
+fn normalizar(texto: &str) -> Vec<char> {
+    let mut letras: Vec<char> = Vec::with_capacity(texto.len());
+    for c in texto.chars().flat_map(char::to_lowercase) {
+        match c {
+            // Tildes sueltas (texto descompuesto): la virgulilla forma la ñ.
+            '\u{303}' if letras.last() == Some(&'n') => {
+                letras.pop();
+                letras.push('ñ');
+            }
+            '\u{300}'..='\u{36f}' => {}
+            'á' | 'à' | 'ä' | 'â' | 'ã' => letras.push('a'),
+            'é' | 'è' | 'ë' | 'ê' => letras.push('e'),
+            'í' | 'ì' | 'ï' | 'î' => letras.push('i'),
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => letras.push('o'),
+            'ú' | 'ù' | 'ü' | 'û' => letras.push('u'),
+            _ => letras.push(c),
+        }
+    }
+    letras
+}
+
+/// Puntuación de `query` dentro de `candidate`, o None si sus letras no
+/// aparecen en orden. Sin distinguir mayúsculas ni tildes.
+///
+/// Suma 1 por letra, 6 si empieza palabra (4 más si empieza el texto) y 8 si
+/// sigue a la anterior; se queda con la mejor de las formas de colocarlas.
+/// Una consulta vacía coincide con todo con 0.
+pub(crate) fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+    puntuar(query, candidate, false)
+}
+
+/// Como `fuzzy_score`, pero cada letra tiene que empezar una palabra o ir justo
+/// después de la anterior. Para los comandos, que se ejecutan con Enter: una
+/// etiqueta larga no debe coincidir con letras sueltas de cualquier parte.
+pub(crate) fn fuzzy_score_strict(query: &str, candidate: &str) -> Option<i32> {
+    puntuar(query, candidate, true)
+}
+
+fn puntuar(query: &str, candidate: &str, estricta: bool) -> Option<i32> {
+    let query = normalizar(query);
+    let texto = normalizar(candidate);
+    let base: Vec<i32> = (0..texto.len())
+        .map(|j| {
+            PUNTOS_LETRA
+                + match j {
+                    0 => PUNTOS_PALABRA + PUNTOS_INICIO,
+                    _ if !texto[j - 1].is_alphanumeric() => PUNTOS_PALABRA,
+                    _ => 0,
+                }
+        })
+        .collect();
+
+    // `previa[j]`: mejor puntuación con la letra anterior colocada en `j`.
+    let mut previa: Vec<Option<i32>> = Vec::new();
+    for (i, letra) in query.iter().enumerate() {
+        let mut fila = vec![None; texto.len()];
+        // Mejor puntuación de la letra anterior en cualquier posición < j.
+        let mut mejor_antes: Option<i32> = None;
+        for j in 0..texto.len() {
+            let seguida = if i > 0 && j > 0 {
+                mejor_antes = mejor_antes.max(previa[j - 1]);
+                previa[j - 1].map(|p| p + PUNTOS_SEGUIDA)
+            } else {
+                None
+            };
+            if texto[j] != *letra {
+                continue;
+            }
+            // En estricta, solo se puede saltar hasta un inicio de palabra.
+            let salto = !estricta || j == 0 || !texto[j - 1].is_alphanumeric();
+            fila[j] = if i == 0 {
+                salto.then_some(base[j])
+            } else {
+                mejor_antes
+                    .filter(|_| salto)
+                    .max(seguida)
+                    .map(|p| p + base[j])
+            };
+        }
+        previa = fila;
+    }
+    if query.is_empty() {
+        Some(0)
+    } else {
+        previa.into_iter().flatten().max()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sin_coincidencia_devuelve_none() {
+        assert_eq!(fuzzy_score("xyz", "Ajustes"), None);
+        assert_eq!(fuzzy_score("sa", "as"), None);
+        assert_eq!(fuzzy_score("aa", "a"), None);
+        assert_eq!(fuzzy_score("a", ""), None);
+    }
+
+    #[test]
+    fn coincide_por_subsecuencia() {
+        assert!(fuzzy_score("npt", "Nueva pestaña").is_some());
+        assert!(fuzzy_score("hstrl", "Historial").is_some());
+    }
+
+    #[test]
+    fn ignora_mayusculas_y_tildes_pero_no_la_enie() {
+        assert_eq!(fuzzy_score("ATRAS", "Atrás"), fuzzy_score("atrás", "atras"));
+        assert!(fuzzy_score("incognito", "Incógnito").is_some());
+        assert!(fuzzy_score("pestaña", "PESTAÑA").is_some());
+        assert_eq!(fuzzy_score("pestana", "Pestaña"), None);
+        assert_eq!(fuzzy_score("ñ", "nuevo"), None);
+        // Texto con las tildes descompuestas.
+        assert!(fuzzy_score("atras", "Atra\u{301}s").is_some());
+        assert!(fuzzy_score("año", "an\u{303}o").is_some());
+    }
+
+    #[test]
+    fn inicio_de_palabra_puntua_mas_que_mitad() {
+        assert!(fuzzy_score("p", "abrir pagina") > fuzzy_score("p", "abrir mapa"));
+        assert!(fuzzy_score("aj", "Ajustes") > fuzzy_score("aj", "Trabajo"));
+        assert!(fuzzy_score("a", "Atrás") > fuzzy_score("a", "ir atrás"));
+    }
+
+    #[test]
+    fn consecutivas_puntuan_mas_que_dispersas() {
+        assert!(fuzzy_score("ust", "Ajustes") > fuzzy_score("ust", "Bulas altas"));
+        assert!(fuzzy_score("is", "Historial") > fuzzy_score("is", "Cierre sin"));
+        // Se elige la mejor colocación, no la primera que aparece.
+        assert_eq!(fuzzy_score("ab", "a ab"), fuzzy_score("ab", "x ab"));
+    }
+
+    #[test]
+    fn estricta_exige_inicio_de_palabra_o_letra_seguida() {
+        for (consulta, etiqueta) in [
+            ("ajus", "Ajustes"),
+            ("np", "Nueva pestaña"),
+            ("npi", "Nueva pestaña de incógnito"),
+            ("HIST", "Historial"),
+            ("marc", "Marcadores"),
+            ("marc", "Añadir o quitar marcador"),
+            ("nueva pest", "Nueva pestaña"),
+            ("atras", "Atrás"),
+        ] {
+            assert!(
+                fuzzy_score_strict(consulta, etiqueta).is_some(),
+                "{consulta} en {etiqueta}"
+            );
+        }
+        let larga = "Activar o desactivar el bloqueo de anuncios en este sitio";
+        assert!(fuzzy_score("rust", larga).is_some());
+        assert_eq!(fuzzy_score_strict("rust", larga), None);
+        // Ni empezar a mitad de palabra ni saltar dentro de una.
+        assert_eq!(fuzzy_score_strict("justes", "Ajustes"), None);
+        assert_eq!(fuzzy_score_strict("hstrl", "Historial"), None);
+        assert_eq!(fuzzy_score_strict("", "Ajustes"), Some(0));
+    }
+
+    #[test]
+    fn consulta_vacia_coincide_con_todo_igual() {
+        assert_eq!(fuzzy_score("", "Ajustes"), Some(0));
+        assert_eq!(fuzzy_score("", ""), Some(0));
+    }
+}

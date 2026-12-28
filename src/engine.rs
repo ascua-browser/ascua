@@ -536,6 +536,7 @@ pub enum Accel {
     Bookmark,
     Bookmarks,
     Settings,
+    Palette,
     Reload,
     Back,
     Forward,
@@ -883,6 +884,8 @@ impl Engine {
                     (true, false, 0x42) if shift => Some(Accel::Bookmarks),  // Ctrl+Shift+B
                     (true, false, 0x52) => Some(Accel::Reload),              // Ctrl+R
                     (true, false, 0xBC) => Some(Accel::Settings),            // Ctrl+,
+                    (true, false, 0x4B) if !shift => Some(Accel::Palette),   // Ctrl+K
+                    (true, false, 0x50) if shift => Some(Accel::Palette),    // Ctrl+Shift+P
                     (false, false, 0x74) => Some(Accel::Reload),             // F5
                     (false, true, 0x25) => Some(Accel::Back),                // Alt+←
                     (false, true, 0x27) => Some(Accel::Forward),             // Alt+→

@@ -217,6 +217,7 @@ impl AscuaApp {
             }
             if r.clicked() {
                 self.show_menu = !self.show_menu;
+                self.paleta.abierta = false;
                 self.show_settings = false;
                 self.show_history = false;
                 self.show_bookmarks = false;
@@ -247,6 +248,7 @@ impl AscuaApp {
             }
             if sec.clicked() {
                 self.show_site_info = !self.show_site_info;
+                self.paleta.abierta = false;
                 self.show_menu = false;
                 self.show_history = false;
                 self.show_bookmarks = false;
@@ -374,17 +376,28 @@ impl AscuaApp {
         if shield_resp.hovered() {
             self.hover_hint = hover;
         }
-        let clicked = shield_resp.clicked();
-        if clicked {
-            let now_off = !off;
-            // Mismo host en memoria y en la base de datos.
-            let host = adblock::normalize_host(&host);
-            ab.set_whitelisted(&host, now_off);
-            if let Some(storage) = &self.storage {
-                let _ = storage.set_site_adblock_off(&host, now_off);
-            }
-            pending.push(Action::Reload);
+        if shield_resp.clicked() {
+            self.toggle_site_adblock(pending);
         }
+    }
+
+    /// Activa o desactiva el bloqueo en el sitio de la pestaña activa y recarga.
+    pub(crate) fn toggle_site_adblock(&mut self, pending: &mut Vec<Action>) {
+        let host = self
+            .tabs
+            .active_tab()
+            .and_then(|t| adblock::host_of(&t.url));
+        let (Some(ab), Some(host)) = (&self.adblock, host) else {
+            return;
+        };
+        // Mismo host en memoria y en la base de datos.
+        let host = adblock::normalize_host(host);
+        let now_off = !ab.is_whitelisted(&host);
+        ab.set_whitelisted(&host, now_off);
+        if let Some(storage) = &self.storage {
+            let _ = storage.set_site_adblock_off(&host, now_off);
+        }
+        pending.push(Action::Reload);
     }
 
     pub(crate) fn draw_suggestions(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {

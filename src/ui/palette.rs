@@ -1,0 +1,774 @@
+//! Paleta de comandos (Ctrl+K / Ctrl+Shift+P): un campo y una lista con los
+//! comandos, las pestañas abiertas, marcadores, historial y la dirección escrita.
+
+use std::collections::HashSet;
+
+use eframe::egui;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+
+use crate::adblock;
+use crate::app::{Action, AscuaApp};
+use crate::engine;
+use crate::fuzzy::{fuzzy_score, fuzzy_score_strict};
+use crate::storage::Storage;
+use crate::tabs::Tab;
+use crate::ui::theme::{
+    BRAND_INK, BRAND_PRIMARY, SURFACE_TAB_ACTIVE, TEXT_PRIVATE, TEXT_SOFT, field_outline,
+};
+use crate::util::{es_busqueda, short_host, url_from_input};
+
+/// Ancho máximo de la columna.
+pub(crate) const ANCHO_PALETA: f32 = 720.0;
+const ALTO_FILA: f32 = 32.0;
+const ALTO_SECCION: f32 = 24.0;
+/// Unas doce, más media de propina: así asoma la primera pestaña bajo los
+/// comandos y se ve que la lista sigue.
+const FILAS_VISIBLES: f32 = 13.5;
+/// Coincidencias máximas de marcadores y de historial.
+const MAX_GUARDADAS: usize = 5;
+
+/// Estado de la paleta dentro de `AscuaApp`.
+#[derive(Default)]
+pub(crate) struct Paleta {
+    pub(crate) abierta: bool,
+    pub(crate) consulta: String,
+    /// Fila elegida con las flechas o el ratón; None = la de por defecto.
+    seleccion: Option<usize>,
+    /// En el próximo frame: llevar la fila seleccionada a la vista.
+    desplazar: bool,
+    /// En el próximo frame: poner el foco en el campo.
+    enfocar: bool,
+}
+
+/// Sección de la lista, en el orden en que se muestran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seccion {
+    Comandos,
+    Pestanas,
+    Marcadores,
+    Historial,
+    Direccion,
+}
+
+impl Seccion {
+    fn titulo(self) -> Option<&'static str> {
+        match self {
+            Seccion::Comandos => Some("Comandos"),
+            Seccion::Pestanas => Some("Pestañas abiertas"),
+            Seccion::Marcadores => Some("Marcadores"),
+            Seccion::Historial => Some("Historial"),
+            Seccion::Direccion => None,
+        }
+    }
+}
+
+/// Lo que hace una fila al elegirla.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Orden {
+    NuevaPestana,
+    NuevaPrivada,
+    CerrarPestana,
+    Recargar,
+    Atras,
+    Adelante,
+    Historial,
+    Marcadores,
+    AlternarMarcador,
+    Ajustes,
+    AlternarBloqueo,
+    NavegadorExterno,
+    ActivarPestana(usize),
+    /// Abrir una dirección en la pestaña actual.
+    Abrir(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Fila {
+    pub(crate) seccion: Seccion,
+    pub(crate) etiqueta: String,
+    /// Texto atenuado tras la etiqueta (host o dirección).
+    pub(crate) detalle: String,
+    pub(crate) atajo: &'static str,
+    pub(crate) privada: bool,
+    pub(crate) orden: Orden,
+    /// Puntuación de la consulta; decide la selección por defecto.
+    puntos: i32,
+}
+
+/// Datos de los que sale la lista.
+pub(crate) struct Fuentes<'a> {
+    pub(crate) tabs: &'a [Tab],
+    pub(crate) activa: usize,
+    pub(crate) storage: Option<&'a Storage>,
+    pub(crate) buscador: &'a str,
+}
+
+/// Comandos fijos: (orden, etiqueta, atajo, solo en páginas web).
+const COMANDOS: &[(Orden, &str, &str, bool)] = &[
+    (Orden::NuevaPestana, "Nueva pestaña", "Ctrl+T", false),
+    (
+        Orden::NuevaPrivada,
+        "Nueva pestaña de incógnito",
+        "Ctrl+Shift+N",
+        false,
+    ),
+    (Orden::CerrarPestana, "Cerrar pestaña", "Ctrl+W", false),
+    (Orden::Recargar, "Recargar", "Ctrl+R", false),
+    (Orden::Atras, "Atrás", "Alt+←", false),
+    (Orden::Adelante, "Adelante", "Alt+→", false),
+    (Orden::Historial, "Historial", "Ctrl+H", false),
+    (Orden::Marcadores, "Marcadores", "Ctrl+Shift+B", false),
+    (
+        Orden::AlternarMarcador,
+        "Añadir o quitar marcador",
+        "Ctrl+D",
+        true,
+    ),
+    (Orden::Ajustes, "Ajustes", "Ctrl+,", false),
+    (
+        Orden::AlternarBloqueo,
+        "Activar o desactivar el bloqueo de anuncios en este sitio",
+        "",
+        true,
+    ),
+    (
+        Orden::NavegadorExterno,
+        "Abrir esta página en el navegador externo",
+        "",
+        true,
+    ),
+];
+
+/// Ordena por puntuación descendente; a igualdad se respeta el orden de entrada.
+fn por_puntuacion(mut filas: Vec<Fila>) -> impl Iterator<Item = Fila> {
+    filas.sort_by_key(|fila| std::cmp::Reverse(fila.puntos));
+    filas.into_iter()
+}
+
+/// Fila seleccionada mientras no se muevan flechas ni ratón: la de mayor
+/// puntuación (a igualdad, la de más arriba), sin contar la de la dirección,
+/// que solo se elige cuando no hay otra.
+pub(crate) fn seleccion_inicial(filas: &[Fila]) -> usize {
+    filas
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.seccion != Seccion::Direccion)
+        // `min_by_key` se queda con la primera de las empatadas.
+        .min_by_key(|(_, f)| std::cmp::Reverse(f.puntos))
+        .map_or(0, |(i, _)| i)
+}
+
+/// URL sin la barra final, para reconocer la misma página.
+fn clave(url: &str) -> &str {
+    url.strip_suffix('/').unwrap_or(url)
+}
+
+/// Mejor puntuación de la consulta en cualquiera de los textos.
+fn mejor(consulta: &str, textos: [&str; 2]) -> Option<i32> {
+    textos.iter().filter_map(|t| fuzzy_score(consulta, t)).max()
+}
+
+fn sin_esquema(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, resto)| resto)
+}
+
+/// Fila de una página guardada (marcador o historial).
+fn fila_pagina(seccion: Seccion, url: String, titulo: &str, puntos: i32) -> Fila {
+    let (etiqueta, detalle) = if titulo.trim().is_empty() {
+        (url.clone(), String::new())
+    } else {
+        (titulo.to_owned(), sin_esquema(&url).to_owned())
+    };
+    Fila {
+        seccion,
+        etiqueta,
+        detalle,
+        atajo: "",
+        privada: false,
+        orden: Orden::Abrir(url),
+        puntos,
+    }
+}
+
+/// Lista de resultados para `consulta`. Con la consulta vacía solo salen los
+/// comandos y las pestañas abiertas.
+pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
+    let consulta = consulta.trim();
+    let url_activa = fuentes
+        .tabs
+        .get(fuentes.activa)
+        .map_or("", |t| t.url.as_str());
+    let en_web = url_activa.starts_with("http");
+
+    let comandos = COMANDOS
+        .iter()
+        .filter(|(.., solo_web)| en_web || !solo_web)
+        .filter_map(|(orden, etiqueta, atajo, _)| {
+            let puntos = fuzzy_score_strict(consulta, etiqueta)?;
+            let detalle = match orden {
+                Orden::AlternarBloqueo => adblock::host_of(url_activa).unwrap_or("").to_owned(),
+                _ => String::new(),
+            };
+            Some(Fila {
+                seccion: Seccion::Comandos,
+                etiqueta: (*etiqueta).to_owned(),
+                detalle,
+                atajo,
+                privada: false,
+                orden: orden.clone(),
+                puntos,
+            })
+        })
+        .collect();
+    let mut filas: Vec<Fila> = por_puntuacion(comandos).collect();
+
+    // Páginas ya listadas, para no repetirlas más abajo.
+    let mut vistas: HashSet<String> = HashSet::new();
+
+    // Las de incógnito no se enseñan, salvo la que ya se está viendo.
+    let pestanas = fuentes
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| !t.private || *i == fuentes.activa)
+        .filter_map(|(i, t)| {
+            let interna = t.url == engine::NEWTAB_URL || t.url == engine::PRIVATE_NEWTAB_URL;
+            let host = if interna {
+                String::new()
+            } else {
+                short_host(&t.url)
+            };
+            let etiqueta = if !t.title.trim().is_empty() {
+                t.title.clone()
+            } else if interna || t.url.is_empty() {
+                "Nueva pestaña".to_owned()
+            } else {
+                t.url.clone()
+            };
+            let puntos = mejor(consulta, [&etiqueta, &host])?;
+            vistas.insert(clave(&t.url).to_owned());
+            Some(Fila {
+                seccion: Seccion::Pestanas,
+                etiqueta,
+                detalle: host,
+                atajo: "",
+                privada: t.private,
+                orden: Orden::ActivarPestana(i),
+                puntos,
+            })
+        })
+        .collect();
+    filas.extend(por_puntuacion(pestanas));
+
+    if consulta.is_empty() {
+        return filas;
+    }
+
+    if let Some(storage) = fuentes.storage {
+        let marcadores = storage
+            .list_bookmarks()
+            .into_iter()
+            .filter_map(|b| {
+                let puntos = mejor(consulta, [&b.title, sin_esquema(&b.url)])?;
+                Some(fila_pagina(Seccion::Marcadores, b.url, &b.title, puntos))
+            })
+            .collect();
+        filas.extend(
+            por_puntuacion(marcadores)
+                .filter(|f| es_nueva(&mut vistas, f))
+                .take(MAX_GUARDADAS),
+        );
+
+        // La consulta ya filtra; la puntuación solo ordena. Se piden de más
+        // para que las repetidas no dejen huecos (con y sin barra final).
+        let historial = storage
+            .autocomplete(consulta, MAX_GUARDADAS + 2 * vistas.len())
+            .into_iter()
+            .map(|(url, titulo)| {
+                let puntos = mejor(consulta, [&titulo, sin_esquema(&url)]).unwrap_or(0);
+                fila_pagina(Seccion::Historial, url, &titulo, puntos)
+            })
+            .filter(|f| es_nueva(&mut vistas, f))
+            .take(MAX_GUARDADAS)
+            .collect();
+        filas.extend(por_puntuacion(historial));
+    }
+
+    if let Some(url) = url_from_input(consulta, fuentes.buscador) {
+        let etiqueta = if es_busqueda(consulta, fuentes.buscador) {
+            format!("Buscar «{consulta}»")
+        } else {
+            format!("Ir a {url}")
+        };
+        filas.push(Fila {
+            seccion: Seccion::Direccion,
+            etiqueta,
+            detalle: String::new(),
+            atajo: "",
+            privada: false,
+            orden: Orden::Abrir(url),
+            puntos: 0,
+        });
+    }
+    filas
+}
+
+/// Apunta la página de la fila; false si ya estaba en la lista.
+fn es_nueva(vistas: &mut HashSet<String>, fila: &Fila) -> bool {
+    match &fila.orden {
+        Orden::Abrir(url) => vistas.insert(clave(url).to_owned()),
+        _ => true,
+    }
+}
+
+impl AscuaApp {
+    pub(crate) fn toggle_palette(&mut self) {
+        if self.paleta.abierta {
+            self.paleta.abierta = false;
+        } else {
+            self.open_palette();
+        }
+    }
+
+    /// Abre la paleta en blanco, cerrando cualquier otro panel o menú.
+    pub(crate) fn open_palette(&mut self) {
+        self.close_overlays();
+        self.close_suggestions();
+        self.tab_menu = None;
+        self.group_menu = None;
+        self.paleta = Paleta {
+            abierta: true,
+            desplazar: true,
+            enfocar: true,
+            ..Default::default()
+        };
+        // Si el foco estaba en la página, el teclado sigue en el WebView.
+        if let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+    }
+
+    fn filas_paleta(&self) -> Vec<Fila> {
+        construir_filas(
+            &self.paleta.consulta,
+            &Fuentes {
+                tabs: &self.tabs.tabs,
+                activa: self.tabs.active,
+                storage: self.storage.as_ref(),
+                buscador: self.settings.search_template(),
+            },
+        )
+    }
+
+    /// Cierra la paleta y hace lo que pide la fila elegida.
+    fn ejecutar_orden(&mut self, orden: Orden, pending: &mut Vec<Action>) {
+        self.close_overlays();
+        match orden {
+            Orden::NuevaPestana => pending.push(Action::NewTab),
+            Orden::NuevaPrivada => pending.push(Action::NewPrivateTab),
+            Orden::CerrarPestana => pending.push(Action::CloseTab(self.tabs.active)),
+            Orden::Recargar => pending.push(Action::Reload),
+            Orden::Atras => pending.push(Action::Back),
+            Orden::Adelante => pending.push(Action::Forward),
+            Orden::Historial => self.toggle_history(),
+            Orden::Marcadores => self.toggle_bookmarks(),
+            Orden::AlternarMarcador => pending.push(Action::ToggleBookmark),
+            Orden::Ajustes => self.toggle_settings(),
+            Orden::AlternarBloqueo => self.toggle_site_adblock(pending),
+            Orden::NavegadorExterno => pending.push(Action::OpenInFallback),
+            Orden::ActivarPestana(i) => pending.push(Action::ActivateTab(i)),
+            Orden::Abrir(url) => pending.push(Action::NavigateTo(url)),
+        }
+    }
+
+    /// Contenido del panel; el marco, Esc y el WebView oculto los pone
+    /// `draw_overlay`.
+    pub(crate) fn overlay_palette(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        // Antes de dibujar el campo, para que no se quede él con las teclas.
+        let (abajo, arriba, enter) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+
+        let campo = ui.add(
+            egui::TextEdit::singleline(&mut self.paleta.consulta)
+                .desired_width(ui.available_width())
+                .font(egui::FontId::proportional(16.0))
+                .margin(egui::Margin::symmetric(12, 10))
+                // Tab no saca el foco del campo.
+                .lock_focus(true)
+                .hint_text("Escribe un comando, una pestaña o una dirección"),
+        );
+        // También tras pinchar en un hueco, que deja el foco sin dueño.
+        if self.paleta.enfocar || ui.memory(|m| m.focused().is_none()) {
+            self.paleta.enfocar = false;
+            campo.request_focus();
+        }
+        field_outline(ui, &campo);
+        ui.add_space(8.0);
+        if campo.changed() {
+            self.paleta.seleccion = None;
+            self.paleta.desplazar = true;
+        }
+
+        let filas = self.filas_paleta();
+        let total = filas.len();
+        if total == 0 {
+            return;
+        }
+        let mut seleccion = self
+            .paleta
+            .seleccion
+            .map_or_else(|| seleccion_inicial(&filas), |s| s.min(total - 1));
+        if abajo {
+            seleccion = (seleccion + 1) % total;
+        }
+        if arriba {
+            seleccion = (seleccion + total - 1) % total;
+        }
+        let desplazar = std::mem::take(&mut self.paleta.desplazar) || abajo || arriba;
+        let mut movida = abajo || arriba;
+        let raton_movido = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let mut elegida = enter.then_some(seleccion);
+
+        // Las filas visibles más dos rótulos, sin pasar del hueco disponible.
+        let alto = (FILAS_VISIBLES * ALTO_FILA + 2.0 * ALTO_SECCION).min(ui.available_height());
+        egui::ScrollArea::vertical()
+            .max_height(alto)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut anterior = None;
+                for (i, fila) in filas.iter().enumerate() {
+                    let rotulo = (anterior != Some(fila.seccion)).then(|| {
+                        anterior = Some(fila.seccion);
+                        dibujar_rotulo(ui, fila.seccion)
+                    });
+                    let resp = dibujar_fila(ui, fila, i == seleccion);
+                    // Solo si el ratón se mueve: parado no pisa al teclado.
+                    if raton_movido && resp.hovered() {
+                        seleccion = i;
+                        movida = true;
+                    }
+                    if resp.clicked() {
+                        elegida = Some(i);
+                    }
+                    if desplazar && i == seleccion {
+                        // La primera de una sección arrastra su rótulo.
+                        let zona = rotulo.map_or(resp.rect, |r| r.union(resp.rect));
+                        ui.scroll_to_rect(zona, None);
+                    }
+                }
+            });
+        if movida {
+            self.paleta.seleccion = Some(seleccion);
+        }
+
+        if let Some(fila) = elegida.and_then(|i| filas.get(i)) {
+            self.ejecutar_orden(fila.orden.clone(), pending);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Nombre atenuado de la sección (o solo un hueco si no lleva).
+fn dibujar_rotulo(ui: &mut egui::Ui, seccion: Seccion) -> egui::Rect {
+    let alto = if seccion.titulo().is_some() {
+        ALTO_SECCION
+    } else {
+        8.0
+    };
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), alto), egui::Sense::hover());
+    if let Some(titulo) = seccion.titulo() {
+        ui.painter().text(
+            rect.left_bottom() + egui::vec2(12.0, -4.0),
+            egui::Align2::LEFT_BOTTOM,
+            titulo,
+            egui::FontId::proportional(11.5),
+            TEXT_SOFT,
+        );
+    }
+    rect
+}
+
+fn dibujar_fila(ui: &mut egui::Ui, fila: &Fila, seleccionada: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ALTO_FILA),
+        egui::Sense::click(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let pintor = ui.painter().clone();
+    if seleccionada {
+        pintor.rect_filled(rect, 0.0, SURFACE_TAB_ACTIVE);
+        pintor.rect_filled(
+            egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+            0.0,
+            BRAND_PRIMARY,
+        );
+    }
+
+    let atajo = pintor.layout_no_wrap(
+        fila.atajo.to_owned(),
+        egui::FontId::proportional(12.0),
+        TEXT_SOFT,
+    );
+    let ancho_atajo = atajo.size().x;
+    pintor.galley(
+        egui::pos2(
+            rect.right() - 12.0 - ancho_atajo,
+            rect.center().y - atajo.size().y / 2.0,
+        ),
+        atajo,
+        TEXT_SOFT,
+    );
+
+    let mut texto = egui::text::LayoutJob::default();
+    let color = if fila.privada {
+        TEXT_PRIVATE
+    } else {
+        BRAND_INK
+    };
+    // Centrados entre sí: con dos tamaños, alinear por abajo descuadra.
+    let formato = |tamano, color| egui::TextFormat {
+        valign: egui::Align::Center,
+        ..egui::TextFormat::simple(egui::FontId::proportional(tamano), color)
+    };
+    // Los títulos pueden traer saltos de línea; aquí va todo en una.
+    texto.append(
+        &fila.etiqueta.replace(['\n', '\r'], " "),
+        0.0,
+        formato(14.0, color),
+    );
+    texto.append(&fila.detalle, 10.0, formato(12.0, TEXT_SOFT));
+    texto.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - ancho_atajo - 40.0);
+    let galera = pintor.layout_job(texto);
+    pintor.galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - galera.size().y / 2.0),
+        galera,
+        BRAND_INK,
+    );
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::DUCKDUCKGO_TEMPLATE;
+
+    fn pestana(url: &str, titulo: &str, privada: bool) -> Tab {
+        let mut tab = Tab::restored(url, titulo);
+        tab.private = privada;
+        tab
+    }
+
+    fn pestanas() -> Vec<Tab> {
+        vec![
+            pestana("https://example.com/", "Example Domain", false),
+            pestana("https://www.rust-lang.org/", "Rust", false),
+        ]
+    }
+
+    fn filas(consulta: &str, tabs: &[Tab], storage: Option<&Storage>) -> Vec<Fila> {
+        construir_filas(
+            consulta,
+            &Fuentes {
+                tabs,
+                activa: 0,
+                storage,
+                buscador: DUCKDUCKGO_TEMPLATE,
+            },
+        )
+    }
+
+    fn almacen(paginas: usize) -> Storage {
+        let storage = Storage::in_memory().unwrap();
+        for i in 0..paginas {
+            let visitada = format!("https://visitada{i}.es/");
+            storage.record_visit(&visitada, "Página guardada").unwrap();
+            let marcada = format!("https://marcada{i}.es/");
+            storage
+                .add_bookmark(&marcada, "Página guardada", None)
+                .unwrap();
+        }
+        storage
+    }
+
+    #[test]
+    fn consulta_vacia_solo_comandos_y_pestanas() {
+        let storage = almacen(3);
+        let lista = filas("", &pestanas(), Some(&storage));
+        assert!(
+            lista
+                .iter()
+                .all(|f| matches!(f.seccion, Seccion::Comandos | Seccion::Pestanas))
+        );
+        // Todos los comandos, en su orden, y después las dos pestañas.
+        assert_eq!(lista.len(), COMANDOS.len() + 2);
+        assert_eq!(lista[0].orden, Orden::NuevaPestana);
+        assert_eq!(lista[COMANDOS.len()].orden, Orden::ActivarPestana(0));
+        assert_eq!(lista[COMANDOS.len() + 1].orden, Orden::ActivarPestana(1));
+    }
+
+    #[test]
+    fn ajus_pone_ajustes_primero() {
+        let lista = filas("ajus", &pestanas(), None);
+        assert_eq!(lista[0].seccion, Seccion::Comandos);
+        assert_eq!(lista[0].orden, Orden::Ajustes);
+        assert_eq!(lista[0].atajo, "Ctrl+,");
+    }
+
+    #[test]
+    fn direccion_va_a_y_texto_libre_busca() {
+        let ultima = filas("localhost:3000", &pestanas(), None).pop().unwrap();
+        assert_eq!(ultima.seccion, Seccion::Direccion);
+        assert_eq!(ultima.etiqueta, "Ir a http://localhost:3000");
+        assert_eq!(
+            ultima.orden,
+            Orden::Abrir("http://localhost:3000".to_owned())
+        );
+
+        let ultima = filas("  gatos negros ", &pestanas(), None).pop().unwrap();
+        assert_eq!(ultima.etiqueta, "Buscar «gatos negros»");
+        assert_eq!(
+            ultima.orden,
+            Orden::Abrir("https://duckduckgo.com/?q=gatos+negros".to_owned())
+        );
+    }
+
+    #[test]
+    fn incognito_solo_aparece_si_es_la_activa() {
+        let tabs = vec![
+            pestana("https://a.es/", "Secreta activa", true),
+            pestana("https://b.es/", "Secreta oculta", true),
+            pestana("https://c.es/", "Secreta no es", false),
+        ];
+        for consulta in ["", "secreta"] {
+            let ordenes: Vec<Orden> = filas(consulta, &tabs, None)
+                .into_iter()
+                .filter(|f| f.seccion == Seccion::Pestanas)
+                .map(|f| f.orden)
+                .collect();
+            assert_eq!(
+                ordenes,
+                [Orden::ActivarPestana(0), Orden::ActivarPestana(2)]
+            );
+        }
+    }
+
+    #[test]
+    fn marcadores_e_historial_se_limitan_a_cinco() {
+        let storage = almacen(8);
+        let lista = filas("guardada", &pestanas(), Some(&storage));
+        for seccion in [Seccion::Marcadores, Seccion::Historial] {
+            assert_eq!(lista.iter().filter(|f| f.seccion == seccion).count(), 5);
+        }
+    }
+
+    /// Etiqueta de la fila seleccionada por defecto.
+    fn elegida(lista: &[Fila]) -> &str {
+        &lista[seleccion_inicial(lista)].etiqueta
+    }
+
+    #[test]
+    fn rust_selecciona_la_pestana_y_no_un_comando() {
+        let lista = filas("rust", &pestanas(), None);
+        assert!(lista.iter().all(|f| f.seccion != Seccion::Comandos));
+        assert_eq!(
+            lista[seleccion_inicial(&lista)].orden,
+            Orden::ActivarPestana(1)
+        );
+    }
+
+    #[test]
+    fn seleccion_por_defecto_es_la_mejor_puntuada() {
+        // "do" empieza palabra en la pestaña y en ningún comando.
+        let tabs = vec![
+            pestana("https://a.es/", "Modo oscuro", false),
+            pestana("https://b.es/", "Documentos", false),
+        ];
+        assert_eq!(elegida(&filas("do", &tabs, None)), "Documentos");
+        // A igualdad gana la de más arriba: el comando.
+        let tabs = vec![pestana("https://a.es/", "Ajustes", false)];
+        let lista = filas("ajus", &tabs, None);
+        assert_eq!(lista[seleccion_inicial(&lista)].orden, Orden::Ajustes);
+        // Una coincidencia de más abajo gana a una peor de más arriba.
+        let tabs = vec![pestana("https://a.es/", "Historias", false)];
+        let storage = Storage::in_memory().unwrap();
+        storage.add_bookmark("https://b.es/", "Rio", None).unwrap();
+        let lista = filas("rio", &tabs, Some(&storage));
+        assert_eq!(elegida(&lista), "Rio");
+    }
+
+    #[test]
+    fn sin_coincidencias_se_selecciona_la_direccion() {
+        let lista = filas("zzzz", &pestanas(), None);
+        assert_eq!(elegida(&lista), "Buscar «zzzz»");
+        let lista = filas("localhost:3000", &pestanas(), None);
+        assert_eq!(elegida(&lista), "Ir a http://localhost:3000");
+        // Con el campo vacío, la primera.
+        assert_eq!(seleccion_inicial(&filas("", &pestanas(), None)), 0);
+    }
+
+    #[test]
+    fn una_pagina_no_se_repite_entre_secciones() {
+        let storage = Storage::in_memory().unwrap();
+        // Abierta en una pestaña (guardada sin la barra final).
+        storage
+            .add_bookmark("https://example.com", "Guardada abierta", None)
+            .unwrap();
+        storage
+            .record_visit("https://example.com/", "Guardada abierta")
+            .unwrap();
+        // Marcada y visitada.
+        storage
+            .add_bookmark("https://marcada.es/", "Guardada marcada", None)
+            .unwrap();
+        storage
+            .record_visit("https://marcada.es", "Guardada marcada")
+            .unwrap();
+        // Solo visitada; la ruta distinta es otra página.
+        storage
+            .record_visit("https://marcada.es/otra", "Guardada visitada")
+            .unwrap();
+        let tabs = vec![pestana("https://example.com/", "Guardada abierta", false)];
+        let lista = filas("guardada", &tabs, Some(&storage));
+        let abiertas = |seccion| -> Vec<Orden> {
+            lista
+                .iter()
+                .filter(|f| f.seccion == seccion)
+                .map(|f| f.orden.clone())
+                .collect()
+        };
+        assert_eq!(abiertas(Seccion::Pestanas), [Orden::ActivarPestana(0)]);
+        assert_eq!(
+            abiertas(Seccion::Marcadores),
+            [Orden::Abrir("https://marcada.es/".to_owned())]
+        );
+        assert_eq!(
+            abiertas(Seccion::Historial),
+            [Orden::Abrir("https://marcada.es/otra".to_owned())]
+        );
+    }
+
+    #[test]
+    fn comandos_de_pagina_solo_en_paginas_web() {
+        let tabs = vec![pestana(engine::NEWTAB_URL, "", false)];
+        let lista = filas("", &tabs, None);
+        for orden in [
+            Orden::AlternarMarcador,
+            Orden::AlternarBloqueo,
+            Orden::NavegadorExterno,
+        ] {
+            assert!(lista.iter().all(|f| f.orden != orden), "{orden:?}");
+        }
+        assert_eq!(lista.last().unwrap().etiqueta, "Nueva pestaña");
+    }
+}
