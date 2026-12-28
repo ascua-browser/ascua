@@ -3,14 +3,14 @@ use eframe::egui;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::storage;
-use crate::ui::theme::{BRAND_ACCENT, BRAND_HOT};
-use crate::util::short_host;
+use crate::ui::theme::{BRAND_BG, BRAND_HOT, SURFACE_OVERLAY, TEXT_PRIVATE, TEXT_SOFT, focus_ring};
+use crate::util::{short_host, suspended_summary};
 
 impl AscuaApp {
     /// Dibuja el overlay a pantalla completa (menú / historial / marcadores) en el
     /// flujo, llenando el área de contenido, con el WebView oculto.
     pub(crate) fn draw_overlay(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let bg = egui::Color32::from_rgb(0x14, 0x11, 0x1e);
+        let bg = SURFACE_OVERLAY;
         let avail = ui.available_size();
         egui::Frame::new()
             .fill(bg)
@@ -64,7 +64,7 @@ impl AscuaApp {
         if is_private {
             ui.label(
                 egui::RichText::new("🕶  Navegación privada")
-                    .color(BRAND_ACCENT)
+                    .color(TEXT_PRIVATE)
                     .size(14.0),
             );
         } else if url.starts_with("https://") {
@@ -187,8 +187,7 @@ impl AscuaApp {
         let item = |ui: &mut egui::Ui, label: &str| -> bool {
             ui.add_sized(
                 [ui.available_width(), 40.0],
-                egui::Button::new(egui::RichText::new(label).size(15.0))
-                    .fill(egui::Color32::from_rgb(0x1e, 0x1b, 0x2e)),
+                egui::Button::new(egui::RichText::new(label).size(15.0)).fill(BRAND_BG),
             )
             .clicked()
         };
@@ -214,17 +213,20 @@ impl AscuaApp {
             pending.push(Action::OpenInFallback);
             self.show_menu = false;
         }
+        ui.add_space(12.0);
+        ui.weak(suspended_summary(self.inactive_tab_count(), self.mem_load));
     }
 
     fn overlay_history(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         if Self::overlay_header(ui, "Historial") {
             self.show_history = false;
         }
-        ui.add(
+        let search = ui.add(
             egui::TextEdit::singleline(&mut self.history_query)
                 .desired_width(ui.available_width())
                 .hint_text("Buscar en el historial…"),
         );
+        focus_ring(ui, &search);
         ui.add_space(12.0);
         let rows = self
             .storage
@@ -255,7 +257,7 @@ impl AscuaApp {
                         ui.label(
                             egui::RichText::new(short_host(url))
                                 .size(12.0)
-                                .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82)),
+                                .color(TEXT_SOFT),
                         );
                     });
                 }
@@ -293,6 +295,7 @@ impl AscuaApp {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_buf).desired_width(220.0),
                 );
+                focus_ring(ui, &resp);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("Crear").clicked() || enter)
                     && !self.folder_name_buf.trim().is_empty()
@@ -342,6 +345,7 @@ impl AscuaApp {
                                 egui::TextEdit::singleline(&mut self.folder_name_buf)
                                     .desired_width(200.0),
                             );
+                            focus_ring(ui, &resp);
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if ui.button("OK").clicked() || enter {

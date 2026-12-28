@@ -25,9 +25,29 @@ fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
-/// Directorio de datos del usuario: %APPDATA%\ascua.
+/// Variable de entorno que sustituye el directorio de datos (perfil de pruebas).
+const DATA_DIR_ENV: &str = "ASCUA_DATA_DIR";
+
+/// Valor de `ASCUA_DATA_DIR` si está definida y no está vacía.
+fn data_dir_override() -> Option<String> {
+    std::env::var(DATA_DIR_ENV).ok().filter(|v| !v.is_empty())
+}
+
+/// Parte pura de `data_dir`: el override (sin barra final) o `<appdata>\ascua`.
+fn data_dir_from(override_dir: Option<&str>, appdata: &str) -> String {
+    match override_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => dir.trim_end_matches(['\\', '/']).to_owned(),
+        None => format!("{appdata}\\ascua"),
+    }
+}
+
+/// Directorio de datos del usuario: %APPDATA%\ascua, salvo que `ASCUA_DATA_DIR`
+/// indique otro.
 pub fn data_dir() -> String {
-    format!("{}\\ascua", std::env::var("APPDATA").unwrap_or_default())
+    data_dir_from(
+        data_dir_override().as_deref(),
+        &std::env::var("APPDATA").unwrap_or_default(),
+    )
 }
 
 /// Resultado de intentar migrar los datos del nombre anterior.
@@ -77,6 +97,10 @@ fn migrate_in(base: &std::path::Path) -> std::io::Result<Migration> {
 /// crea nada: el llamador debe avisar y terminar el proceso, de modo que
 /// %APPDATA%\ascua no exista y el siguiente arranque reintente la migración.
 pub fn migrate_legacy_data_dir() -> std::io::Result<Migration> {
+    // Con un directorio de datos propio no se tocan los datos del usuario.
+    if data_dir_override().is_some() {
+        return Ok(Migration::Nothing);
+    }
     let appdata = std::env::var("APPDATA").unwrap_or_default();
     if appdata.is_empty() {
         return Ok(Migration::Nothing);
@@ -447,6 +471,17 @@ fn parse_hex_color(s: &str) -> [u8; 3] {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn data_dir_respeta_el_override() {
+        let appdata = "C:\\Users\\x\\AppData\\Roaming";
+        let defecto = format!("{appdata}\\ascua");
+        assert_eq!(data_dir_from(None, appdata), defecto);
+        assert_eq!(data_dir_from(Some(""), appdata), defecto);
+        assert_eq!(data_dir_from(Some("D:\\perfil"), appdata), "D:\\perfil");
+        assert_eq!(data_dir_from(Some("D:\\perfil\\"), appdata), "D:\\perfil");
+        assert_eq!(data_dir_from(Some("D:/perfil/"), appdata), "D:/perfil");
+    }
 
     /// Directorio temporal único bajo temp_dir(); se borra al soltarse.
     struct Tmp(PathBuf);

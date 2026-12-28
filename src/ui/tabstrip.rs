@@ -2,7 +2,9 @@ use eframe::egui;
 
 use crate::app::{Action, AscuaApp};
 use crate::tabs;
-use crate::ui::theme::{BRAND_ACCENT, ICON_ADD};
+use crate::ui::theme::{
+    BRAND_CARBON, ICON_ADD, SURFACE_MENU, SURFACE_RAISED, TEXT_DORMANT, TEXT_PRIVATE, focus_ring,
+};
 
 /// Datos de render de una pestaña:
 /// (idx, label, group, selected, favicon, suspended, loaded, private).
@@ -39,7 +41,8 @@ impl AscuaApp {
     }
 
     pub(crate) fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        ui.add_space(4.0);
+        // Mismo margen que entre las dos filas y bajo la barra (item_spacing.y).
+        ui.add_space(6.0);
 
         // Datos de render en locales para no tener self.tabs prestado dentro del
         // closure del ScrollArea (ahí se llama self.icon, que toma &self).
@@ -107,19 +110,17 @@ impl AscuaApp {
                             // Texto de la etiqueta según estado.
                             let text = if *selected {
                                 let t = egui::RichText::new(label).strong();
-                                if *private { t.color(BRAND_ACCENT) } else { t }
+                                if *private { t.color(TEXT_PRIVATE) } else { t }
                             } else if dormant {
-                                egui::RichText::new(label)
-                                    .italics()
-                                    .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
+                                egui::RichText::new(label).italics().color(TEXT_DORMANT)
                             } else if *private {
-                                egui::RichText::new(label).color(BRAND_ACCENT.linear_multiply(0.85))
+                                egui::RichText::new(label).color(TEXT_PRIVATE)
                             } else {
                                 egui::RichText::new(label)
                             };
                             // Pill: fondo elevado en la activa; los demás transparentes.
                             let fill = if *selected {
-                                egui::Color32::from_rgb(0x2a, 0x25, 0x40)
+                                SURFACE_RAISED
                             } else {
                                 egui::Color32::TRANSPARENT
                             };
@@ -141,7 +142,7 @@ impl AscuaApp {
                                         ui.label(
                                             egui::RichText::new("💤")
                                                 .size(12.0)
-                                                .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82)),
+                                                .color(TEXT_DORMANT),
                                         );
                                     } else if let Some(tex) = favicon {
                                         let src = egui::load::SizedTexture::from_handle(tex);
@@ -181,13 +182,15 @@ impl AscuaApp {
                     });
                 });
 
-            if ui
-                .button(add_icon)
-                .on_hover_text("Nueva tab (Ctrl+T)")
-                .clicked()
-            {
+            let add = ui.button(add_icon).on_hover_text("Nueva tab (Ctrl+T)");
+            if add.clicked() {
                 pending.push(Action::NewTab);
             }
+            // Lo que sobra a la derecha del "+" es la zona de ayuda y avisos.
+            self.hint_rect = Some(egui::Rect::from_x_y_ranges(
+                add.rect.right() + 12.0..=ui.max_rect().right() - 10.0,
+                add.rect.y_range(),
+            ));
         });
 
         // Editor de nombre de grupo (fuera del tabstrip para evitar conflictos de borrow).
@@ -197,6 +200,7 @@ impl AscuaApp {
                 ui.label("Nombre del grupo:");
                 let resp = ui
                     .add(egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0));
+                focus_ring(ui, &resp);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("OK").clicked() || enter {
                     pending.push(Action::RenameGroup(gid, self.group_name_buf.clone()));
@@ -225,7 +229,7 @@ impl AscuaApp {
         let mut close = false;
 
         egui::Frame::group(ui.style())
-            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .fill(SURFACE_MENU)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(format!("“{label}”")).weak());
@@ -278,7 +282,7 @@ impl AscuaApp {
         let name = group.name.clone();
         let mut close = false;
         egui::Frame::group(ui.style())
-            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .fill(SURFACE_MENU)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(format!("Grupo “{name}”")).weak());
@@ -337,7 +341,7 @@ fn draw_group_pill(
         + 0.587 * group.color[1] as f32
         + 0.114 * group.color[2] as f32;
     let fg = if lum > 150.0 {
-        egui::Color32::from_rgb(0x15, 0x17, 0x1f)
+        BRAND_CARBON
     } else {
         egui::Color32::WHITE
     };

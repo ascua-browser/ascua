@@ -51,6 +51,8 @@ pub(crate) struct AscuaApp {
     pub(crate) show_site_info: bool,
     pub(crate) perm_remember: bool,
     pub(crate) hover_hint: String,
+    /// Hueco libre a la derecha del botón "+", donde se dibuja la ayuda.
+    pub(crate) hint_rect: Option<egui::Rect>,
     pub(crate) suspend_after: Duration,
     pub(crate) adaptive: bool,
     pub(crate) adaptive_quality: bool,
@@ -62,13 +64,13 @@ pub(crate) struct AscuaApp {
     pub(crate) last_window_title: String,
     pub(crate) init_error: Option<String>,
     pub(crate) hwnd: Option<HWND>,
-    /// Aviso transitorio en la barra de hints (popup bloqueado, crash, etc.),
+    /// Aviso transitorio en la zona de ayuda (popup bloqueado, crash, etc.),
     /// con la hora en que se mostró para que se borre solo tras unos segundos.
     pub(crate) notice: Option<(String, Instant)>,
 }
 
 impl eframe::App for AscuaApp {
-    /// Color de fondo opaco (indigo de marca): evita que la ventana se
+    /// Color de fondo opaco (carbón de marca): evita que la ventana se
     /// transparente al escritorio donde no dibuja egui (área del WebView).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [
@@ -155,7 +157,8 @@ impl AscuaApp {
         engine::phase(9);
         self.draw_toolbar(ui, &mut pending);
         engine::phase(10);
-        self.draw_hint_bar(ui);
+        // Después de la toolbar, que es quien fija el hint de este frame.
+        self.draw_hint(ui);
         self.draw_permission_prompt(ui);
         self.draw_suggestions(ui, &mut pending);
         if let Some(err) = &self.init_error {
@@ -386,7 +389,7 @@ impl AscuaApp {
         }
     }
 
-    /// Muestra un aviso transitorio en la barra de hints (ver `draw_hint_bar`).
+    /// Muestra un aviso transitorio en la zona de ayuda (ver `draw_hint`).
     fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = Some((msg.into(), Instant::now()));
     }

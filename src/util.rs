@@ -198,6 +198,16 @@ pub(crate) fn open_in_fallback(url: &str) {
     }
 }
 
+/// Línea de estado del menú: pestañas sin WebView y uso de RAM del sistema.
+pub(crate) fn suspended_summary(suspended: usize, mem_load: u32) -> String {
+    let tabs = if suspended == 1 {
+        "pestaña suspendida"
+    } else {
+        "pestañas suspendidas"
+    };
+    format!("{suspended} {tabs} · RAM del sistema {mem_load} %")
+}
+
 /// Host corto de una URL para mostrar (sin esquema ni www).
 pub(crate) fn short_host(url: &str) -> String {
     adblock::host_of(url)
@@ -208,6 +218,16 @@ pub(crate) fn short_host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumen_de_suspendidas_concuerda_en_numero() {
+        assert_eq!(
+            suspended_summary(1, 87),
+            "1 pestaña suspendida · RAM del sistema 87 %"
+        );
+        assert!(suspended_summary(0, 5).starts_with("0 pestañas suspendidas"));
+        assert!(suspended_summary(2, 5).starts_with("2 pestañas suspendidas"));
+    }
 
     #[test]
     fn url_from_input_con_esquema_se_respeta() {

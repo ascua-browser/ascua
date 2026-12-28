@@ -109,38 +109,70 @@ pub(crate) fn load_fonts(ctx: &egui::Context) -> bool {
     icons_loaded
 }
 
-// Paleta de marca Ascua (brand book) — dirección "Voltage".
-pub(crate) const BRAND_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0x7c, 0x3a, 0xed);
-pub(crate) const BRAND_ACCENT: egui::Color32 = egui::Color32::from_rgb(0xab, 0x55, 0xf7);
-pub(crate) const BRAND_HOT: egui::Color32 = egui::Color32::from_rgb(0xec, 0x40, 0x99);
-pub(crate) const BRAND_BG: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1b, 0x2e);
-pub(crate) const BRAND_INK: egui::Color32 = egui::Color32::from_rgb(0xec, 0xe9, 0xf6);
+// Paleta de marca Ascua — "Brasa": carbón, naranja brasa y ámbar.
+pub(crate) const BRAND_PRIMARY: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5a, 0x1f);
+pub(crate) const BRAND_ACCENT: egui::Color32 = egui::Color32::from_rgb(0xff, 0xb0, 0x20);
+/// Solo para avisos, peligro e incógnito.
+pub(crate) const BRAND_HOT: egui::Color32 = egui::Color32::from_rgb(0xe5, 0x43, 0x2d);
+pub(crate) const BRAND_BG: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x16, 0x13);
+pub(crate) const BRAND_INK: egui::Color32 = egui::Color32::from_rgb(0xf3, 0xed, 0xe6);
+/// Carbón: texto sobre `BRAND_PRIMARY` y sobre fondos claros.
+pub(crate) const BRAND_CARBON: egui::Color32 = egui::Color32::from_rgb(0x16, 0x13, 0x0f);
 
-/// Tema propio "Voltage": indigo profundo, acento morado eléctrico de marca.
+// Superficies (de más oscura a más elevada).
+/// Campo de URL y entradas de texto.
+pub(crate) const SURFACE_FIELD: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x0d, 0x0b);
+/// Fondo de los paneles a pantalla completa.
+pub(crate) const SURFACE_OVERLAY: egui::Color32 = egui::Color32::from_rgb(0x13, 0x10, 0x0e);
+/// Menús de pestaña y de grupo.
+pub(crate) const SURFACE_MENU: egui::Color32 = egui::Color32::from_rgb(0x20, 0x1b, 0x17);
+/// Pestaña activa, permisos y superficies elevadas.
+pub(crate) const SURFACE_RAISED: egui::Color32 = egui::Color32::from_rgb(0x23, 0x1e, 0x1a);
+pub(crate) const BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x32, 0x2b);
+
+// Estados de controles.
+const HOVER_FILL: egui::Color32 = egui::Color32::from_rgb(0x55, 0x39, 0x1c);
+const ACTIVE_FILL: egui::Color32 = egui::Color32::from_rgb(0x6b, 0x46, 0x20);
+const HOVER_BORDER: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x5c, 0x1c);
+
+// Texto secundario.
+/// Texto atenuado: ayudas, contadores, iconos neutros.
+pub(crate) const TEXT_SOFT: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x8f, 0x84);
+/// Pestañas dormidas.
+pub(crate) const TEXT_DORMANT: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x7f, 0x74);
+/// Título de pestañas privadas (rojo aclarado para que se lea como texto).
+pub(crate) const TEXT_PRIVATE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x6b, 0x55);
+
+/// Tema propio "Brasa": carbón cálido con acento naranja de marca.
 pub(crate) fn apply_style(ctx: &egui::Context) {
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     let mut v = egui::Visuals::dark();
 
-    let bg = BRAND_BG;
-    let field = egui::Color32::from_rgb(0x10, 0x0e, 0x18); // fondo de barra URL / inputs
-    let raised = egui::Color32::from_rgb(0x2a, 0x25, 0x40); // superficie elevada / hover
-    let accent = BRAND_PRIMARY;
-
-    v.override_text_color = Some(BRAND_INK);
-    v.panel_fill = bg;
-    v.window_fill = bg;
-    v.window_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x2b, 0x25, 0x40));
-    v.extreme_bg_color = field;
-    // Pestaña activa / selección: relleno morado sólido de marca.
-    v.selection.bg_fill = accent;
-    v.selection.stroke = egui::Stroke::new(1.0, BRAND_ACCENT);
+    // Sin `override_text_color`: pisaría el texto oscuro de lo seleccionado.
+    // El color normal del texto va en `fg_stroke` de cada estado.
+    v.weak_text_color = Some(TEXT_SOFT);
+    v.panel_fill = BRAND_BG;
+    v.window_fill = BRAND_BG;
+    v.window_stroke = egui::Stroke::new(1.0, BORDER);
+    v.extreme_bg_color = SURFACE_FIELD;
+    // Selección: relleno naranja sólido de marca con texto carbón. egui usa este
+    // mismo trazo como anillo de foco de los TextEdit; el visible lo pinta
+    // `focus_ring`.
+    v.selection.bg_fill = BRAND_PRIMARY;
+    v.selection.stroke = egui::Stroke::new(1.0, BRAND_CARBON);
     v.hyperlink_color = BRAND_ACCENT;
-    v.widgets.noninteractive.bg_fill = bg;
+    v.widgets.noninteractive.bg_fill = BRAND_BG;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
     v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-    v.widgets.inactive.bg_fill = raised;
-    v.widgets.hovered.weak_bg_fill = BRAND_ACCENT.linear_multiply(0.20);
-    v.widgets.active.weak_bg_fill = BRAND_ACCENT.linear_multiply(0.32);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, BRAND_ACCENT.linear_multiply(0.5));
+    v.widgets.inactive.bg_fill = SURFACE_RAISED;
+    v.widgets.open.weak_bg_fill = SURFACE_RAISED;
+    v.widgets.open.bg_fill = SURFACE_RAISED;
+    v.widgets.hovered.weak_bg_fill = HOVER_FILL;
+    v.widgets.hovered.bg_fill = HOVER_FILL;
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, HOVER_BORDER);
+    v.widgets.active.weak_bg_fill = ACTIVE_FILL;
+    v.widgets.active.bg_fill = ACTIVE_FILL;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, BRAND_ACCENT);
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -148,6 +180,7 @@ pub(crate) fn apply_style(ctx: &egui::Context) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
+        w.fg_stroke.color = BRAND_INK;
         w.corner_radius = 7.into();
     }
 
@@ -156,6 +189,18 @@ pub(crate) fn apply_style(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_style_of(egui::Theme::Dark, style);
+}
+
+/// Anillo de foco naranja para un campo de texto (llamar tras añadirlo).
+pub(crate) fn focus_ring(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect,
+            7.0,
+            egui::Stroke::new(1.0, BRAND_PRIMARY),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 // ---------- Logos de marca (PNG embebidos) ----------
