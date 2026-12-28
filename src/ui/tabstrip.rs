@@ -1,0 +1,362 @@
+use eframe::egui;
+
+use crate::app::{Action, AscuaApp};
+use crate::tabs;
+use crate::ui::theme::{BRAND_ACCENT, ICON_ADD};
+
+impl AscuaApp {
+    /// Decodifica los favicons PNG que dejó WebView2 a texturas egui (una vez por cambio).
+    pub(crate) fn decode_favicons(&mut self, ctx: &egui::Context) {
+        for tab in self.tabs.tabs.iter_mut() {
+            let png = tab.favicon_png.lock().unwrap().take();
+            let Some(png) = png else { continue };
+            if let Ok(img) = image::load_from_memory(&png) {
+                let rgba = img
+                    .resize_exact(32, 32, image::imageops::FilterType::Triangle)
+                    .to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([32, 32], rgba.as_raw());
+                self.favicon_seq += 1;
+                tab.favicon = Some(ctx.load_texture(
+                    format!("fav-{}", self.favicon_seq),
+                    ci,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        ui.add_space(4.0);
+
+        // Datos de render en locales para no tener self.tabs prestado dentro del
+        // closure del ScrollArea (ahí se llama self.icon, que toma &self).
+        let active = self.tabs.active;
+        let just_switched = self.scroll_to_active;
+        self.scroll_to_active = false;
+        // (idx, label, group, selected, favicon, suspended, loaded, private)
+        let rows: Vec<(
+            usize,
+            String,
+            Option<u32>,
+            bool,
+            Option<egui::TextureHandle>,
+            bool,
+            bool,
+            bool,
+        )> = self
+            .tabs
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                (
+                    i,
+                    t.label(),
+                    t.group,
+                    i == active,
+                    t.favicon.clone(),
+                    t.suspended,
+                    t.live.is_some(),
+                    t.private,
+                )
+            })
+            .collect();
+        let groups = self.tabs.groups_snapshot();
+        let add_icon = self.icon(ICON_ADD, "+");
+
+        ui.horizontal(|ui| {
+            let plus_w = 40.0;
+            egui::ScrollArea::horizontal()
+                .max_width(ui.available_width() - plus_w)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        let mut shown_pill: std::collections::HashSet<u32> =
+                            std::collections::HashSet::new();
+                        for (i, label, group, selected, favicon, suspended, loaded, private) in
+                            &rows
+                        {
+                            // Dormida = suspendida O nunca cargada (lazy): en ambos
+                            // casos no gasta RAM, así que se muestra igual (gris/💤).
+                            let dormant = *suspended || !*loaded;
+                            // Pill del grupo, una vez, en su primera tab.
+                            let collapsed = if let Some(gid) = group {
+                                if !shown_pill.contains(gid) {
+                                    shown_pill.insert(*gid);
+                                    if let Some(g) = groups.iter().find(|g| g.id == *gid) {
+                                        draw_group_pill(ui, g, count_group(&rows, *gid), pending);
+                                    }
+                                }
+                                groups
+                                    .iter()
+                                    .find(|g| g.id == *gid)
+                                    .map(|g| g.collapsed)
+                                    .unwrap_or(false)
+                            } else {
+                                false
+                            };
+                            // Grupo colapsado: no dibujar sus tabs (salvo overlay activo).
+                            if collapsed {
+                                continue;
+                            }
+
+                            // Texto de la etiqueta según estado.
+                            let text = if *selected {
+                                let t = egui::RichText::new(label).strong();
+                                if *private { t.color(BRAND_ACCENT) } else { t }
+                            } else if dormant {
+                                egui::RichText::new(label)
+                                    .italics()
+                                    .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
+                            } else if *private {
+                                egui::RichText::new(label).color(BRAND_ACCENT.linear_multiply(0.85))
+                            } else {
+                                egui::RichText::new(label)
+                            };
+                            // Pill: fondo elevado en la activa; los demás transparentes.
+                            let fill = if *selected {
+                                egui::Color32::from_rgb(0x2a, 0x25, 0x40)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            let inner = egui::Frame::new()
+                                .fill(fill)
+                                .corner_radius(7.0)
+                                .inner_margin(egui::Margin {
+                                    left: 9,
+                                    right: 5,
+                                    top: 4,
+                                    bottom: 4,
+                                })
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    // Marca de estado a la izquierda: favicon / 💤 / 🕶.
+                                    if *private {
+                                        ui.label(egui::RichText::new("🕶").size(13.0));
+                                    } else if dormant {
+                                        ui.label(
+                                            egui::RichText::new("💤")
+                                                .size(12.0)
+                                                .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82)),
+                                        );
+                                    } else if let Some(tex) = favicon {
+                                        let src = egui::load::SizedTexture::from_handle(tex);
+                                        ui.add(
+                                            egui::Image::new(src)
+                                                .fit_to_exact_size(egui::vec2(15.0, 15.0)),
+                                        );
+                                    }
+                                    let lbl = ui.add(
+                                        egui::Label::new(text)
+                                            .truncate()
+                                            .sense(egui::Sense::click()),
+                                    );
+                                    let x = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("✕").size(10.0).weak(),
+                                        )
+                                        .frame(false),
+                                    );
+                                    (lbl, x)
+                                });
+                            let (lbl, x) = inner.inner;
+                            if (lbl.clicked() || inner.response.clicked()) && !*selected {
+                                pending.push(Action::ActivateTab(*i));
+                            }
+                            if lbl.secondary_clicked() || inner.response.secondary_clicked() {
+                                pending.push(Action::OpenTabMenu(*i));
+                            }
+                            if x.clicked() {
+                                pending.push(Action::CloseTab(*i));
+                            }
+                            if *selected && just_switched {
+                                inner.response.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
+
+            if ui
+                .button(add_icon)
+                .on_hover_text("Nueva tab (Ctrl+T)")
+                .clicked()
+            {
+                pending.push(Action::NewTab);
+            }
+        });
+
+        // Editor de nombre de grupo (fuera del tabstrip para evitar conflictos de borrow).
+        if let Some(gid) = self.editing_group {
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label("Nombre del grupo:");
+                let resp = ui
+                    .add(egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0));
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("OK").clicked() || enter {
+                    pending.push(Action::RenameGroup(gid, self.group_name_buf.clone()));
+                    self.editing_group = None;
+                }
+                if ui.button("Cancelar").clicked() {
+                    self.editing_group = None;
+                }
+            });
+        }
+    }
+
+    /// Menú de pestaña, en el flujo (barra desplegable) — nunca lo tapa el WebView.
+    pub(crate) fn draw_tab_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let Some(idx) = self.tab_menu else { return };
+        let Some(tab) = self.tabs.tabs.get(idx) else {
+            self.tab_menu = None;
+            return;
+        };
+        let is_active = idx == self.tabs.active;
+        let loaded = tab.live.is_some();
+        let suspended = tab.suspended;
+        let cur_group = tab.group;
+        let label = tab.label();
+        let groups = self.tabs.groups_snapshot();
+        let mut close = false;
+
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("“{label}”")).weak());
+                    ui.separator();
+                    if !is_active && loaded && !suspended && ui.button("💤 Suspender").clicked() {
+                        pending.push(Action::SuspendTab(idx));
+                        close = true;
+                    }
+                    if !is_active && loaded && suspended && ui.button("Reanudar").clicked() {
+                        pending.push(Action::ResumeTab(idx));
+                        close = true;
+                    }
+                    if ui.button("Nuevo grupo").clicked() {
+                        pending.push(Action::NewGroup(idx));
+                        close = true;
+                    }
+                    for g in &groups {
+                        if Some(g.id) != cur_group && ui.button(format!("→ {}", g.name)).clicked()
+                        {
+                            pending.push(Action::AddToGroup(idx, g.id));
+                            close = true;
+                        }
+                    }
+                    if cur_group.is_some() && ui.button("Quitar del grupo").clicked() {
+                        pending.push(Action::UngroupTab(idx));
+                        close = true;
+                    }
+                    if ui.button("Cerrar pestaña").clicked() {
+                        pending.push(Action::CloseTab(idx));
+                        close = true;
+                    }
+                    ui.separator();
+                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.tab_menu = None;
+        }
+    }
+
+    /// Menú de grupo, en el flujo (renombrar/color/deshacer).
+    pub(crate) fn draw_group_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        let Some(gid) = self.group_menu else { return };
+        let Some(group) = self.tabs.group(gid) else {
+            self.group_menu = None;
+            return;
+        };
+        let name = group.name.clone();
+        let mut close = false;
+        egui::Frame::group(ui.style())
+            .fill(egui::Color32::from_rgb(0x22, 0x1e, 0x33))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("Grupo “{name}”")).weak());
+                    ui.separator();
+                    if ui.button("Renombrar").clicked() {
+                        pending.push(Action::BeginRenameGroup(gid));
+                        close = true;
+                    }
+                    ui.label("Color:");
+                    for c in tabs::GROUP_COLORS {
+                        let swatch = egui::Color32::from_rgb(c[0], c[1], c[2]);
+                        if ui
+                            .add(egui::Button::new("     ").fill(swatch).corner_radius(4.0))
+                            .clicked()
+                        {
+                            pending.push(Action::RecolorGroup(gid, *c));
+                            close = true;
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Deshacer grupo").clicked() {
+                        pending.push(Action::DeleteGroup(gid));
+                        close = true;
+                    }
+                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.group_menu = None;
+        }
+    }
+}
+
+/// Cuenta cuántas filas pertenecen al grupo `gid`.
+fn count_group(
+    rows: &[(
+        usize,
+        String,
+        Option<u32>,
+        bool,
+        Option<egui::TextureHandle>,
+        bool,
+        bool,
+        bool,
+    )],
+    gid: u32,
+) -> usize {
+    rows.iter()
+        .filter(|(_, _, g, _, _, _, _, _)| *g == Some(gid))
+        .count()
+}
+
+/// Dibuja la "pill" de un grupo: color + nombre + contador. Click = colapsar;
+/// click derecho = renombrar / color / deshacer.
+fn draw_group_pill(
+    ui: &mut egui::Ui,
+    group: &tabs::TabGroup,
+    count: usize,
+    pending: &mut Vec<Action>,
+) {
+    let color = egui::Color32::from_rgb(group.color[0], group.color[1], group.color[2]);
+    let arrow = if group.collapsed { "▸" } else { "▾" };
+    let label = format!("{arrow} {} ({count})", group.name);
+    // Texto negro o blanco según la luminancia del color del grupo.
+    let lum = 0.299 * group.color[0] as f32
+        + 0.587 * group.color[1] as f32
+        + 0.114 * group.color[2] as f32;
+    let fg = if lum > 150.0 {
+        egui::Color32::from_rgb(0x15, 0x17, 0x1f)
+    } else {
+        egui::Color32::WHITE
+    };
+    let text = egui::RichText::new(label).color(fg).strong();
+    let resp = ui.add(egui::Button::new(text).fill(color).corner_radius(6.0));
+    if resp.clicked() {
+        pending.push(Action::ToggleGroup(group.id));
+    }
+    if resp.secondary_clicked() {
+        pending.push(Action::OpenGroupMenu(group.id));
+    }
+    ui.add_space(2.0);
+}

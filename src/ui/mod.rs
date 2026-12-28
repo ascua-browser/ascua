@@ -1,0 +1,7 @@
+//! Interfaz egui del navegador (chrome): tema, barras, overlays y atajos.
+
+pub(crate) mod overlays;
+pub(crate) mod shortcuts;
+pub(crate) mod tabstrip;
+pub(crate) mod theme;
+pub(crate) mod toolbar;

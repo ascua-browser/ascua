@@ -1,0 +1,780 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+
+use crate::adblock::Adblock;
+use crate::engine::{self, Accel, Engine};
+use crate::storage::Storage;
+use crate::tabs::{self, TabManager};
+use crate::ui::theme::BRAND_BG;
+use crate::util::{
+    adaptive_threshold, display_url, memory_load, open_in_fallback, quality_factor, url_from_input,
+};
+
+const HOME_URL: &str = engine::NEWTAB_URL;
+
+#[derive(Default)]
+pub(crate) struct AscuaApp {
+    pub(crate) initialized: bool,
+    pub(crate) icons_loaded: bool,
+    pub(crate) engine: Option<Engine>,
+    pub(crate) storage: Option<Storage>,
+    pub(crate) adblock: Option<Arc<Adblock>>,
+    pub(crate) accel_rx: Option<Receiver<Accel>>,
+    pub(crate) tabs: TabManager,
+    pub(crate) url_input: String,
+    pub(crate) bar_has_focus: bool,
+    pub(crate) focus_bar_next_frame: bool,
+    pub(crate) suggestions: Vec<(String, String)>,
+    pub(crate) suggestions_open: bool,
+    pub(crate) suggestion_selected: Option<usize>,
+    pub(crate) show_history: bool,
+    pub(crate) history_query: String,
+    pub(crate) show_bookmarks: bool,
+    pub(crate) adding_folder: bool,
+    pub(crate) folder_name_buf: String,
+    pub(crate) editing_folder: Option<i64>,
+    pub(crate) scroll_to_active: bool,
+    pub(crate) editing_group: Option<u32>,
+    pub(crate) group_name_buf: String,
+    pub(crate) bolt_texture: Option<egui::TextureHandle>,
+    pub(crate) favicon_seq: u64,
+    pub(crate) tab_menu: Option<usize>,
+    pub(crate) group_menu: Option<u32>,
+    pub(crate) show_menu: bool,
+    pub(crate) show_site_info: bool,
+    pub(crate) perm_remember: bool,
+    pub(crate) hover_hint: String,
+    pub(crate) suspend_after: Duration,
+    pub(crate) adaptive: bool,
+    pub(crate) adaptive_quality: bool,
+    pub(crate) last_mem_check: Option<Instant>,
+    pub(crate) mem_load: u32,
+    pub(crate) current_threshold: Duration,
+    pub(crate) current_scale: f64,
+    pub(crate) last_session_snapshot: String,
+    pub(crate) last_window_title: String,
+    pub(crate) init_error: Option<String>,
+    pub(crate) hwnd: Option<HWND>,
+    /// Aviso transitorio en la barra de hints (popup bloqueado, crash, etc.),
+    /// con la hora en que se mostró para que se borre solo tras unos segundos.
+    pub(crate) notice: Option<(String, Instant)>,
+}
+
+impl eframe::App for AscuaApp {
+    /// Color de fondo opaco (indigo de marca): evita que la ventana se
+    /// transparente al escritorio donde no dibuja egui (área del WebView).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [
+            BRAND_BG.r() as f32 / 255.0,
+            BRAND_BG.g() as f32 / 255.0,
+            BRAND_BG.b() as f32 / 255.0,
+            1.0,
+        ]
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // El contenido de la página cambia sin producir eventos egui: refrescar solo.
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+
+        // Diagnóstico (watchdog en engine.rs): fases del frame.
+        //  1 init · 2 favicons · 3 memoria · 4 tick_suspend · 5 drenar eventos
+        //  6 atajos · 7 tabstrip · 8 menús · 9 toolbar · 10 hints/permisos/sugerencias
+        //  11 overlay · 12 apply_actions · 13 bounds/visibilidad · 14 sync · 15 persistir
+        //  20-23 dentro de engine (crear controller, hooks, navegar, TrySuspend)
+        let depth = engine::FRAME_DEPTH.fetch_add(1, Ordering::Relaxed) + 1;
+        if depth > 1 {
+            engine::log(&format!(
+                "REENTRADA de frame: profundidad={depth} fase_previa={}",
+                engine::FRAME_PHASE.load(Ordering::Relaxed)
+            ));
+        }
+        self.ui_inner(ui, frame);
+        engine::FRAME_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        if depth == 1 {
+            engine::frame_done();
+        }
+    }
+}
+
+impl AscuaApp {
+    fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        engine::phase(1);
+        if !self.initialized {
+            self.init(frame);
+        }
+
+        engine::phase(2);
+        self.decode_favicons(ui.ctx());
+        engine::phase(3);
+        // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
+        let due = self
+            .last_mem_check
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1));
+        if due {
+            self.last_mem_check = Some(Instant::now());
+            self.mem_load = memory_load();
+            self.current_threshold = if self.adaptive {
+                adaptive_threshold(self.suspend_after, self.mem_load)
+            } else {
+                self.suspend_after
+            };
+            // Escala de rasterización adaptativa (calidad↔RAM de GPU).
+            if self.adaptive_quality {
+                let ppp = ui.ctx().pixels_per_point() as f64;
+                let target = ppp * quality_factor(self.mem_load);
+                if (target - self.current_scale).abs() > 0.01 {
+                    self.current_scale = target;
+                    self.tabs.set_rasterization_scale(target);
+                }
+            }
+        }
+        engine::phase(4);
+        if self.current_threshold.as_secs() > 0 {
+            self.tabs.tick_suspend(self.current_threshold);
+        }
+
+        let mut pending: Vec<Action> = Vec::new();
+        self.hover_hint.clear();
+        engine::phase(5);
+        self.drain_accels(&mut pending);
+        self.drain_engine_events(&mut pending);
+        engine::phase(6);
+        self.collect_shortcuts(ui, &mut pending);
+        engine::phase(7);
+        self.draw_tabstrip(ui, &mut pending);
+        engine::phase(8);
+        self.draw_tab_menu(ui, &mut pending);
+        self.draw_group_menu(ui, &mut pending);
+        engine::phase(9);
+        self.draw_toolbar(ui, &mut pending);
+        engine::phase(10);
+        self.draw_hint_bar(ui);
+        self.draw_permission_prompt(ui);
+        self.draw_suggestions(ui, &mut pending);
+        if let Some(err) = &self.init_error {
+            ui.colored_label(egui::Color32::RED, err);
+        }
+
+        // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
+        // en el flujo llenando el área de contenido, con el WebView oculto — así
+        // nunca los tapa nada y el tabstrip/toolbar siguen operativos.
+        let overlay_open =
+            self.show_menu || self.show_history || self.show_bookmarks || self.show_site_info;
+        if overlay_open {
+            engine::phase(11);
+            self.draw_overlay(ui, &mut pending);
+        }
+
+        // Área restante = child HWND del WebView2, en píxeles físicos.
+        let content = ui.available_rect_before_wrap();
+        let ppp = ui.ctx().pixels_per_point();
+        let bounds = RECT {
+            left: (content.left() * ppp).round() as i32,
+            top: (content.top() * ppp).round() as i32,
+            right: (content.right() * ppp).round() as i32,
+            bottom: (content.bottom() * ppp).round() as i32,
+        };
+
+        engine::phase(12);
+        self.apply_actions(pending, bounds);
+
+        engine::phase(13);
+        self.tabs.set_bounds_active(bounds);
+        self.tabs.set_active_visible(!overlay_open);
+
+        engine::phase(14);
+        self.sync_engine_state(ui.ctx());
+        engine::phase(15);
+        self.persist_session_if_changed();
+    }
+}
+
+pub(crate) enum Action {
+    NewTab,
+    NewPrivateTab,
+    OpenInFallback,
+    CloseTab(usize),
+    ActivateTab(usize),
+    Navigate,
+    NavigateTo(String),
+    Back,
+    Forward,
+    Reload,
+    NewGroup(usize),
+    AddToGroup(usize, u32),
+    UngroupTab(usize),
+    ToggleGroup(u32),
+    DeleteGroup(u32),
+    RecolorGroup(u32, [u8; 3]),
+    RenameGroup(u32, String),
+    BeginRenameGroup(u32),
+    ToggleBookmark,
+    AddFolder(String),
+    DeleteFolder(i64),
+    RenameFolder(i64, String),
+    MoveBookmark(i64, Option<i64>),
+    DeleteBookmark(i64),
+    SuspendTab(usize),
+    ResumeTab(usize),
+    OpenTabMenu(usize),
+    OpenGroupMenu(u32),
+    OpenPopup(engine::NewWindowRequest),
+    ProcessFailed(engine::ProcessFailedEvent),
+}
+
+impl AscuaApp {
+    pub(crate) fn icon(&self, glyph: char, fallback: &str) -> egui::RichText {
+        if self.icons_loaded {
+            egui::RichText::new(glyph.to_string())
+                .family(egui::FontFamily::Name("icons".into()))
+                .size(12.0)
+        } else {
+            egui::RichText::new(fallback.to_owned())
+        }
+    }
+
+    fn init(&mut self, frame: &eframe::Frame) {
+        self.initialized = true;
+        engine::start_watchdog();
+        engine::log("arranque");
+        // Suspender pestañas inactivas tras N segundos (env ASCUA_SUSPEND_SECS,
+        // por defecto 5 min). Es la palanca real de RAM: lo que no miras, no gasta.
+        let secs = std::env::var("ASCUA_SUSPEND_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(300);
+        self.suspend_after = Duration::from_secs(secs.max(2));
+        // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
+        // está baja y se relaja cuando sobra. ASCUA_ADAPTIVE=0 lo desactiva.
+        self.adaptive = std::env::var("ASCUA_ADAPTIVE")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        // Calidad adaptativa: baja la escala de rasterización bajo presión de RAM.
+        // Palanca menor (memoria de GPU), off por defecto para no perder nitidez;
+        // ASCUA_ADAPTIVE_QUALITY=1 la activa.
+        self.adaptive_quality = std::env::var("ASCUA_ADAPTIVE_QUALITY")
+            .map(|v| v != "0")
+            .unwrap_or(false);
+        self.hwnd = hwnd_from(frame);
+        let Some(hwnd) = self.hwnd else {
+            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            return;
+        };
+        match Storage::new() {
+            Ok(s) => self.storage = Some(s),
+            Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
+        }
+        let whitelist = self
+            .storage
+            .as_ref()
+            .map(|s| s.load_adblock_whitelist())
+            .unwrap_or_default();
+        self.adblock = Some(Adblock::new(whitelist));
+
+        match Engine::new(hwnd) {
+            Ok(mut engine) => {
+                self.accel_rx = engine.take_accel_rx();
+                self.engine = Some(engine);
+            }
+            Err(e) => {
+                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                return;
+            }
+        }
+
+        let (mut restored, active) = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.load_session().ok())
+            .unwrap_or_default();
+        if let Some(storage) = &self.storage {
+            self.tabs.restore_groups(storage.load_groups());
+        }
+        if restored.is_empty() {
+            restored = vec![(HOME_URL.to_owned(), String::new(), None)];
+        }
+        for (url, title, group) in &restored {
+            let mut tab = tabs::Tab::restored(url, title);
+            tab.group = *group;
+            self.tabs.tabs.push(tab);
+        }
+        let bounds = RECT {
+            left: 0,
+            top: 80,
+            right: 1200,
+            bottom: 800,
+        };
+        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+            self.tabs
+                .activate(active.min(restored.len() - 1), engine, bounds, ab);
+            // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
+            if std::env::var("ASCUA_LOAD_ALL").is_ok() {
+                self.tabs.load_all(engine, bounds, ab);
+            }
+        }
+        if let Some(tab) = self.tabs.active_tab() {
+            self.url_input = display_url(&tab.url);
+        }
+    }
+
+    /// Atajos que llegaron desde dentro del WebView (AcceleratorKeyPressed).
+    fn drain_accels(&mut self, pending: &mut Vec<Action>) {
+        let Some(rx) = &self.accel_rx else { return };
+        let accels: Vec<Accel> = rx.try_iter().collect();
+        let n_tabs = self.tabs.tabs.len();
+        for accel in accels {
+            match accel {
+                Accel::NewTab => pending.push(Action::NewTab),
+                Accel::NewPrivate => pending.push(Action::NewPrivateTab),
+                Accel::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
+                Accel::NextTab if n_tabs > 0 => {
+                    pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
+                }
+                Accel::PrevTab if n_tabs > 0 => {
+                    pending.push(Action::ActivateTab(
+                        (self.tabs.active + n_tabs - 1) % n_tabs,
+                    ));
+                }
+                Accel::FocusBar => self.request_bar_focus(),
+                Accel::History => self.toggle_history(),
+                Accel::Bookmark => pending.push(Action::ToggleBookmark),
+                Accel::Bookmarks => self.toggle_bookmarks(),
+                Accel::Reload => pending.push(Action::Reload),
+                Accel::Back => pending.push(Action::Back),
+                Accel::Forward => pending.push(Action::Forward),
+                Accel::GotoTab(n) => {
+                    let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
+                    if idx < n_tabs {
+                        pending.push(Action::ActivateTab(idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Eventos del engine que no vienen del teclado: popups pendientes de abrir
+    /// como tab (NewWindowRequested) y fallos de proceso (ProcessFailed, RNF-05).
+    fn drain_engine_events(&mut self, pending: &mut Vec<Action>) {
+        for r in engine::take_new_windows() {
+            if self.engine.is_none() {
+                // Sin engine no hay dónde abrirlo: cerrar el deferral para no
+                // dejar al opener colgado en window.open.
+                engine::resolve_new_window(r.id, None);
+                continue;
+            }
+            pending.push(Action::OpenPopup(r));
+        }
+        // Si muere el proceso browser, CADA WebView vivo dispara su propio
+        // ProcessFailed; con uno basta para recrear el Engine.
+        let mut browser_exited = false;
+        for e in engine::take_process_failures() {
+            if e.kind == engine::ProcessFailure::BrowserExited {
+                if browser_exited {
+                    continue;
+                }
+                browser_exited = true;
+            }
+            pending.push(Action::ProcessFailed(e));
+        }
+    }
+
+    /// Muestra un aviso transitorio en la barra de hints (ver `draw_hint_bar`).
+    fn set_notice(&mut self, msg: impl Into<String>) {
+        self.notice = Some((msg.into(), Instant::now()));
+    }
+
+    /// Devuelve el foco Win32 a nuestra ventana (el WebView lo retiene) y
+    /// pide foco egui para la barra.
+    pub(crate) fn request_bar_focus(&mut self) {
+        self.focus_bar_next_frame = true;
+        if let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+    }
+
+    pub(crate) fn toggle_history(&mut self) {
+        self.show_history = !self.show_history;
+        if self.show_history {
+            self.show_bookmarks = false;
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn toggle_bookmarks(&mut self) {
+        self.show_bookmarks = !self.show_bookmarks;
+        if self.show_bookmarks {
+            self.show_history = false;
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = SetFocus(Some(hwnd));
+                }
+            }
+        }
+    }
+
+    /// Añade o quita el marcador de la página activa.
+    fn toggle_current_bookmark(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        if url == engine::NEWTAB_URL || !url.starts_with("http") {
+            return;
+        }
+        if let Some(storage) = &self.storage {
+            if storage.bookmark_id(&url).is_some() {
+                let _ = storage.remove_bookmark_by_url(&url);
+            } else {
+                let _ = storage.add_bookmark(&url, &title, None);
+            }
+        }
+    }
+
+    fn apply_actions(&mut self, pending: Vec<Action>, bounds: RECT) {
+        if self.engine.is_none() {
+            return;
+        }
+        for action in pending {
+            match action {
+                Action::NewTab => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.new_tab(engine, bounds, HOME_URL, ab);
+                    }
+                    self.focus_bar_next_frame = true;
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
+                Action::NewPrivateTab => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.new_private_tab(engine, bounds, ab);
+                    }
+                    self.focus_bar_next_frame = true;
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
+                Action::OpenInFallback => {
+                    if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
+                        if url.starts_with("http") {
+                            open_in_fallback(&url);
+                        }
+                    }
+                }
+                Action::CloseTab(i) => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.close(i, engine, bounds, HOME_URL, ab);
+                    }
+                    self.scroll_to_active = true;
+                }
+                Action::ActivateTab(i) => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.activate(i, engine, bounds, ab);
+                    }
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
+                Action::Navigate => {
+                    self.navigate_from_input();
+                    self.close_suggestions();
+                }
+                Action::NavigateTo(url) => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        engine::navigate(&wv.core, &url);
+                    }
+                    self.url_input = url;
+                    self.close_suggestions();
+                }
+                Action::Back => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.GoBack();
+                        }
+                    }
+                }
+                Action::Forward => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.GoForward();
+                        }
+                    }
+                }
+                Action::Reload => {
+                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        unsafe {
+                            let _ = wv.core.Reload();
+                        }
+                    }
+                }
+                Action::NewGroup(i) => {
+                    let gid = self.tabs.create_group(i);
+                    self.editing_group = Some(gid);
+                    self.group_name_buf = self
+                        .tabs
+                        .group(gid)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_default();
+                }
+                Action::AddToGroup(i, gid) => self.tabs.assign_group(i, gid),
+                Action::UngroupTab(i) => self.tabs.ungroup(i),
+                Action::ToggleGroup(gid) => self.tabs.toggle_group(gid),
+                Action::DeleteGroup(gid) => {
+                    self.tabs.delete_group(gid);
+                    if self.editing_group == Some(gid) {
+                        self.editing_group = None;
+                    }
+                }
+                Action::RecolorGroup(gid, color) => {
+                    if let Some(g) = self.tabs.group_mut(gid) {
+                        g.color = color;
+                    }
+                }
+                Action::RenameGroup(gid, name) => {
+                    if let Some(g) = self.tabs.group_mut(gid) {
+                        g.name = if name.trim().is_empty() {
+                            g.name.clone()
+                        } else {
+                            name
+                        };
+                    }
+                }
+                Action::BeginRenameGroup(gid) => {
+                    self.group_name_buf = self
+                        .tabs
+                        .group(gid)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_default();
+                    self.editing_group = Some(gid);
+                }
+                Action::ToggleBookmark => self.toggle_current_bookmark(),
+                Action::AddFolder(name) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.add_folder(&name);
+                    }
+                }
+                Action::DeleteFolder(id) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.remove_folder(id);
+                    }
+                    if self.editing_folder == Some(id) {
+                        self.editing_folder = None;
+                    }
+                }
+                Action::RenameFolder(id, name) => {
+                    if !name.trim().is_empty() {
+                        if let Some(s) = &self.storage {
+                            let _ = s.rename_folder(id, name.trim());
+                        }
+                    }
+                }
+                Action::MoveBookmark(id, folder) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.move_bookmark(id, folder);
+                    }
+                }
+                Action::DeleteBookmark(id) => {
+                    if let Some(s) = &self.storage {
+                        let _ = s.remove_bookmark(id);
+                    }
+                }
+                Action::SuspendTab(i) => self.tabs.suspend_tab(i),
+                Action::ResumeTab(i) => self.tabs.resume_tab(i),
+                Action::OpenTabMenu(i) => {
+                    self.tab_menu = if self.tab_menu == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    };
+                    self.group_menu = None;
+                }
+                Action::OpenGroupMenu(gid) => {
+                    self.group_menu = if self.group_menu == Some(gid) {
+                        None
+                    } else {
+                        Some(gid)
+                    };
+                    self.tab_menu = None;
+                }
+                Action::OpenPopup(req) => {
+                    engine::log(&format!("OpenPopup id={} creando tab...", req.id));
+                    let core = if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                        self.tabs.new_popup_tab(
+                            engine,
+                            bounds,
+                            &req.uri,
+                            ab,
+                            req.private,
+                            req.opener,
+                        )
+                    } else {
+                        None
+                    };
+                    engine::log(&format!(
+                        "OpenPopup id={} tab creada={}",
+                        req.id,
+                        core.is_some()
+                    ));
+                    engine::resolve_new_window(req.id, core.as_ref());
+                    if core.is_none() {
+                        self.set_notice("No se pudo abrir la ventana emergente");
+                    }
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
+                Action::ProcessFailed(ev) => match ev.kind {
+                    engine::ProcessFailure::RendererCrashed => {
+                        if let Some(i) = self.tabs.index_of(ev.tab) {
+                            if i == self.tabs.active {
+                                // La visible se recarga ya.
+                                self.tabs.reload_tab(i);
+                                self.set_notice(
+                                    "La pestaña se reinició tras un fallo del renderizador",
+                                );
+                            } else {
+                                // Una inactiva vuelve a lazy: se recrea al activarla
+                                // (recargarla ahora resucitaría su renderer sin que
+                                // nadie la mire).
+                                self.tabs.drop_webview(i);
+                            }
+                        }
+                    }
+                    engine::ProcessFailure::RendererUnresponsive => {
+                        self.set_notice("La página no responde (F5 para recargar)");
+                    }
+                    engine::ProcessFailure::BrowserExited => {
+                        self.recreate_engine(bounds);
+                    }
+                    engine::ProcessFailure::Other => {}
+                },
+            }
+        }
+    }
+
+    /// RNF-05: el proceso browser de WebView2 murió. Invalida todos los
+    /// controllers y recrea el Engine entero; las pestañas recargan su
+    /// WebView de forma lazy la próxima vez que se activen.
+    fn recreate_engine(&mut self, bounds: RECT) {
+        self.tabs.invalidate_all();
+        self.engine = None;
+        self.accel_rx = None;
+        let Some(hwnd) = self.hwnd else {
+            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            return;
+        };
+        match Engine::new(hwnd) {
+            Ok(mut engine) => {
+                self.accel_rx = engine.take_accel_rx();
+                self.engine = Some(engine);
+            }
+            Err(e) => {
+                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                return;
+            }
+        }
+        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+            self.tabs.activate(self.tabs.active, engine, bounds, ab);
+        }
+        self.set_notice("WebView2 se reinició; las pestañas se recargarán al activarlas");
+    }
+
+    fn navigate_from_input(&self) {
+        let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) else {
+            return;
+        };
+        let Some(url) = url_from_input(&self.url_input) else {
+            return;
+        };
+        engine::navigate(&wv.core, &url);
+    }
+
+    /// Post-frame: sincroniza url/título desde el engine, registra historial,
+    /// refleja la URL en la barra y el título en la ventana.
+    fn sync_engine_state(&mut self, ctx: &egui::Context) {
+        let outcome = self.tabs.sync_active();
+        let (url, title) = match self.tabs.active_tab() {
+            Some(t) => (t.url.clone(), t.title.clone()),
+            None => return,
+        };
+
+        if outcome.url_changed {
+            // Navegación nueva: el contador del badge arranca de cero.
+            if let Some(tab) = self.tabs.active_tab() {
+                tab.blocked.store(0, Ordering::Relaxed);
+            }
+        }
+        // Las pestañas de incógnito NO se registran en el historial.
+        let private = self.tabs.active_tab().map(|t| t.private).unwrap_or(false);
+        if let Some(storage) = &self.storage {
+            if !private && outcome.url_changed && url.starts_with("http") {
+                let _ = storage.record_visit(&url, &title);
+            } else if !private && outcome.title_changed && url.starts_with("http") {
+                let _ = storage.update_title(&url, &title);
+            }
+        }
+
+        if !self.bar_has_focus {
+            self.url_input = display_url(&url);
+        }
+
+        let window_title = if title.trim().is_empty() {
+            "Ascua".to_owned()
+        } else {
+            format!("{title} — Ascua")
+        };
+        if window_title != self.last_window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
+            self.last_window_title = window_title;
+        }
+    }
+
+    fn persist_session_if_changed(&mut self) {
+        let snapshot_tabs = self.tabs.snapshot();
+        let active_idx = self.tabs.active_snapshot_index();
+        let groups = self.tabs.groups_snapshot();
+        // La clave incluye urls, grupo por tab, y estado de grupos: cualquier
+        // cambio (mover a grupo, colapsar, renombrar) dispara el guardado.
+        let key = format!(
+            "{}|{}|{}",
+            active_idx,
+            snapshot_tabs
+                .iter()
+                .map(|(u, _, g)| format!("{u}#{g:?}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            groups
+                .iter()
+                .map(|g| format!("{}:{}:{}", g.id, g.name, g.collapsed))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if key != self.last_session_snapshot {
+            if let Some(storage) = &mut self.storage {
+                if storage
+                    .save_session(&snapshot_tabs, active_idx, &groups)
+                    .is_ok()
+                {
+                    self.last_session_snapshot = key;
+                }
+            }
+        }
+    }
+}
+
+fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut core::ffi::c_void)),
+        _ => None,
+    }
+}
