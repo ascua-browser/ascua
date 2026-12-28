@@ -145,15 +145,13 @@ impl AscuaApp {
             if ui
                 .button("🗑  Borrar cookies y datos de este sitio")
                 .clicked()
-            {
-                if let Some(core) = self
+                && let Some(core) = self
                     .tabs
                     .active_tab()
                     .and_then(|t| t.live.as_ref())
                     .map(|wv| wv.core.clone())
-                {
-                    engine::clear_site_cookies(&core, &url);
-                }
+            {
+                engine::clear_site_cookies(&core, &url);
             }
             ui.add_space(4.0);
             ui.weak("Se eliminarán las cookies y el estado de sesión de este sitio.");

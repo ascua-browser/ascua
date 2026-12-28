@@ -57,10 +57,10 @@ impl AscuaApp {
     pub(crate) fn draw_hint_bar(&mut self, ui: &mut egui::Ui) {
         // El aviso transitorio (popup bloqueado, crash recuperado…) pisa el
         // hover_hint normal durante unos segundos y luego se borra solo.
-        if let Some((_, at)) = &self.notice {
-            if at.elapsed() >= Duration::from_secs(6) {
-                self.notice = None;
-            }
+        if let Some((_, at)) = &self.notice
+            && at.elapsed() >= Duration::from_secs(6)
+        {
+            self.notice = None;
         }
         let (text, color) = match &self.notice {
             Some((msg, _)) => (msg.clone(), egui::Color32::from_rgb(0xe0, 0xaf, 0x68)),

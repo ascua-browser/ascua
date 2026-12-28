@@ -116,7 +116,7 @@ impl AscuaApp {
         // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
         let due = self
             .last_mem_check
-            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1));
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
         if due {
             self.last_mem_check = Some(Instant::now());
             self.mem_load = memory_load();
@@ -467,10 +467,10 @@ impl AscuaApp {
                     self.close_overlays();
                 }
                 Action::OpenInFallback => {
-                    if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
-                        if url.starts_with("http") {
-                            open_in_fallback(&url);
-                        }
+                    if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone())
+                        && url.starts_with("http")
+                    {
+                        open_in_fallback(&url);
                     }
                 }
                 Action::CloseTab(i) => {
@@ -573,10 +573,10 @@ impl AscuaApp {
                     }
                 }
                 Action::RenameFolder(id, name) => {
-                    if !name.trim().is_empty() {
-                        if let Some(s) = &self.storage {
-                            let _ = s.rename_folder(id, name.trim());
-                        }
+                    if !name.trim().is_empty()
+                        && let Some(s) = &self.storage
+                    {
+                        let _ = s.rename_folder(id, name.trim());
                     }
                 }
                 Action::MoveBookmark(id, folder) => {
@@ -759,15 +759,13 @@ impl AscuaApp {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        if key != self.last_session_snapshot {
-            if let Some(storage) = &mut self.storage {
-                if storage
-                    .save_session(&snapshot_tabs, active_idx, &groups)
-                    .is_ok()
-                {
-                    self.last_session_snapshot = key;
-                }
-            }
+        if key != self.last_session_snapshot
+            && let Some(storage) = &mut self.storage
+            && storage
+                .save_session(&snapshot_tabs, active_idx, &groups)
+                .is_ok()
+        {
+            self.last_session_snapshot = key;
         }
     }
 }

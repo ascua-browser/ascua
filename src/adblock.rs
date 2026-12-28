@@ -243,10 +243,10 @@ impl Adblock {
     /// Camino caliente: corre por CADA request de red. Whitelist primero,
     /// después el engine. Sin engine todavía (listas cargando) no bloquea nada.
     pub fn should_block(&self, url: &str, source_url: &str, request_type: &str) -> bool {
-        if let Some(host) = host_of(source_url) {
-            if self.is_whitelisted(host) {
-                return false;
-            }
+        if let Some(host) = host_of(source_url)
+            && self.is_whitelisted(host)
+        {
+            return false;
         }
         let guard = self.engine.lock().unwrap();
         let Some(engine) = guard.as_ref() else {
@@ -313,5 +313,92 @@ pub fn host_of(url: &str) -> Option<&str> {
         None
     } else {
         Some(host.strip_prefix("www.").unwrap_or(host))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_de_url_quita_esquema_y_www() {
+        assert_eq!(host_of("https://www.example.com/a"), Some("example.com"));
+        assert_eq!(host_of("http://sub.example.com"), Some("sub.example.com"));
+        assert_eq!(host_of("ascua://newtab"), Some("newtab"));
+    }
+
+    #[test]
+    fn host_de_url_corta_en_puerto_ruta_consulta_y_fragmento() {
+        for url in [
+            "https://example.com:8080/x",
+            "https://example.com/x:1",
+            "https://example.com?q=1",
+            "https://example.com#seccion",
+            "https://example.com/?u=https://otro.com",
+        ] {
+            assert_eq!(host_of(url), Some("example.com"), "{url}");
+        }
+    }
+
+    #[test]
+    fn host_de_url_sin_esquema_o_sin_host() {
+        for url in [
+            "",
+            "example.com",
+            "www.example.com/a",
+            "about:blank",
+            "https://",
+            "https:///ruta",
+            "file:///C:/x.html",
+        ] {
+            assert_eq!(host_of(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn host_de_url_rara() {
+        // Comportamiento actual; ver informe
+        assert_eq!(
+            host_of("https://usuario:clave@example.com/"),
+            Some("usuario")
+        );
+        assert_eq!(host_of("http://[::1]:8080/"), Some("["));
+        assert_eq!(host_of("https://WWW.Example.com"), Some("WWW.Example.com"));
+        assert_eq!(
+            host_of("example.com/?u=https://youtube.com"),
+            Some("youtube.com")
+        );
+    }
+
+    #[test]
+    fn reconoce_dominios_de_youtube() {
+        for url in [
+            "https://youtube.com",
+            "https://www.youtube.com/watch?v=x",
+            "https://m.youtube.com/",
+            "https://www.youtube-nocookie.com/embed/x",
+            "https://www.youtubekids.com/",
+        ] {
+            assert!(is_youtube(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn descarta_lo_que_no_es_youtube() {
+        for url in [
+            "https://example.com/youtube.com",
+            "https://youtube.com.example.com/",
+            "https://youtu.be/x",
+            "youtube.com",
+        ] {
+            assert!(!is_youtube(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn youtube_por_sufijo_acepta_dominios_ajenos() {
+        // Comportamiento actual; ver informe
+        assert!(is_youtube("https://notyoutube.com/"));
+        assert!(is_youtube("https://youtube.com:clave@example.com/"));
     }
 }

@@ -586,6 +586,7 @@ impl Engine {
         self.accel_rx.take()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_webview(
         &self,
         bounds: RECT,
@@ -629,6 +630,7 @@ impl Engine {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_webview_inner(
         &self,
         bounds: RECT,
@@ -854,7 +856,7 @@ impl Engine {
                     _ => None,
                 };
                 if let Some(accel) = accel {
-                    args.SetHandled(true.into())?;
+                    args.SetHandled(true)?;
                     let _ = tx.send(accel);
                 }
             }

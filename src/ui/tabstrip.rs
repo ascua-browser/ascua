@@ -4,6 +4,19 @@ use crate::app::{Action, AscuaApp};
 use crate::tabs;
 use crate::ui::theme::{BRAND_ACCENT, ICON_ADD};
 
+/// Datos de render de una pestaña:
+/// (idx, label, group, selected, favicon, suspended, loaded, private).
+type TabRow = (
+    usize,
+    String,
+    Option<u32>,
+    bool,
+    Option<egui::TextureHandle>,
+    bool,
+    bool,
+    bool,
+);
+
 impl AscuaApp {
     /// Decodifica los favicons PNG que dejó WebView2 a texturas egui (una vez por cambio).
     pub(crate) fn decode_favicons(&mut self, ctx: &egui::Context) {
@@ -33,17 +46,7 @@ impl AscuaApp {
         let active = self.tabs.active;
         let just_switched = self.scroll_to_active;
         self.scroll_to_active = false;
-        // (idx, label, group, selected, favicon, suspended, loaded, private)
-        let rows: Vec<(
-            usize,
-            String,
-            Option<u32>,
-            bool,
-            Option<egui::TextureHandle>,
-            bool,
-            bool,
-            bool,
-        )> = self
+        let rows: Vec<TabRow> = self
             .tabs
             .tabs
             .iter()
@@ -312,19 +315,7 @@ impl AscuaApp {
 }
 
 /// Cuenta cuántas filas pertenecen al grupo `gid`.
-fn count_group(
-    rows: &[(
-        usize,
-        String,
-        Option<u32>,
-        bool,
-        Option<egui::TextureHandle>,
-        bool,
-        bool,
-        bool,
-    )],
-    gid: u32,
-) -> usize {
+fn count_group(rows: &[TabRow], gid: u32) -> usize {
     rows.iter()
         .filter(|(_, _, g, _, _, _, _, _)| *g == Some(gid))
         .count()

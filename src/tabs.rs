@@ -297,40 +297,39 @@ impl TabManager {
         if idx == self.active {
             return; // la activa es visible; TrySuspend fallaría
         }
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            if !tab.suspended {
-                if let Some(wv) = &tab.live {
-                    engine::suspend(&wv.core);
-                    tab.suspended = true;
-                }
-            }
+        if let Some(tab) = self.tabs.get_mut(idx)
+            && !tab.suspended
+            && let Some(wv) = &tab.live
+        {
+            engine::suspend(&wv.core);
+            tab.suspended = true;
         }
     }
 
     /// Reanuda manualmente una pestaña suspendida (sin activarla).
     pub fn resume_tab(&mut self, idx: usize) {
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            if tab.suspended {
-                if let Some(wv) = &tab.live {
-                    engine::resume(&wv.core);
-                }
-                tab.suspended = false;
-                tab.last_active = Instant::now();
+        if let Some(tab) = self.tabs.get_mut(idx)
+            && tab.suspended
+        {
+            if let Some(wv) = &tab.live {
+                engine::resume(&wv.core);
             }
+            tab.suspended = false;
+            tab.last_active = Instant::now();
         }
     }
 
     /// Recarga una tab tras un crash del renderer (ProcessFailed, RNF-05):
     /// si tiene controller vivo, Reload y la marca como activa/no suspendida.
     pub fn reload_tab(&mut self, idx: usize) {
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            if let Some(wv) = &tab.live {
-                unsafe {
-                    let _ = wv.core.Reload();
-                }
-                tab.suspended = false;
-                tab.last_active = Instant::now();
+        if let Some(tab) = self.tabs.get_mut(idx)
+            && let Some(wv) = &tab.live
+        {
+            unsafe {
+                let _ = wv.core.Reload();
             }
+            tab.suspended = false;
+            tab.last_active = Instant::now();
         }
     }
 
@@ -450,10 +449,10 @@ impl TabManager {
     /// Aplica la escala de rasterización a todas las pestañas vivas no suspendidas.
     pub fn set_rasterization_scale(&self, scale: f64) {
         for tab in &self.tabs {
-            if !tab.suspended {
-                if let Some(wv) = &tab.live {
-                    engine::set_rasterization_scale(&wv.controller, scale);
-                }
+            if !tab.suspended
+                && let Some(wv) = &tab.live
+            {
+                engine::set_rasterization_scale(&wv.controller, scale);
             }
         }
     }
@@ -522,5 +521,174 @@ impl TabManager {
     pub fn restore_groups(&mut self, groups: Vec<TabGroup>) {
         self.next_group_id = groups.iter().map(|g| g.id + 1).max().unwrap_or(0);
         self.groups = groups;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gestor con `n` pestañas sin WebView (estado lazy).
+    fn gestor(n: usize) -> TabManager {
+        let mut m = TabManager::default();
+        for i in 0..n {
+            m.tabs
+                .push(Tab::restored(&format!("https://{i}.com"), &format!("T{i}")));
+        }
+        m
+    }
+
+    fn grupos_de_tabs(m: &TabManager) -> Vec<Option<u32>> {
+        m.tabs.iter().map(|t| t.group).collect()
+    }
+
+    fn ids_de_grupos(m: &TabManager) -> Vec<u32> {
+        m.groups.iter().map(|g| g.id).collect()
+    }
+
+    #[test]
+    fn crea_grupos_con_id_nombre_y_color_consecutivos() {
+        let mut m = gestor(2);
+        assert_eq!(m.create_group(0), 0);
+        assert_eq!(m.create_group(1), 1);
+        assert_eq!(grupos_de_tabs(&m), [Some(0), Some(1)]);
+        let g = m.group(1).unwrap();
+        assert_eq!(g.name, "Grupo 2");
+        assert_eq!(g.color, GROUP_COLORS[1]);
+        assert!(!g.collapsed);
+    }
+
+    #[test]
+    fn los_colores_de_grupo_se_ciclan() {
+        let mut m = gestor(1);
+        let mut ultimo = 0;
+        for _ in 0..=GROUP_COLORS.len() {
+            ultimo = m.create_group(0);
+        }
+        assert_eq!(m.group(ultimo).unwrap().color, GROUP_COLORS[0]);
+    }
+
+    #[test]
+    fn crear_grupo_con_indice_invalido_deja_un_grupo_vacio() {
+        let mut m = gestor(1);
+        // Comportamiento actual; ver informe
+        m.create_group(9);
+        assert_eq!(ids_de_grupos(&m), [0]);
+        assert_eq!(grupos_de_tabs(&m), [None]);
+    }
+
+    #[test]
+    fn asigna_pestana_a_un_grupo() {
+        let mut m = gestor(2);
+        let g = m.create_group(0);
+        m.assign_group(1, g);
+        m.assign_group(9, g);
+        assert_eq!(grupos_de_tabs(&m), [Some(g), Some(g)]);
+    }
+
+    #[test]
+    fn mover_la_ultima_pestana_deja_el_grupo_anterior_vacio() {
+        let mut m = gestor(2);
+        let a = m.create_group(0);
+        let b = m.create_group(1);
+        // Comportamiento actual; ver informe
+        m.assign_group(0, b);
+        assert_eq!(ids_de_grupos(&m), [a, b]);
+    }
+
+    #[test]
+    fn desagrupar_borra_los_grupos_sin_pestanas() {
+        let mut m = gestor(2);
+        let g = m.create_group(0);
+        m.assign_group(1, g);
+        m.ungroup(0);
+        assert_eq!(grupos_de_tabs(&m), [None, Some(g)]);
+        assert_eq!(ids_de_grupos(&m), [g]);
+        m.ungroup(1);
+        assert!(m.groups.is_empty());
+    }
+
+    #[test]
+    fn colapsa_y_expande_un_grupo() {
+        let mut m = gestor(1);
+        let g = m.create_group(0);
+        m.toggle_group(g);
+        assert!(m.group(g).unwrap().collapsed);
+        m.toggle_group(g);
+        m.toggle_group(99);
+        assert!(!m.group(g).unwrap().collapsed);
+    }
+
+    #[test]
+    fn deshacer_grupo_suelta_sus_pestanas() {
+        let mut m = gestor(3);
+        let a = m.create_group(0);
+        m.assign_group(1, a);
+        let b = m.create_group(2);
+        m.delete_group(a);
+        assert_eq!(grupos_de_tabs(&m), [None, None, Some(b)]);
+        assert_eq!(ids_de_grupos(&m), [b]);
+    }
+
+    #[test]
+    fn el_nombre_de_grupo_puede_repetirse_tras_borrar() {
+        let mut m = gestor(3);
+        let a = m.create_group(0);
+        m.create_group(1);
+        m.delete_group(a);
+        let c = m.create_group(2);
+        assert_eq!(c, 2);
+        // Comportamiento actual; ver informe
+        let nombres: Vec<&str> = m.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(nombres, ["Grupo 2", "Grupo 2"]);
+    }
+
+    #[test]
+    fn instantanea_excluye_las_pestanas_de_incognito() {
+        let mut m = gestor(3);
+        let g = m.create_group(2);
+        m.tabs[1].private = true;
+        assert_eq!(
+            m.snapshot(),
+            [
+                ("https://0.com".to_owned(), "T0".to_owned(), None),
+                ("https://2.com".to_owned(), "T2".to_owned(), Some(g)),
+            ]
+        );
+    }
+
+    #[test]
+    fn indice_activo_de_la_instantanea_descuenta_incognito() {
+        let mut m = gestor(3);
+        m.tabs[0].private = true;
+        m.active = 2;
+        assert_eq!(m.active_snapshot_index(), 1);
+        m.active = 0;
+        assert_eq!(m.active_snapshot_index(), 0);
+        assert_eq!(TabManager::default().active_snapshot_index(), 0);
+    }
+
+    #[test]
+    fn restaurar_grupos_ajusta_el_contador_de_ids() {
+        let mut origen = gestor(2);
+        origen.create_group(0);
+        let b = origen.create_group(1);
+        origen.toggle_group(b);
+        origen.delete_group(0);
+
+        let mut m = gestor(1);
+        m.restore_groups(origen.groups_snapshot());
+        assert_eq!(ids_de_grupos(&m), [b]);
+        assert!(m.group(b).unwrap().collapsed);
+        assert_eq!(m.create_group(0), b + 1);
+    }
+
+    #[test]
+    fn restaurar_sin_grupos_empieza_en_cero() {
+        let mut m = gestor(1);
+        m.create_group(0);
+        m.restore_groups(Vec::new());
+        assert!(m.groups.is_empty());
+        assert_eq!(m.create_group(0), 0);
     }
 }

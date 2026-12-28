@@ -12,6 +12,12 @@ pub struct Bookmark {
     pub folder: Option<i64>,
 }
 
+/// Pestaña guardada en la sesión: (url, título, group_id).
+pub type SessionTab = (String, String, Option<u32>);
+
+/// Sesión cargada: pestañas guardadas e índice de la activa.
+pub type SessionData = (Vec<SessionTab>, usize);
+
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -98,6 +104,11 @@ impl Storage {
         let _ = std::fs::create_dir_all(&dir);
         let conn = Connection::open(format!("{dir}\\ascua.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::from_connection(conn)
+    }
+
+    /// Crea el esquema (si falta) sobre una conexión ya abierta.
+    fn from_connection(conn: Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS session_tabs (
                 id        INTEGER PRIMARY KEY,
@@ -142,6 +153,12 @@ impl Storage {
         // Migración para DBs previas a los grupos: añade la columna si falta.
         let _ = conn.execute("ALTER TABLE session_tabs ADD COLUMN group_id INTEGER", []);
         Ok(Self { conn })
+    }
+
+    /// Base de datos en memoria, solo para tests.
+    #[cfg(test)]
+    fn in_memory() -> rusqlite::Result<Self> {
+        Self::from_connection(Connection::open_in_memory()?)
     }
 
     /// Hosts con el adblock desactivado (whitelist).
@@ -391,7 +408,7 @@ impl Storage {
     }
 
     /// Devuelve (tabs como (url, título, group_id), índice activo). Vacío si no hay sesión.
-    pub fn load_session(&self) -> rusqlite::Result<(Vec<(String, String, Option<u32>)>, usize)> {
+    pub fn load_session(&self) -> rusqlite::Result<SessionData> {
         let mut stmt = self.conn.prepare(
             "SELECT url, title, is_active, group_id FROM session_tabs ORDER BY position",
         )?;
@@ -532,5 +549,421 @@ mod tests {
             normalize_legacy_url("https://example.com/kaze://newtab".into()),
             "https://example.com/kaze://newtab"
         );
+    }
+
+    fn db() -> Storage {
+        Storage::in_memory().unwrap()
+    }
+
+    fn par(url: &str, titulo: &str) -> (String, String) {
+        (url.to_owned(), titulo.to_owned())
+    }
+
+    /// Fija la fecha de una visita para que el orden no dependa del reloj.
+    fn fechar_visita(s: &Storage, url: &str, epoch: i64) {
+        s.conn
+            .execute(
+                "UPDATE history SET last_visit_at = ?2 WHERE url = ?1",
+                params![url, epoch],
+            )
+            .unwrap();
+    }
+
+    fn contar_visitas(s: &Storage, url: &str) -> i64 {
+        s.conn
+            .query_row(
+                "SELECT visit_count FROM history WHERE url = ?1",
+                params![url],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn grupo(id: u32, name: &str, color: [u8; 3], collapsed: bool) -> TabGroup {
+        TabGroup {
+            id,
+            name: name.to_owned(),
+            color,
+            collapsed,
+        }
+    }
+
+    #[test]
+    fn anade_y_busca_marcador_por_url() {
+        let s = db();
+        assert_eq!(s.bookmark_id("https://a.com"), None);
+        s.add_bookmark("https://a.com", "A", None).unwrap();
+        let lista = s.list_bookmarks();
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].url, "https://a.com");
+        assert_eq!(lista[0].title, "A");
+        assert_eq!(lista[0].folder, None);
+        assert_eq!(s.bookmark_id("https://a.com"), Some(lista[0].id));
+    }
+
+    #[test]
+    fn lista_marcadores_recientes_primero() {
+        let s = db();
+        for (url, fecha) in [
+            ("https://b.com", 200),
+            ("https://a.com", 100),
+            ("https://c.com", 300),
+        ] {
+            s.add_bookmark(url, "", None).unwrap();
+            s.conn
+                .execute(
+                    "UPDATE bookmarks SET created_at = ?2 WHERE url = ?1",
+                    params![url, fecha],
+                )
+                .unwrap();
+        }
+        let urls: Vec<String> = s.list_bookmarks().into_iter().map(|b| b.url).collect();
+        assert_eq!(urls, ["https://c.com", "https://b.com", "https://a.com"]);
+    }
+
+    #[test]
+    fn mueve_marcador_a_carpeta_y_a_la_raiz() {
+        let s = db();
+        let carpeta = s.add_folder("Trabajo").unwrap();
+        s.add_bookmark("https://a.com", "A", None).unwrap();
+        let id = s.bookmark_id("https://a.com").unwrap();
+        s.move_bookmark(id, Some(carpeta)).unwrap();
+        assert_eq!(s.list_bookmarks()[0].folder, Some(carpeta));
+        s.move_bookmark(id, None).unwrap();
+        assert_eq!(s.list_bookmarks()[0].folder, None);
+    }
+
+    #[test]
+    fn carpeta_inexistente_se_rechaza() {
+        // SQLite empaquetado trae las claves foráneas activadas.
+        let s = db();
+        assert!(s.add_bookmark("https://a.com", "A", Some(999)).is_err());
+        assert!(s.list_bookmarks().is_empty());
+    }
+
+    #[test]
+    fn borra_marcador_por_id() {
+        let s = db();
+        s.add_bookmark("https://a.com", "A", None).unwrap();
+        s.add_bookmark("https://b.com", "B", None).unwrap();
+        s.remove_bookmark(s.bookmark_id("https://a.com").unwrap())
+            .unwrap();
+        assert_eq!(s.bookmark_id("https://a.com"), None);
+        assert!(s.bookmark_id("https://b.com").is_some());
+    }
+
+    #[test]
+    fn borrar_por_url_elimina_tambien_los_duplicados() {
+        let s = db();
+        // Comportamiento actual; ver informe
+        s.add_bookmark("https://a.com", "A", None).unwrap();
+        s.add_bookmark("https://a.com", "A otra vez", None).unwrap();
+        s.add_bookmark("https://b.com", "B", None).unwrap();
+        assert_eq!(s.list_bookmarks().len(), 3);
+        s.remove_bookmark_by_url("https://a.com").unwrap();
+        let lista = s.list_bookmarks();
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].url, "https://b.com");
+    }
+
+    #[test]
+    fn crea_renombra_y_lista_carpetas_por_nombre() {
+        let s = db();
+        let z = s.add_folder("Zeta").unwrap();
+        let m = s.add_folder("Media").unwrap();
+        assert_eq!(
+            s.list_folders(),
+            [(m, "Media".to_owned()), (z, "Zeta".to_owned())]
+        );
+        s.rename_folder(z, "Alfa").unwrap();
+        assert_eq!(
+            s.list_folders(),
+            [(z, "Alfa".to_owned()), (m, "Media".to_owned())]
+        );
+    }
+
+    #[test]
+    fn borrar_carpeta_pasa_sus_marcadores_a_la_raiz() {
+        let s = db();
+        let borrada = s.add_folder("Borrada").unwrap();
+        let otra = s.add_folder("Otra").unwrap();
+        s.add_bookmark("https://a.com", "A", Some(borrada)).unwrap();
+        s.add_bookmark("https://b.com", "B", Some(otra)).unwrap();
+        s.remove_folder(borrada).unwrap();
+        assert_eq!(s.list_folders(), [(otra, "Otra".to_owned())]);
+        let lista = s.list_bookmarks();
+        assert_eq!(lista.len(), 2);
+        for b in lista {
+            let esperada = (b.url == "https://b.com").then_some(otra);
+            assert_eq!(b.folder, esperada);
+        }
+    }
+
+    #[test]
+    fn visita_repetida_incrementa_el_contador_sin_duplicar() {
+        let s = db();
+        s.record_visit("https://a.com", "A").unwrap();
+        assert_eq!(contar_visitas(&s, "https://a.com"), 1);
+        s.record_visit("https://a.com", "A nueva").unwrap();
+        s.record_visit("https://a.com", "").unwrap();
+        assert_eq!(contar_visitas(&s, "https://a.com"), 3);
+        // El título vacío no pisa el anterior.
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "A nueva")]);
+    }
+
+    #[test]
+    fn actualiza_titulo_ignorando_los_vacios() {
+        let s = db();
+        s.record_visit("https://a.com", "A").unwrap();
+        s.update_title("https://a.com", "   ").unwrap();
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "A")]);
+        s.update_title("https://a.com", "Nuevo").unwrap();
+        s.update_title("https://no-visitada.com", "X").unwrap();
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "Nuevo")]);
+    }
+
+    #[test]
+    fn visita_con_titulo_en_blanco_pisa_el_anterior() {
+        let s = db();
+        s.record_visit("https://a.com", "A").unwrap();
+        // Comportamiento actual; ver informe
+        s.record_visit("https://a.com", "   ").unwrap();
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "   ")]);
+    }
+
+    #[test]
+    fn historial_ordena_por_ultima_visita_filtra_y_limita() {
+        let s = db();
+        for (url, titulo, fecha) in [
+            ("https://uno.com", "Primero", 100),
+            ("https://dos.com", "Segundo", 300),
+            ("https://tres.com", "Tercero", 200),
+        ] {
+            s.record_visit(url, titulo).unwrap();
+            fechar_visita(&s, url, fecha);
+        }
+        assert_eq!(
+            s.history_list("", 2),
+            [
+                par("https://dos.com", "Segundo"),
+                par("https://tres.com", "Tercero")
+            ]
+        );
+        // Filtra por título o por url.
+        assert_eq!(
+            s.history_list("Primero", 10),
+            [par("https://uno.com", "Primero")]
+        );
+        assert_eq!(
+            s.history_list("tres", 10),
+            [par("https://tres.com", "Tercero")]
+        );
+        assert!(s.history_list("nada", 10).is_empty());
+    }
+
+    #[test]
+    fn autocompletado_prioriza_prefijos_de_url() {
+        let s = db();
+        let dia = 86_400;
+        // Solo coincide por título, con muchas visitas.
+        for _ in 0..50 {
+            s.record_visit("https://otro.com", "rust").unwrap();
+        }
+        s.record_visit("https://www.rust-lang.org", "").unwrap();
+        s.record_visit("https://rustup.rs", "").unwrap();
+        s.record_visit("rust.local", "").unwrap();
+        fechar_visita(&s, "https://www.rust-lang.org", 100 * dia);
+        fechar_visita(&s, "https://rustup.rs", 105 * dia);
+        fechar_visita(&s, "rust.local", 101 * dia);
+        fechar_visita(&s, "https://otro.com", 100 * dia);
+        let urls: Vec<String> = s
+            .autocomplete("rust", 10)
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://rustup.rs",
+                "rust.local",
+                "https://www.rust-lang.org",
+                "https://otro.com"
+            ]
+        );
+        assert_eq!(s.autocomplete("rust", 2).len(), 2);
+        assert!(s.autocomplete("nada", 10).is_empty());
+    }
+
+    #[test]
+    fn autocompletado_puntua_visitas_y_recencia() {
+        let s = db();
+        let dia = 86_400;
+        // Puntuación: visitas * 2 + día de la última visita.
+        for _ in 0..3 {
+            s.record_visit("https://pag-frecuente.com", "").unwrap();
+        }
+        s.record_visit("https://pag-reciente.com", "").unwrap();
+        fechar_visita(&s, "https://pag-frecuente.com", 100 * dia);
+        fechar_visita(&s, "https://pag-reciente.com", 103 * dia);
+        assert_eq!(s.autocomplete("pag", 1)[0].0, "https://pag-frecuente.com");
+        fechar_visita(&s, "https://pag-reciente.com", 105 * dia);
+        assert_eq!(s.autocomplete("pag", 1)[0].0, "https://pag-reciente.com");
+    }
+
+    #[test]
+    fn autocompletado_no_trata_http_sin_s_como_prefijo() {
+        let s = db();
+        s.record_visit("http://abc.com", "").unwrap();
+        s.record_visit("https://abc.org", "").unwrap();
+        fechar_visita(&s, "http://abc.com", 200 * 86_400);
+        fechar_visita(&s, "https://abc.org", 100 * 86_400);
+        // Comportamiento actual; ver informe
+        assert_eq!(s.autocomplete("abc", 10)[0].0, "https://abc.org");
+    }
+
+    #[test]
+    fn comodines_de_like_no_se_escapan() {
+        let s = db();
+        s.record_visit("https://a.com", "A").unwrap();
+        // Comportamiento actual; ver informe
+        assert_eq!(s.autocomplete("%", 10).len(), 1);
+        assert_eq!(s.autocomplete("_", 10).len(), 1);
+        assert_eq!(s.history_list("a_com", 10).len(), 1);
+    }
+
+    #[test]
+    fn sesion_ida_y_vuelta_con_activa_y_grupos() {
+        let mut s = db();
+        let tabs = vec![
+            ("https://a.com".to_owned(), "A".to_owned(), None),
+            ("https://b.com".to_owned(), "B".to_owned(), Some(3)),
+            ("https://c.com".to_owned(), "C".to_owned(), Some(0)),
+        ];
+        s.save_session(&tabs, 1, &[]).unwrap();
+        assert_eq!(s.load_session().unwrap(), (tabs, 1));
+    }
+
+    #[test]
+    fn guardar_sesion_reemplaza_la_anterior() {
+        let mut s = db();
+        let vieja = vec![
+            ("https://a.com".to_owned(), "A".to_owned(), Some(1)),
+            ("https://b.com".to_owned(), "B".to_owned(), None),
+        ];
+        s.save_session(&vieja, 1, &[grupo(1, "Viejo", [1, 2, 3], false)])
+            .unwrap();
+        let nueva = vec![("https://c.com".to_owned(), "C".to_owned(), None)];
+        s.save_session(&nueva, 0, &[]).unwrap();
+        assert_eq!(s.load_session().unwrap(), (nueva, 0));
+        assert!(s.load_groups().is_empty());
+    }
+
+    #[test]
+    fn sesion_vacia_o_indice_fuera_de_rango() {
+        let mut s = db();
+        assert_eq!(s.load_session().unwrap(), (Vec::new(), 0));
+        let tabs = vec![("https://a.com".to_owned(), String::new(), None)];
+        s.save_session(&tabs, 7, &[]).unwrap();
+        assert_eq!(s.load_session().unwrap(), (tabs, 0));
+    }
+
+    #[test]
+    fn carga_grupos_ordenados_por_id() {
+        let mut s = db();
+        let grupos = [
+            grupo(5, "Cinco", [0x00, 0x0a, 0xff], true),
+            grupo(0, "Cero", [0x7c, 0x3a, 0xed], false),
+        ];
+        s.save_session(&[], 0, &grupos).unwrap();
+        let leidos: Vec<_> = s
+            .load_groups()
+            .into_iter()
+            .map(|g| (g.id, g.name, g.color, g.collapsed))
+            .collect();
+        assert_eq!(
+            leidos,
+            [
+                (0, "Cero".to_owned(), [0x7c, 0x3a, 0xed], false),
+                (5, "Cinco".to_owned(), [0x00, 0x0a, 0xff], true),
+            ]
+        );
+    }
+
+    #[test]
+    fn sesion_guardada_con_urls_antiguas_se_normaliza() {
+        let mut s = db();
+        let tabs = vec![
+            ("kaze://newtab".to_owned(), String::new(), None),
+            ("kaze://private".to_owned(), String::new(), None),
+        ];
+        s.save_session(&tabs, 0, &[]).unwrap();
+        let urls: Vec<String> = s
+            .load_session()
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|t| t.0)
+            .collect();
+        assert_eq!(urls, ["ascua://newtab", "ascua://private"]);
+    }
+
+    #[test]
+    fn esquema_antiguo_recibe_la_columna_de_grupo() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_tabs (
+                id        INTEGER PRIMARY KEY,
+                position  INTEGER NOT NULL,
+                url       TEXT NOT NULL,
+                title     TEXT NOT NULL DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO session_tabs (position, url, title, is_active)
+            VALUES (0, 'https://a.com', 'A', 1);",
+        )
+        .unwrap();
+        let s = Storage::from_connection(conn).unwrap();
+        assert_eq!(
+            s.load_session().unwrap(),
+            (vec![("https://a.com".to_owned(), "A".to_owned(), None)], 0)
+        );
+    }
+
+    #[test]
+    fn lista_blanca_de_adblock_se_activa_y_desactiva() {
+        let s = db();
+        assert!(s.load_adblock_whitelist().is_empty());
+        s.set_site_adblock_off("a.com", true).unwrap();
+        s.set_site_adblock_off("a.com", true).unwrap();
+        s.set_site_adblock_off("b.com", true).unwrap();
+        s.set_site_adblock_off("b.com", false).unwrap();
+        let lista = s.load_adblock_whitelist();
+        assert_eq!(lista.len(), 1);
+        assert!(lista.contains("a.com"));
+    }
+
+    #[test]
+    fn color_hex_valido_con_y_sin_almohadilla() {
+        assert_eq!(parse_hex_color("7c3aed"), [0x7c, 0x3a, 0xed]);
+        assert_eq!(parse_hex_color("#7C3AED"), [0x7c, 0x3a, 0xed]);
+        assert_eq!(parse_hex_color("##000102"), [0, 1, 2]);
+        // Sobran caracteres: se ignoran.
+        assert_eq!(parse_hex_color("11223344"), [0x11, 0x22, 0x33]);
+    }
+
+    #[test]
+    fn color_hex_corto_usa_el_color_por_defecto() {
+        let defecto = [0x7a, 0xa2, 0xf7];
+        assert_eq!(parse_hex_color(""), defecto);
+        assert_eq!(parse_hex_color("fff"), defecto);
+        assert_eq!(parse_hex_color("#12345"), defecto);
+    }
+
+    #[test]
+    fn color_hex_con_caracteres_invalidos_da_ceros() {
+        // Comportamiento actual; ver informe
+        assert_eq!(parse_hex_color("zzzzzz"), [0, 0, 0]);
+        assert_eq!(parse_hex_color("ffzz10"), [0xff, 0, 0x10]);
+        assert_eq!(parse_hex_color("ééé"), [0, 0, 0]);
     }
 }
