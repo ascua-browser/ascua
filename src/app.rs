@@ -10,6 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock::Adblock;
 use crate::engine::{self, Accel, Engine};
+use crate::settings::{EnvOverrides, Key, Settings};
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
 use crate::ui::theme::BRAND_BG;
@@ -49,6 +50,13 @@ pub(crate) struct AscuaApp {
     pub(crate) group_menu: Option<u32>,
     pub(crate) show_menu: bool,
     pub(crate) show_site_info: bool,
+    pub(crate) show_settings: bool,
+    /// Ajustes guardados por el usuario.
+    pub(crate) settings: Settings,
+    /// Variables de entorno que pisan ajustes, leídas al arrancar.
+    pub(crate) env: EnvOverrides,
+    /// Límite de procesos con el que arrancó (cambiarlo exige reiniciar).
+    pub(crate) renderer_limit: String,
     pub(crate) perm_remember: bool,
     pub(crate) hover_hint: String,
     /// Hueco libre a la derecha del botón "+", donde se dibuja la ayuda.
@@ -135,6 +143,11 @@ impl AscuaApp {
                     self.current_scale = target;
                     self.tabs.set_rasterization_scale(target);
                 }
+            } else if self.current_scale != 0.0 {
+                // Se acaba de desactivar: volver a la escala nítida.
+                self.current_scale = 0.0;
+                self.tabs
+                    .set_rasterization_scale(ui.ctx().pixels_per_point() as f64);
             }
         }
         engine::phase(4);
@@ -168,8 +181,11 @@ impl AscuaApp {
         // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
         // en el flujo llenando el área de contenido, con el WebView oculto — así
         // nunca los tapa nada y el tabstrip/toolbar siguen operativos.
-        let overlay_open =
-            self.show_menu || self.show_history || self.show_bookmarks || self.show_site_info;
+        let overlay_open = self.show_menu
+            || self.show_history
+            || self.show_bookmarks
+            || self.show_site_info
+            || self.show_settings;
         if overlay_open {
             engine::phase(11);
             self.draw_overlay(ui, &mut pending);
@@ -247,24 +263,6 @@ impl AscuaApp {
         self.initialized = true;
         engine::start_watchdog();
         engine::log("arranque");
-        // Suspender pestañas inactivas tras N segundos (env ASCUA_SUSPEND_SECS,
-        // por defecto 5 min). Es la palanca real de RAM: lo que no miras, no gasta.
-        let secs = std::env::var("ASCUA_SUSPEND_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(300);
-        self.suspend_after = Duration::from_secs(secs.max(2));
-        // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
-        // está baja y se relaja cuando sobra. ASCUA_ADAPTIVE=0 lo desactiva.
-        self.adaptive = std::env::var("ASCUA_ADAPTIVE")
-            .map(|v| v != "0")
-            .unwrap_or(true);
-        // Calidad adaptativa: baja la escala de rasterización bajo presión de RAM.
-        // Palanca menor (memoria de GPU), off por defecto para no perder nitidez;
-        // ASCUA_ADAPTIVE_QUALITY=1 la activa.
-        self.adaptive_quality = std::env::var("ASCUA_ADAPTIVE_QUALITY")
-            .map(|v| v != "0")
-            .unwrap_or(false);
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -274,14 +272,24 @@ impl AscuaApp {
             Ok(s) => self.storage = Some(s),
             Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
         }
+        // Cada ajuste: variable de entorno si está definida, si no lo guardado,
+        // si no el valor por defecto (ver settings.rs).
+        self.settings = self
+            .storage
+            .as_ref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        self.env = EnvOverrides::read();
+        self.renderer_limit = self.env.renderer_limit(&self.settings);
         let whitelist = self
             .storage
             .as_ref()
             .map(|s| s.load_adblock_whitelist())
             .unwrap_or_default();
         self.adblock = Some(Adblock::new(whitelist));
+        self.apply_settings();
 
-        match Engine::new(hwnd) {
+        match self.new_engine(hwnd) {
             Ok(mut engine) => {
                 self.accel_rx = engine.take_accel_rx();
                 self.engine = Some(engine);
@@ -325,6 +333,76 @@ impl AscuaApp {
         if let Some(tab) = self.tabs.active_tab() {
             self.url_input = display_url(&tab.url);
         }
+        // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
+        // info abre ese panel una sola vez al arrancar (para revisarlo sin clics).
+        // Cualquier otro valor se ignora.
+        if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
+            self.open_panel(&panel);
+        }
+    }
+
+    fn open_panel(&mut self, name: &str) {
+        match name {
+            "menu" => self.show_menu = true,
+            "historial" => self.show_history = true,
+            "marcadores" => self.show_bookmarks = true,
+            "ajustes" => self.show_settings = true,
+            "info" => self.show_site_info = true,
+            _ => {}
+        }
+    }
+
+    fn new_engine(&self, hwnd: HWND) -> Result<Engine, webview2_com::Error> {
+        let template = self.settings.search_template();
+        engine::log(&format!("buscador: {template}"));
+        Engine::new(hwnd, &self.renderer_limit, template)
+    }
+
+    /// Aplica en caliente los ajustes vigentes.
+    fn apply_settings(&mut self) {
+        self.suspend_after = Duration::from_secs(self.env.suspend_secs(&self.settings));
+        self.adaptive = self.env.adaptive_suspend(&self.settings);
+        self.adaptive_quality = self.env.adaptive_quality(&self.settings);
+        // Recalcular el umbral y la escala en el próximo frame.
+        self.last_mem_check = None;
+        if let Some(ab) = &self.adblock {
+            ab.set_youtube_adblock(self.settings.youtube_adblock);
+        }
+    }
+
+    /// Guarda los ajustes que han cambiado y los aplica.
+    pub(crate) fn commit_settings(&mut self, new: Settings, changed: &[Key]) {
+        let template_changed = new.search_template() != self.settings.search_template();
+        self.settings = new;
+        if let Some(storage) = &self.storage {
+            let failed = changed
+                .iter()
+                .filter(|&&key| self.settings.save(storage, key).is_err())
+                .count();
+            if failed > 0 {
+                self.set_notice("No se pudo guardar el ajuste");
+            }
+        }
+        self.apply_settings();
+        if template_changed {
+            let template = self.settings.search_template();
+            engine::log(&format!("buscador: {template}"));
+            if let Some(engine) = &self.engine {
+                engine.set_search_template(template);
+            }
+            self.tabs.update_internal_pages(template);
+        }
+    }
+
+    pub(crate) fn toggle_settings(&mut self) {
+        let open = !self.show_settings;
+        self.close_overlays();
+        self.show_settings = open;
+        if open && let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
     }
 
     /// Atajos que llegaron desde dentro del WebView (AcceleratorKeyPressed).
@@ -349,6 +427,7 @@ impl AscuaApp {
                 Accel::History => self.toggle_history(),
                 Accel::Bookmark => pending.push(Action::ToggleBookmark),
                 Accel::Bookmarks => self.toggle_bookmarks(),
+                Accel::Settings => self.toggle_settings(),
                 Accel::Reload => pending.push(Action::Reload),
                 Accel::Back => pending.push(Action::Back),
                 Accel::Forward => pending.push(Action::Forward),
@@ -409,6 +488,7 @@ impl AscuaApp {
         self.show_history = !self.show_history;
         if self.show_history {
             self.show_bookmarks = false;
+            self.show_settings = false;
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -421,6 +501,7 @@ impl AscuaApp {
         self.show_bookmarks = !self.show_bookmarks;
         if self.show_bookmarks {
             self.show_history = false;
+            self.show_settings = false;
             if let Some(hwnd) = self.hwnd {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
@@ -676,7 +757,7 @@ impl AscuaApp {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
             return;
         };
-        match Engine::new(hwnd) {
+        match self.new_engine(hwnd) {
             Ok(mut engine) => {
                 self.accel_rx = engine.take_accel_rx();
                 self.engine = Some(engine);
@@ -696,7 +777,7 @@ impl AscuaApp {
         let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) else {
             return;
         };
-        let Some(url) = url_from_input(&self.url_input) else {
+        let Some(url) = url_from_input(&self.url_input, self.settings.search_template()) else {
             return;
         };
         engine::navigate(&wv.core, &url);

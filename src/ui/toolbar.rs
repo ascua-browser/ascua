@@ -217,6 +217,7 @@ impl AscuaApp {
             }
             if r.clicked() {
                 self.show_menu = !self.show_menu;
+                self.show_settings = false;
                 self.show_history = false;
                 self.show_bookmarks = false;
             }
@@ -249,6 +250,7 @@ impl AscuaApp {
                 self.show_menu = false;
                 self.show_history = false;
                 self.show_bookmarks = false;
+                self.show_settings = false;
             }
             let _ = sec_hint;
 

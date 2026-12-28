@@ -4,7 +4,8 @@ use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::storage;
 use crate::ui::theme::{
-    BRAND_ACCENT, BRAND_BG, BRAND_HOT, SURFACE_OVERLAY, TEXT_PRIVATE, TEXT_SOFT, focus_ring,
+    BRAND_ACCENT, BRAND_HOT, SURFACE_OVERLAY, SURFACE_RAISED, TEXT_PRIVATE, TEXT_SOFT,
+    field_outline,
 };
 use crate::util::{short_host, suspended_summary};
 
@@ -30,7 +31,13 @@ impl AscuaApp {
                         } else if self.show_bookmarks {
                             self.overlay_bookmarks(ui, pending);
                         } else if self.show_site_info {
-                            self.overlay_site_info(ui, pending);
+                            // La columna centra; este panel se lee alineado a la
+                            // izquierda, como historial y marcadores.
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                self.overlay_site_info(ui, pending);
+                            });
+                        } else if self.show_settings {
+                            self.overlay_settings(ui);
                         }
                     });
                 });
@@ -46,6 +53,7 @@ impl AscuaApp {
         self.show_history = false;
         self.show_bookmarks = false;
         self.show_site_info = false;
+        self.show_settings = false;
     }
 
     /// Panel de información del sitio (candado): seguridad + permisos + cookies.
@@ -163,7 +171,7 @@ impl AscuaApp {
     }
 
     /// Cabecera de un overlay: título grande + botón cerrar. Devuelve true si se cerró.
-    fn overlay_header(ui: &mut egui::Ui, title: &str) -> bool {
+    pub(crate) fn overlay_header(ui: &mut egui::Ui, title: &str) -> bool {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.heading(egui::RichText::new(title).size(26.0).strong());
@@ -189,11 +197,11 @@ impl AscuaApp {
         let item = |ui: &mut egui::Ui, label: &str| -> bool {
             ui.add_sized(
                 [ui.available_width(), 40.0],
-                egui::Button::new(egui::RichText::new(label).size(15.0)).fill(BRAND_BG),
+                egui::Button::new(egui::RichText::new(label).size(15.0)).fill(SURFACE_RAISED),
             )
             .clicked()
         };
-        if item(ui, "＋   Nueva pestaña") {
+        if item(ui, "+   Nueva pestaña") {
             pending.push(Action::NewTab);
             self.show_menu = false;
         }
@@ -209,6 +217,9 @@ impl AscuaApp {
         if item(ui, "🕘   Historial") {
             self.show_menu = false;
             self.show_history = true;
+        }
+        if item(ui, "⚙   Ajustes") {
+            self.toggle_settings();
         }
         ui.add_space(8.0);
         if item(ui, "↗   Abrir esta página en Brave") {
@@ -235,7 +246,7 @@ impl AscuaApp {
                 .desired_width(ui.available_width())
                 .hint_text("Buscar en el historial…"),
         );
-        focus_ring(ui, &search);
+        field_outline(ui, &search);
         ui.add_space(12.0);
         let rows = self
             .storage
@@ -291,7 +302,7 @@ impl AscuaApp {
             .unwrap_or_default();
 
         ui.horizontal(|ui| {
-            if ui.button("＋ Nueva carpeta").clicked() {
+            if ui.button("+  Nueva carpeta").clicked() {
                 self.adding_folder = true;
                 self.folder_name_buf.clear();
             }
@@ -304,7 +315,7 @@ impl AscuaApp {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_buf).desired_width(220.0),
                 );
-                focus_ring(ui, &resp);
+                field_outline(ui, &resp);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("Crear").clicked() || enter)
                     && !self.folder_name_buf.trim().is_empty()
@@ -354,7 +365,7 @@ impl AscuaApp {
                                 egui::TextEdit::singleline(&mut self.folder_name_buf)
                                     .desired_width(200.0),
                             );
-                            focus_ring(ui, &resp);
+                            field_outline(ui, &resp);
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if ui.button("OK").clicked() || enter {

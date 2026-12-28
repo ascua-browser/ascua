@@ -6,6 +6,7 @@
 mod adblock;
 mod app;
 mod engine;
+mod settings;
 mod storage;
 mod tabs;
 mod ui;

@@ -15,16 +15,15 @@ pub(crate) fn display_url(url: &str) -> String {
     }
 }
 
-/// Prefijo de la URL de búsqueda; la consulta codificada va detrás.
-const SEARCH_URL_PREFIX: &str = "https://duckduckgo.com/?q=";
-
 /// Decide si el texto de la barra es una URL o una búsqueda y devuelve la URL
 /// final. None si no hay nada que navegar.
 ///
 /// Con `://` se respeta tal cual; con espacios, o `@` en la autoridad, es una
 /// búsqueda; localhost, las IP literales y `host:puerto` sin punto van por http;
 /// lo que parece un dominio, por https; el resto se busca.
-pub(crate) fn url_from_input(input: &str) -> Option<String> {
+///
+/// `search_template` es la URL del buscador, con `%s` donde va la consulta.
+pub(crate) fn url_from_input(input: &str, search_template: &str) -> Option<String> {
     let text = input.trim();
     if text.is_empty() {
         return None;
@@ -33,13 +32,13 @@ pub(crate) fn url_from_input(input: &str) -> Option<String> {
         return Some(text.to_owned());
     }
     if text.contains(char::is_whitespace) {
-        return Some(search_url(text));
+        return Some(search_url(search_template, text));
     }
     // La autoridad (host y puerto) acaba donde empieza la ruta, consulta o fragmento.
     let authority = &text[..text.find(['/', '?', '#']).unwrap_or(text.len())];
     // Con `@` son correos o `mailto:`; en la ruta (`/@canal`) no cuenta.
     if authority.contains('@') {
-        return Some(search_url(text));
+        return Some(search_url(search_template, text));
     }
     let (host, port) = split_port(authority);
     Some(
@@ -52,7 +51,7 @@ pub(crate) fn url_from_input(input: &str) -> Option<String> {
         } else if looks_like_domain(host) {
             format!("https://{text}")
         } else {
-            search_url(text)
+            search_url(search_template, text)
         },
     )
 }
@@ -119,8 +118,8 @@ fn looks_like_domain(host: &str) -> bool {
     punycode || (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
-fn search_url(query: &str) -> String {
-    format!("{SEARCH_URL_PREFIX}{}", encode_query(query))
+fn search_url(template: &str, query: &str) -> String {
+    template.replacen("%s", &encode_query(query), 1)
 }
 
 /// Codifica un valor de query string: letras, dígitos y `-_.~` se quedan, el
@@ -222,6 +221,47 @@ pub(crate) fn short_host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{
+        BING_TEMPLATE, BRAVE_TEMPLATE, DUCKDUCKGO_TEMPLATE, GOOGLE_TEMPLATE, STARTPAGE_TEMPLATE,
+    };
+
+    /// `url_from_input` con el buscador por defecto.
+    fn buscar(entrada: &str) -> Option<String> {
+        url_from_input(entrada, DUCKDUCKGO_TEMPLATE)
+    }
+
+    #[test]
+    fn url_from_input_usa_la_plantilla_de_cada_buscador() {
+        for (plantilla, esperada) in [
+            (DUCKDUCKGO_TEMPLATE, "https://duckduckgo.com/?q=a+b%26c"),
+            (GOOGLE_TEMPLATE, "https://www.google.com/search?q=a+b%26c"),
+            (BING_TEMPLATE, "https://www.bing.com/search?q=a+b%26c"),
+            (BRAVE_TEMPLATE, "https://search.brave.com/search?q=a+b%26c"),
+            (
+                STARTPAGE_TEMPLATE,
+                "https://www.startpage.com/sp/search?query=a+b%26c",
+            ),
+            (
+                "http://mi.buscador/%s/resultados?l=es",
+                "http://mi.buscador/a+b%26c/resultados?l=es",
+            ),
+        ] {
+            assert_eq!(
+                url_from_input("a b&c", plantilla).as_deref(),
+                Some(esperada)
+            );
+            // Una dirección no pasa por el buscador.
+            assert_eq!(
+                url_from_input("example.com", plantilla).as_deref(),
+                Some("https://example.com")
+            );
+        }
+        // La consulta no puede introducir otro marcador.
+        assert_eq!(
+            url_from_input("100%s", "https://b.es/?q=%s").as_deref(),
+            Some("https://b.es/?q=100%25s")
+        );
+    }
 
     #[test]
     fn resumen_de_suspendidas_concuerda_en_numero() {
@@ -243,16 +283,13 @@ mod tests {
     #[test]
     fn url_from_input_con_esquema_se_respeta() {
         assert_eq!(
-            url_from_input("http://example.com/a?b=1").as_deref(),
+            buscar("http://example.com/a?b=1").as_deref(),
             Some("http://example.com/a?b=1")
         );
-        assert_eq!(
-            url_from_input("ascua://newtab").as_deref(),
-            Some("ascua://newtab")
-        );
+        assert_eq!(buscar("ascua://newtab").as_deref(), Some("ascua://newtab"));
         // Solo se recortan los extremos; los espacios internos se quedan.
         assert_eq!(
-            url_from_input("  https://a.b/c d  ").as_deref(),
+            buscar("  https://a.b/c d  ").as_deref(),
             Some("https://a.b/c d")
         );
     }
@@ -261,7 +298,7 @@ mod tests {
     fn va_a(esquema: &str, entradas: &[&str]) {
         for entrada in entradas {
             assert_eq!(
-                url_from_input(entrada),
+                buscar(entrada),
                 Some(format!("{esquema}{entrada}")),
                 "{entrada}"
             );
@@ -272,8 +309,8 @@ mod tests {
     fn se_busca(entradas: &[&str]) {
         for entrada in entradas {
             assert_eq!(
-                url_from_input(entrada),
-                Some(search_url(entrada)),
+                buscar(entrada),
+                Some(search_url(DUCKDUCKGO_TEMPLATE, entrada)),
                 "{entrada}"
             );
         }
@@ -282,7 +319,7 @@ mod tests {
     #[test]
     fn url_from_input_dominio_sin_esquema() {
         assert_eq!(
-            url_from_input(" example.com ").as_deref(),
+            buscar(" example.com ").as_deref(),
             Some("https://example.com")
         );
         va_a(
@@ -405,29 +442,29 @@ mod tests {
     #[test]
     fn url_from_input_busqueda() {
         assert_eq!(
-            url_from_input("hola mundo").as_deref(),
+            buscar("hola mundo").as_deref(),
             Some("https://duckduckgo.com/?q=hola+mundo")
         );
         assert_eq!(
-            url_from_input("  hola ").as_deref(),
+            buscar("  hola ").as_deref(),
             Some("https://duckduckgo.com/?q=hola")
         );
         // Con pinta de dirección pero con espacios: búsqueda.
         assert_eq!(
-            url_from_input("example.com precios").as_deref(),
+            buscar("example.com precios").as_deref(),
             Some("https://duckduckgo.com/?q=example.com+precios")
         );
         assert_eq!(
-            url_from_input("example.com/ruta con espacio").as_deref(),
+            buscar("example.com/ruta con espacio").as_deref(),
             Some("https://duckduckgo.com/?q=example.com%2Fruta+con+espacio")
         );
         se_busca(&["localhost 3000", "example.com\tx"]);
         assert_eq!(
-            url_from_input("c++ & c#").as_deref(),
+            buscar("c++ & c#").as_deref(),
             Some("https://duckduckgo.com/?q=c%2B%2B+%26+c%23")
         );
         assert_eq!(
-            url_from_input("¿qué?").as_deref(),
+            buscar("¿qué?").as_deref(),
             Some("https://duckduckgo.com/?q=%C2%BFqu%C3%A9%3F")
         );
     }
@@ -448,8 +485,8 @@ mod tests {
 
     #[test]
     fn url_from_input_vacio() {
-        assert_eq!(url_from_input(""), None);
-        assert_eq!(url_from_input("  \t\n "), None);
+        assert_eq!(buscar(""), None);
+        assert_eq!(buscar("  \t\n "), None);
     }
 
     #[test]

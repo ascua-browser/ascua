@@ -172,6 +172,10 @@ impl Storage {
                 title      TEXT NOT NULL DEFAULT '',
                 folder_id  INTEGER REFERENCES bookmark_folders(id) ON DELETE SET NULL,
                 created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );",
         )?;
         // Migración para DBs previas a los grupos: añade la columna si falta.
@@ -181,7 +185,7 @@ impl Storage {
 
     /// Base de datos en memoria, solo para tests.
     #[cfg(test)]
-    fn in_memory() -> rusqlite::Result<Self> {
+    pub(crate) fn in_memory() -> rusqlite::Result<Self> {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
@@ -198,6 +202,27 @@ impl Storage {
             Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
             Err(_) => Default::default(),
         }
+    }
+
+    // ---- Ajustes ----
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     // ---- Marcadores y carpetas ----

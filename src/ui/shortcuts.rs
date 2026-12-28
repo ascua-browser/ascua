@@ -7,6 +7,9 @@ impl AscuaApp {
     pub(crate) fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let n_tabs = self.tabs.tabs.len();
         let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
+            self.toggle_settings();
+        }
         let (bookmark, bookmarks, private) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::D),

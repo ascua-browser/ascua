@@ -205,6 +205,22 @@ pub(crate) fn focus_ring(ui: &egui::Ui, resp: &egui::Response) {
     }
 }
 
+/// Borde de un campo de texto sobre el fondo de los paneles, donde su relleno
+/// casi no se distingue; naranja con el foco (llamar tras añadirlo).
+pub(crate) fn field_outline(ui: &egui::Ui, resp: &egui::Response) {
+    let color = if resp.has_focus() {
+        BRAND_PRIMARY
+    } else {
+        BORDER
+    };
+    ui.painter().rect_stroke(
+        resp.rect,
+        7.0,
+        egui::Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 // ---------- Logos de marca (PNG embebidos) ----------
 
 /// Decodifica un PNG embebido a RGBA cuadrado de `size`px. None si no decodifica.

@@ -475,9 +475,17 @@ pub const NEWTAB_URL: &str = "ascua://newtab";
 /// URL interna de la nueva pestaña privada (incógnito).
 pub const PRIVATE_NEWTAB_URL: &str = "ascua://private";
 
-/// HTML de la nueva pestaña, con logo y Space Grotesk embebidos (base64).
-/// Se construye una vez.
-pub fn newtab_html() -> &'static str {
+/// Plantilla de búsqueda como literal de JavaScript, apta para ir dentro de un
+/// `<script>` (una plantilla personalizada no puede cerrarlo).
+fn js_string(text: &str) -> String {
+    serde_json::to_string(text)
+        .unwrap_or_else(|_| "\"\"".to_owned())
+        .replace('<', "\\u003c")
+}
+
+/// HTML de la nueva pestaña con el buscador vigente. Logo y fuente se embeben
+/// una vez; la plantilla de búsqueda se sustituye en cada petición.
+pub fn newtab_html(search_template: &str) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
     HTML.get_or_init(|| {
         include_str!("../assets/newtab.html")
@@ -487,10 +495,11 @@ pub fn newtab_html() -> &'static str {
                 include_str!("../assets/spacegrotesk.b64").trim(),
             )
     })
+    .replace("__SEARCH__", &js_string(search_template))
 }
 
 /// HTML de la nueva pestaña privada (modo incógnito).
-pub fn private_html() -> &'static str {
+pub fn private_html(search_template: &str) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
     HTML.get_or_init(|| {
         include_str!("../assets/private.html").replace(
@@ -498,6 +507,19 @@ pub fn private_html() -> &'static str {
             include_str!("../assets/spacegrotesk.b64").trim(),
         )
     })
+    .replace("__SEARCH__", &js_string(search_template))
+}
+
+/// Cambia el buscador de una página interna ya abierta, sin recargarla.
+pub fn update_page_search(core: &ICoreWebView2, search_template: &str) {
+    let js = HSTRING::from(format!(
+        "window.ascuaBuscador={};",
+        js_string(search_template)
+    ));
+    let completed = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+    unsafe {
+        let _ = core.ExecuteScript(PCWSTR(js.as_ptr()), &completed);
+    }
 }
 
 /// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
@@ -513,6 +535,7 @@ pub enum Accel {
     History,
     Bookmark,
     Bookmarks,
+    Settings,
     Reload,
     Back,
     Forward,
@@ -529,10 +552,18 @@ pub struct Engine {
     hwnd: HWND,
     accel_tx: Sender<Accel>,
     accel_rx: Option<Receiver<Accel>>,
+    /// Buscador que se inyecta en las páginas internas que se creen.
+    search_template: RefCell<String>,
 }
 
 impl Engine {
-    pub fn new(hwnd: HWND) -> Result<Self, webview2_com::Error> {
+    /// `renderer_limit` es el valor de `--renderer-process-limit`; solo cuenta
+    /// al crear el entorno.
+    pub fn new(
+        hwnd: HWND,
+        renderer_limit: &str,
+        search_template: &str,
+    ) -> Result<Self, webview2_com::Error> {
         let data_dir = format!("{}\\webview2-data", crate::storage::data_dir());
         let data_dir = HSTRING::from(data_dir);
 
@@ -543,11 +574,10 @@ impl Engine {
         // compartan pocos procesos (modelo tipo Firefox) en vez del proceso-por-sitio
         // de Chromium. process-per-site refuerza el compartir; low-end-device-mode
         // recorta memoria de tiles/render.
-        let limit = std::env::var("ASCUA_RENDERER_LIMIT").unwrap_or_else(|_| "4".to_owned());
         let options = CoreWebView2EnvironmentOptions::default();
         unsafe {
             options.set_additional_browser_arguments(format!(
-                "--enable-low-end-device-mode --process-per-site --renderer-process-limit={limit}"
+                "--enable-low-end-device-mode --process-per-site --renderer-process-limit={renderer_limit}"
             ));
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
@@ -578,7 +608,12 @@ impl Engine {
             hwnd,
             accel_tx,
             accel_rx: Some(accel_rx),
+            search_template: RefCell::new(search_template.to_owned()),
         })
+    }
+
+    pub fn set_search_template(&self, template: &str) {
+        template.clone_into(&mut self.search_template.borrow_mut());
     }
 
     /// El app se lleva el receptor una sola vez y lo drena cada frame.
@@ -688,9 +723,9 @@ impl Engine {
         phase(22); // navegación inicial
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {
-                navigate_to_string(&core, newtab_html());
+                navigate_to_string(&core, &newtab_html(&self.search_template.borrow()));
             } else if url == PRIVATE_NEWTAB_URL {
-                navigate_to_string(&core, private_html());
+                navigate_to_string(&core, &private_html(&self.search_template.borrow()));
             } else {
                 navigate(&core, url);
             }
@@ -847,6 +882,7 @@ impl Engine {
                     (true, false, 0x44) => Some(Accel::Bookmark),            // Ctrl+D
                     (true, false, 0x42) if shift => Some(Accel::Bookmarks),  // Ctrl+Shift+B
                     (true, false, 0x52) => Some(Accel::Reload),              // Ctrl+R
+                    (true, false, 0xBC) => Some(Accel::Settings),            // Ctrl+,
                     (false, false, 0x74) => Some(Accel::Reload),             // F5
                     (false, true, 0x25) => Some(Accel::Back),                // Alt+←
                     (false, true, 0x27) => Some(Accel::Forward),             // Alt+→

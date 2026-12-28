@@ -65,13 +65,18 @@
     <button class="go" type="submit" aria-label="Ir">&rsaquo;</button>
   </form>
   <script>
+    // Plantilla del buscador elegido en Ajustes (%s = consulta).
+    window.ascuaBuscador = __SEARCH__;
     document.getElementById('f').addEventListener('submit', function(e){
       e.preventDefault();
       var v = document.getElementById('q').value.trim(); if(!v) return;
       var url;
       if(/^[a-z]+:\/\//i.test(v)) url = v;
       else if(/^[^\s]+\.[^\s]{2,}(\/.*)?$/.test(v) && !v.includes(' ')) url = 'https://' + v;
-      else url = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
+      else {
+        var q = encodeURIComponent(v).replace(/%20/g, '+');
+        url = window.ascuaBuscador.replace('%s', function(){ return q; });
+      }
       location.href = url;
     });
   </script>

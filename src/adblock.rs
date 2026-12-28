@@ -67,6 +67,8 @@ pub struct Adblock {
     engine: Mutex<Option<Engine>>,
     whitelist: RwLock<HashSet<String>>,
     ready: AtomicBool,
+    /// Si se inyectan scriptlets en YouTube (ajuste `youtube_adblock`).
+    youtube: AtomicBool,
 }
 
 impl Adblock {
@@ -90,6 +92,7 @@ impl Adblock {
             engine: Mutex::new(None),
             whitelist: RwLock::new(whitelist),
             ready: AtomicBool::new(false),
+            youtube: AtomicBool::new(true),
         }
     }
 
@@ -223,9 +226,13 @@ impl Adblock {
         if self.host_whitelisted(url) {
             return String::new();
         }
+        let youtube = is_youtube(url);
+        if youtube && !self.youtube.load(Ordering::Relaxed) {
+            return String::new();
+        }
         let mut out = String::new();
         // YouTube: nuestro scriptlet dedicado (adblock-rust no resuelve los de uBO).
-        if is_youtube(url) {
+        if youtube {
             out.push_str(YOUTUBE_SCRIPTLET);
             out.push('\n');
         }
@@ -238,6 +245,11 @@ impl Adblock {
             }
         }
         out
+    }
+
+    /// Activa o desactiva los scriptlets de YouTube; se nota al navegar o recargar.
+    pub fn set_youtube_adblock(&self, on: bool) {
+        self.youtube.store(on, Ordering::Relaxed);
     }
 
     fn host_whitelisted(&self, url: &str) -> bool {
@@ -463,6 +475,17 @@ mod tests {
         assert!(!ab.is_whitelisted("otro.com"));
         ab.set_whitelisted("example.com", false);
         assert!(!ab.is_whitelisted("Example.COM"));
+    }
+
+    #[test]
+    fn sin_scriptlet_de_youtube_si_esta_desactivado() {
+        let ab = Adblock::without_lists(HashSet::new());
+        let url = "https://www.youtube.com/watch?v=x";
+        assert!(ab.scriptlets_for(url).contains(YOUTUBE_SCRIPTLET));
+        ab.set_youtube_adblock(false);
+        assert_eq!(ab.scriptlets_for(url), "");
+        ab.set_youtube_adblock(true);
+        assert!(!ab.scriptlets_for(url).is_empty());
     }
 
     #[test]

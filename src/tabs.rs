@@ -471,6 +471,23 @@ impl TabManager {
         }
     }
 
+    /// Lleva el buscador nuevo a las páginas internas ya abiertas. Las dormidas
+    /// se despiertan (volverán a suspenderse solas).
+    pub fn update_internal_pages(&mut self, search_template: &str) {
+        for tab in &mut self.tabs {
+            if tab.url != engine::NEWTAB_URL && tab.url != engine::PRIVATE_NEWTAB_URL {
+                continue;
+            }
+            let Some(wv) = &tab.live else { continue };
+            if tab.suspended {
+                engine::resume(&wv.core);
+                tab.suspended = false;
+                tab.last_active = Instant::now();
+            }
+            engine::update_page_search(&wv.core, search_template);
+        }
+    }
+
     /// Sincroniza url/título de la tab activa desde el engine.
     pub fn sync_active(&mut self) -> SyncOutcome {
         let mut outcome = SyncOutcome::default();
