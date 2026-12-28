@@ -1,5 +1,6 @@
 //! Funciones libres sin estado de interfaz.
 
+use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use crate::adblock;
@@ -14,21 +15,128 @@ pub(crate) fn display_url(url: &str) -> String {
     }
 }
 
+/// Prefijo de la URL de búsqueda; la consulta codificada va detrás.
+const SEARCH_URL_PREFIX: &str = "https://duckduckgo.com/?q=";
+
 /// Decide si el texto de la barra es una URL o una búsqueda y devuelve la URL
-/// final (búsqueda en DuckDuckGo). None si no hay nada que navegar.
+/// final. None si no hay nada que navegar.
+///
+/// Con `://` se respeta tal cual; con espacios, o `@` en la autoridad, es una
+/// búsqueda; localhost, las IP literales y `host:puerto` sin punto van por http;
+/// lo que parece un dominio, por https; el resto se busca.
 pub(crate) fn url_from_input(input: &str) -> Option<String> {
-    let mut url = input.trim().to_owned();
-    if url.is_empty() {
+    let text = input.trim();
+    if text.is_empty() {
         return None;
     }
-    if !url.contains("://") {
-        if url.contains('.') && !url.contains(' ') {
-            url = format!("https://{url}");
+    if text.contains("://") {
+        return Some(text.to_owned());
+    }
+    if text.contains(char::is_whitespace) {
+        return Some(search_url(text));
+    }
+    // La autoridad (host y puerto) acaba donde empieza la ruta, consulta o fragmento.
+    let authority = &text[..text.find(['/', '?', '#']).unwrap_or(text.len())];
+    // Con `@` son correos o `mailto:`; en la ruta (`/@canal`) no cuenta.
+    if authority.contains('@') {
+        return Some(search_url(text));
+    }
+    let (host, port) = split_port(authority);
+    Some(
+        if is_localhost(text)
+            || is_ipv4(host)
+            || is_bracketed_ipv6(host)
+            || (port.is_some() && is_dotless_host(host))
+        {
+            format!("http://{text}")
+        } else if looks_like_domain(host) {
+            format!("https://{text}")
         } else {
-            url = format!("https://duckduckgo.com/?q={}", url.replace(' ', "+"));
+            search_url(text)
+        },
+    )
+}
+
+/// Separa el `:puerto` final (1-5 dígitos) del host, si lo hay.
+fn split_port(authority: &str) -> (&str, Option<&str>) {
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (host, Some(port))
+        }
+        _ => (authority, None),
+    }
+}
+
+/// `localhost`, solo o seguido de puerto, ruta, consulta o fragmento.
+fn is_localhost(text: &str) -> bool {
+    const NAME: &str = "localhost";
+    text.get(..NAME.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(NAME))
+        && matches!(
+            text.as_bytes().get(NAME.len()),
+            None | Some(b':' | b'/' | b'?' | b'#')
+        )
+}
+
+/// Cuatro números 0-255 separados por puntos.
+fn is_ipv4(host: &str) -> bool {
+    host.split('.').count() == 4
+        && host
+            .split('.')
+            .all(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u8>().is_ok())
+}
+
+/// IPv6 literal entre corchetes.
+fn is_bracketed_ipv6(host: &str) -> bool {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .is_some_and(|h| h.parse::<Ipv6Addr>().is_ok())
+}
+
+/// Nombre de máquina sin punto (intranet), como `miservidor`. Empieza por letra
+/// para que `16:9` o `12:30` se busquen.
+fn is_dotless_host(host: &str) -> bool {
+    host.starts_with(char::is_alphabetic)
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Tiene un punto interior y su última etiqueta parece un TLD: 2 o más letras
+/// ASCII, o un TLD internacionalizado en punycode (`xn--`). Se tolera un punto
+/// final (dominio absoluto).
+fn looks_like_domain(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.starts_with('.') {
+        return false;
+    }
+    let Some((_, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let punycode = tld.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("xn--"));
+    punycode || (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+fn search_url(query: &str) -> String {
+    format!("{SEARCH_URL_PREFIX}{}", encode_query(query))
+}
+
+/// Codifica un valor de query string: letras, dígitos y `-_.~` se quedan, el
+/// espacio pasa a `+` y el resto va como `%XX` sobre sus bytes UTF-8.
+fn encode_query(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    for b in query.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(b));
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
         }
     }
-    Some(url)
+    out
 }
 
 /// Carga de memoria del sistema en % (0-100), vía GlobalMemoryStatusEx.
@@ -118,14 +226,149 @@ mod tests {
         );
     }
 
+    /// Comprueba que cada entrada se abre anteponiéndole `esquema`.
+    fn va_a(esquema: &str, entradas: &[&str]) {
+        for entrada in entradas {
+            assert_eq!(
+                url_from_input(entrada),
+                Some(format!("{esquema}{entrada}")),
+                "{entrada}"
+            );
+        }
+    }
+
+    /// Comprueba que ninguna entrada se toma por dirección.
+    fn se_busca(entradas: &[&str]) {
+        for entrada in entradas {
+            assert_eq!(
+                url_from_input(entrada),
+                Some(search_url(entrada)),
+                "{entrada}"
+            );
+        }
+    }
+
     #[test]
     fn url_from_input_dominio_sin_esquema() {
         assert_eq!(
             url_from_input(" example.com ").as_deref(),
             Some("https://example.com")
         );
-        // Basta un punto y ningún espacio.
-        assert_eq!(url_from_input("1.5").as_deref(), Some("https://1.5"));
+        va_a(
+            "https://",
+            &[
+                "example.com",
+                "EXAMPLE.COM",
+                "docs.rs/serde",
+                "a.b.co.uk:8443/x",
+                "example.com?q=1.5",
+                "example.com#seccion",
+                "mañana.es",
+                "ejemplo.xn--p1ai",
+                "localhost.example.com",
+                "example.com.",
+                "example.com./ruta",
+                // `txt` son letras: sin lista de TLD no se distingue de un dominio.
+                "archivo.txt",
+            ],
+        );
+    }
+
+    #[test]
+    fn url_from_input_sin_pinta_de_dominio_se_busca() {
+        se_busca(&[
+            "1.5",
+            "3.14",
+            "v1.2",
+            "hola.",
+            ".com",
+            "a.b",
+            "archivo.mp3",
+            "example.com..",
+            "1.2.3.4.",
+            "example.com:abc",
+            "ruta/example.com",
+        ]);
+    }
+
+    #[test]
+    fn url_from_input_localhost() {
+        va_a(
+            "http://",
+            &[
+                "localhost",
+                "LOCALHOST:3000",
+                "localhost:3000",
+                "localhost/ruta",
+                "Localhost?q=1",
+                "localhost#x",
+            ],
+        );
+        se_busca(&["localhosts", "localhost-dev", "milocalhost"]);
+    }
+
+    #[test]
+    fn url_from_input_ip_literal() {
+        va_a(
+            "http://",
+            &[
+                "192.168.1.10",
+                "192.168.1.10:8080/x",
+                "0.0.0.0/ruta",
+                "255.255.255.255?a",
+                "[::1]",
+                "[::1]:3000",
+                "[2001:db8::1]:8080/x",
+            ],
+        );
+        se_busca(&[
+            "256.1.1.1",
+            "256.1.1.1:80",
+            "1.2.3",
+            "1.2.3.4.5",
+            "1.2.3.+4",
+            "::1",
+            "[hola]",
+            "[::1]x",
+        ]);
+    }
+
+    #[test]
+    fn url_from_input_host_con_puerto() {
+        va_a(
+            "http://",
+            &["miservidor:8080", "mi-nas_2:80/panel", "intranet:65535?a=1"],
+        );
+        se_busca(&[
+            "miservidor:",
+            "miservidor:http",
+            "miservidor:123456",
+            ":8080",
+            "about:blank",
+            "a:1:2",
+            "16:9",
+            "12:30",
+            "3com:80",
+            "_nas:80",
+        ]);
+    }
+
+    #[test]
+    fn url_from_input_con_arroba_se_busca() {
+        se_busca(&[
+            "usuario@example.com",
+            "mailto:x@y.com",
+            "usuario:clave@example.com/x",
+        ]);
+        va_a(
+            "https://",
+            &[
+                "youtube.com/@canal",
+                "medium.com/@autor",
+                "unpkg.com/paquete@1.0",
+            ],
+        );
+        va_a("", &["https://usuario@example.com/x"]);
     }
 
     #[test]
@@ -135,24 +378,41 @@ mod tests {
             Some("https://duckduckgo.com/?q=hola+mundo")
         );
         assert_eq!(
-            url_from_input("hola").as_deref(),
+            url_from_input("  hola ").as_deref(),
             Some("https://duckduckgo.com/?q=hola")
         );
-        // Con punto pero con espacios: búsqueda.
+        // Con pinta de dirección pero con espacios: búsqueda.
         assert_eq!(
             url_from_input("example.com precios").as_deref(),
             Some("https://duckduckgo.com/?q=example.com+precios")
         );
-        // Sin punto: búsqueda, aunque parezca host:puerto.
         assert_eq!(
-            url_from_input("localhost:3000").as_deref(),
-            Some("https://duckduckgo.com/?q=localhost:3000")
+            url_from_input("example.com/ruta con espacio").as_deref(),
+            Some("https://duckduckgo.com/?q=example.com%2Fruta+con+espacio")
         );
-        // La consulta no se codifica: solo se cambian espacios por '+'.
+        se_busca(&["localhost 3000", "example.com\tx"]);
         assert_eq!(
             url_from_input("c++ & c#").as_deref(),
-            Some("https://duckduckgo.com/?q=c+++&+c#")
+            Some("https://duckduckgo.com/?q=c%2B%2B+%26+c%23")
         );
+        assert_eq!(
+            url_from_input("¿qué?").as_deref(),
+            Some("https://duckduckgo.com/?q=%C2%BFqu%C3%A9%3F")
+        );
+    }
+
+    #[test]
+    fn encode_query_respeta_los_no_reservados() {
+        assert_eq!(encode_query("aZ09-_.~"), "aZ09-_.~");
+        assert_eq!(encode_query(""), "");
+    }
+
+    #[test]
+    fn encode_query_codifica_el_resto() {
+        assert_eq!(encode_query("a b"), "a+b");
+        assert_eq!(encode_query("+&=#%/?:"), "%2B%26%3D%23%25%2F%3F%3A");
+        assert_eq!(encode_query("\t\n"), "%09%0A");
+        assert_eq!(encode_query("ñ€"), "%C3%B1%E2%82%AC");
     }
 
     #[test]

@@ -358,6 +358,8 @@ impl AscuaApp {
         }
         if clicked {
             let now_off = !off;
+            // Mismo host en memoria y en la base de datos.
+            let host = adblock::normalize_host(&host);
             ab.set_whitelisted(&host, now_off);
             if let Some(storage) = &self.storage {
                 let _ = storage.set_site_adblock_off(&host, now_off);

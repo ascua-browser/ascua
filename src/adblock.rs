@@ -2,6 +2,7 @@
 //! cacheadas en %APPDATA%/ascua/filters. Módulo engine-agnóstico: la capa COM
 //! (engine.rs) le pregunta should_block por cada request de red.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,14 +39,27 @@ const REFRESH_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 /// En vez de eso inyectamos este script dedicado. Ver youtube_adblock.js.
 const YOUTUBE_SCRIPTLET: &str = include_str!("youtube_adblock.js");
 
+/// Dominios que se tratan como YouTube (ellos y sus subdominios).
+const YOUTUBE_DOMAINS: &[&str] = &["youtube.com", "youtube-nocookie.com", "youtubekids.com"];
+
 fn is_youtube(url: &str) -> bool {
-    match host_of(url) {
-        Some(h) => {
-            h.ends_with("youtube.com")
-                || h.ends_with("youtube-nocookie.com")
-                || h.ends_with("youtubekids.com")
-        }
-        None => false,
+    let Some(host) = host_of(url) else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    YOUTUBE_DOMAINS.iter().any(|domain| {
+        host.strip_suffix(domain)
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    })
+}
+
+/// Forma canónica de un host en la lista blanca (minúsculas ASCII). Solo copia
+/// si hace falta: se consulta en cada request.
+pub fn normalize_host(host: &str) -> Cow<'_, str> {
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(host)
     }
 }
 
@@ -60,14 +74,23 @@ impl Adblock {
     /// primero construye con la cache local (si hay), después refresca de red
     /// si las listas faltan o tienen más de 7 días. Nunca bloquea el arranque.
     pub fn new(whitelist: HashSet<String>) -> Arc<Self> {
-        let this = Arc::new(Self {
-            engine: Mutex::new(None),
-            whitelist: RwLock::new(whitelist),
-            ready: AtomicBool::new(false),
-        });
+        let this = Arc::new(Self::without_lists(whitelist));
         let bg = Arc::clone(&this);
         std::thread::spawn(move || bg.load_lists());
         this
+    }
+
+    /// Estado inicial sin engine: no toca disco ni red.
+    fn without_lists(whitelist: HashSet<String>) -> Self {
+        let whitelist = whitelist
+            .iter()
+            .map(|h| normalize_host(h).into_owned())
+            .collect();
+        Self {
+            engine: Mutex::new(None),
+            whitelist: RwLock::new(whitelist),
+            ready: AtomicBool::new(false),
+        }
     }
 
     fn filters_dir() -> PathBuf {
@@ -228,15 +251,17 @@ impl Adblock {
     }
 
     pub fn is_whitelisted(&self, host: &str) -> bool {
-        self.whitelist.read().unwrap().contains(host)
+        let host = normalize_host(host);
+        self.whitelist.read().unwrap().contains(host.as_ref())
     }
 
     pub fn set_whitelisted(&self, host: &str, off: bool) {
+        let host = normalize_host(host);
         let mut w = self.whitelist.write().unwrap();
         if off {
-            w.insert(host.to_owned());
+            w.insert(host.into_owned());
         } else {
-            w.remove(host);
+            w.remove(host.as_ref());
         }
     }
 
@@ -305,14 +330,32 @@ fn download(url: &str) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// Host de una URL, sin `www.`. Parse manual suficiente para whitelist/UI.
+///
+/// Exige esquema: el `://` solo cuenta si no va detrás de una ruta, consulta o
+/// fragmento, así que `example.com/?u=https://otro.com` no tiene host. Se
+/// descarta el userinfo y las IPv6 conservan los corchetes. El host se devuelve
+/// con las mayúsculas originales.
 pub fn host_of(url: &str) -> Option<&str> {
-    let rest = url.split("://").nth(1)?;
-    let end = rest.find(['/', ':', '?', '#']).unwrap_or(rest.len());
-    let host = &rest[..end];
-    if host.is_empty() {
-        None
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.contains(['/', '?', '#']) {
+        return None;
+    }
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, after)| after);
+    let end = if host_port.starts_with('[') {
+        host_port.find(']')? + 1
     } else {
-        Some(host.strip_prefix("www.").unwrap_or(host))
+        host_port.find(':').unwrap_or(host_port.len())
+    };
+    let host = &host_port[..end];
+    if host.is_empty() {
+        return None;
+    }
+    match host.get(..4) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("www.") => Some(&host[4..]),
+        _ => Some(host),
     }
 }
 
@@ -356,18 +399,70 @@ mod tests {
     }
 
     #[test]
-    fn host_de_url_rara() {
-        // Comportamiento actual; ver informe
-        assert_eq!(
-            host_of("https://usuario:clave@example.com/"),
-            Some("usuario")
-        );
-        assert_eq!(host_of("http://[::1]:8080/"), Some("["));
-        assert_eq!(host_of("https://WWW.Example.com"), Some("WWW.Example.com"));
-        assert_eq!(
-            host_of("example.com/?u=https://youtube.com"),
-            Some("youtube.com")
-        );
+    fn host_de_url_ignora_el_userinfo() {
+        for url in [
+            "https://usuario:clave@example.com/x",
+            "https://usuario@example.com:8080",
+            "https://a@b@example.com?q",
+        ] {
+            assert_eq!(host_of(url), Some("example.com"), "{url}");
+        }
+        // Una @ fuera de la autoridad no es userinfo.
+        for url in [
+            "https://example.com/@otro.com",
+            "https://example.com?m=a@otro.com",
+            "https://example.com#@otro.com",
+        ] {
+            assert_eq!(host_of(url), Some("example.com"), "{url}");
+        }
+        assert_eq!(host_of("https://usuario@/x"), None);
+    }
+
+    #[test]
+    fn host_de_url_ipv6_conserva_los_corchetes() {
+        assert_eq!(host_of("http://[::1]:8080/x"), Some("[::1]"));
+        assert_eq!(host_of("http://[2001:db8::1]"), Some("[2001:db8::1]"));
+        assert_eq!(host_of("http://u:c@[::1]/"), Some("[::1]"));
+        assert_eq!(host_of("http://[::1/x"), None);
+    }
+
+    #[test]
+    fn host_de_url_quita_www_sin_distinguir_mayusculas() {
+        assert_eq!(host_of("https://WWW.Example.com"), Some("Example.com"));
+        assert_eq!(host_of("https://Www.example.com/a"), Some("example.com"));
+    }
+
+    #[test]
+    fn host_de_url_no_busca_el_esquema_en_ruta_consulta_o_fragmento() {
+        for url in [
+            "example.com/?u=https://youtube.com",
+            "example.com?u=https://youtube.com",
+            "example.com#https://youtube.com",
+            "/ir/https://youtube.com",
+        ] {
+            assert_eq!(host_of(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn normaliza_el_host_a_minusculas_ascii() {
+        assert_eq!(normalize_host("Example.COM"), "example.com");
+        assert_eq!(normalize_host("[::A]"), "[::a]");
+        assert_eq!(normalize_host("España.es"), "españa.es");
+        assert!(matches!(normalize_host("example.com"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn la_lista_blanca_no_distingue_mayusculas() {
+        let ab = Adblock::without_lists(HashSet::from(["Example.COM".to_owned()]));
+        assert!(ab.is_whitelisted("example.com"));
+        assert!(ab.is_whitelisted("EXAMPLE.com"));
+        ab.set_whitelisted("Otro.Com", true);
+        assert!(ab.is_whitelisted("otro.com"));
+        ab.set_whitelisted("OTRO.COM", false);
+        assert!(!ab.is_whitelisted("otro.com"));
+        ab.set_whitelisted("example.com", false);
+        assert!(!ab.is_whitelisted("Example.COM"));
     }
 
     #[test]
@@ -378,6 +473,9 @@ mod tests {
             "https://m.youtube.com/",
             "https://www.youtube-nocookie.com/embed/x",
             "https://www.youtubekids.com/",
+            "https://WWW.YouTube.COM/",
+            "https://M.YOUTUBE-NOCOOKIE.COM/",
+            "https://usuario@youtube.com:443/",
         ] {
             assert!(is_youtube(url), "{url}");
         }
@@ -396,9 +494,14 @@ mod tests {
     }
 
     #[test]
-    fn youtube_por_sufijo_acepta_dominios_ajenos() {
-        // Comportamiento actual; ver informe
-        assert!(is_youtube("https://notyoutube.com/"));
-        assert!(is_youtube("https://youtube.com:clave@example.com/"));
+    fn youtube_exige_dominio_exacto_o_subdominio() {
+        for url in [
+            "https://notyoutube.com/",
+            "https://fakeyoutube-nocookie.com/",
+            "https://miyoutubekids.com/",
+            "https://youtube.com:clave@example.com/",
+        ] {
+            assert!(!is_youtube(url), "{url}");
+        }
     }
 }
