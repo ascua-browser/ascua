@@ -12,6 +12,11 @@ pub const ENV_DEBUG_DOWNLOAD_DIR: &str = "ASCUA_DEBUG_DOWNLOAD_DIR";
 pub const INTERVALO_PROGRESO_MS: u64 = 250;
 /// Descargas que se cargan de la base de datos al arrancar.
 pub const LIMITE_LISTA: usize = 200;
+/// Tiempo con todos los bytes y sin terminar a partir del cual una descarga se
+/// considera retenida.
+pub const ESPERA_RETENCION_MS: u64 = 3000;
+/// Motivo de lo que se corta porque Ascua se cierra.
+pub const MOTIVO_CIERRE: &str = "Ascua se cerró";
 /// Longitud máxima de un nombre de archivo propuesto (en caracteres).
 const MAX_NOMBRE: usize = 150;
 
@@ -21,7 +26,7 @@ pub enum Estado {
     Pausada,
     Completada,
     Cancelada,
-    /// Con el motivo legible si se conoce (no se guarda en la base de datos).
+    /// Con el motivo legible si se conoce.
     Interrumpida(Option<String>),
 }
 
@@ -37,13 +42,21 @@ impl Estado {
         }
     }
 
-    pub fn from_id(id: &str) -> Self {
+    /// Motivo que se guarda junto al estado.
+    pub fn motivo(&self) -> Option<&str> {
+        match self {
+            Self::Interrumpida(motivo) => motivo.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn from_id(id: &str, motivo: Option<String>) -> Self {
         match id {
             "en_curso" => Self::EnCurso,
             "pausada" => Self::Pausada,
             "completada" => Self::Completada,
             "cancelada" => Self::Cancelada,
-            _ => Self::Interrumpida(None),
+            _ => Self::Interrumpida(motivo),
         }
     }
 
@@ -67,6 +80,8 @@ pub enum EventoDescarga {
         recibidos: u64,
         total: Option<u64>,
     },
+    /// Tiene todos los bytes pero lleva un rato sin darse por terminada.
+    Retenida { id: u64, recibidos: u64 },
     Cambio {
         id: u64,
         estado: Estado,
@@ -92,6 +107,10 @@ pub struct Descarga {
     pub reanudable: bool,
     /// Iniciada en esta sesión.
     pub de_sesion: bool,
+    /// El motor la ha visto parada con todos los bytes.
+    pub sin_terminar: bool,
+    /// De una pestaña de incógnito.
+    pub privada: bool,
 }
 
 impl Descarga {
@@ -99,9 +118,10 @@ impl Descarga {
         nombre_de(&self.ruta)
     }
 
-    /// Un ejecutable en marcha puede estar retenido por SmartScreen.
+    /// Un ejecutable en marcha puede estar retenido por SmartScreen, y también
+    /// cualquier otro que se haya quedado sin terminar.
     pub fn puede_pedir_confirmacion(&self) -> bool {
-        self.estado == Estado::EnCurso && es_peligroso(&self.nombre())
+        self.estado == Estado::EnCurso && (self.sin_terminar || es_peligroso(&self.nombre()))
     }
 
     /// Ya ha llegado entero pero no se da por terminado: está retenido.
@@ -133,6 +153,7 @@ impl Descargas {
                 total_bytes,
                 received_bytes,
                 state,
+                reason,
                 ..
             } = fila;
             let clave = descargas.nueva_clave();
@@ -144,9 +165,11 @@ impl Descargas {
                 ruta: path,
                 total: total_bytes,
                 recibidos: received_bytes,
-                estado: Estado::from_id(&state),
+                estado: Estado::from_id(&state, reason),
                 reanudable: false,
                 de_sesion: false,
+                sin_terminar: false,
+                privada: false,
             });
         }
         descargas
@@ -161,8 +184,8 @@ impl Descargas {
         self.lista.iter().find(|d| d.clave == clave)
     }
 
-    /// Aplica un evento del motor. Devuelve el nombre del archivo cuando una
-    /// descarga acaba de completarse.
+    /// Aplica un evento del motor. Devuelve el aviso que hay que mostrar, si lo
+    /// hay: descarga completada o pendiente de confirmación.
     pub fn aplicar(&mut self, evento: EventoDescarga, storage: Option<&Storage>) -> Option<String> {
         match evento {
             EventoDescarga::Inicio {
@@ -191,6 +214,8 @@ impl Descargas {
                         estado: Estado::EnCurso,
                         reanudable: false,
                         de_sesion: true,
+                        sin_terminar: false,
+                        privada,
                     },
                 );
                 None
@@ -205,6 +230,18 @@ impl Descargas {
                     d.total = total.or(d.total);
                 }
                 None
+            }
+            EventoDescarga::Retenida { id, recibidos } => {
+                let d = self.lista.iter_mut().find(|d| d.motor == Some(id))?;
+                if d.estado != Estado::EnCurso {
+                    return None;
+                }
+                d.recibidos = recibidos;
+                d.sin_terminar = true;
+                Some(format!(
+                    "Descarga pendiente de tu confirmación: {}",
+                    d.nombre()
+                ))
             }
             EventoDescarga::Cambio {
                 id,
@@ -222,10 +259,10 @@ impl Descargas {
                 d.total = total.or(d.total);
                 d.estado = estado;
                 d.reanudable = reanudable;
-                let completada = d.estado == Estado::Completada;
-                let nombre = completada.then(|| d.nombre());
+                d.sin_terminar = false;
                 guardar(d, storage);
-                nombre
+                (d.estado == Estado::Completada)
+                    .then(|| format!("Descarga completada: {}", d.nombre()))
             }
         }
     }
@@ -287,7 +324,8 @@ impl Descargas {
 
 fn guardar(d: &Descarga, storage: Option<&Storage>) {
     if let (Some(fila), Some(storage)) = (d.fila, storage) {
-        let _ = storage.update_download(fila, d.estado.id(), d.recibidos, d.total);
+        let _ =
+            storage.update_download(fila, d.estado.id(), d.estado.motivo(), d.recibidos, d.total);
     }
 }
 
@@ -462,8 +500,17 @@ pub fn es_peligroso(nombre: &str) -> bool {
 }
 
 /// Si toca avisar del progreso, habiendo avisado por última vez en `ultimo_ms`.
-pub fn debe_avisar(ultimo_ms: Option<u64>, ahora_ms: u64) -> bool {
-    ultimo_ms.is_none_or(|u| ahora_ms.saturating_sub(u) >= INTERVALO_PROGRESO_MS)
+/// El aviso con todos los bytes pasa siempre: si no, la fila se quedaría por
+/// debajo del total hasta el cambio de estado. Los cambios de estado no se
+/// limitan.
+pub fn debe_avisar(ultimo_ms: Option<u64>, ahora_ms: u64, completa: bool) -> bool {
+    completa || ultimo_ms.is_none_or(|u| ahora_ms.saturating_sub(u) >= INTERVALO_PROGRESO_MS)
+}
+
+/// `completa_desde` es desde cuándo una descarga en curso tiene todos sus bytes
+/// (`None` si no los tiene o ya no está en curso).
+pub fn esta_retenida(completa_desde: Option<u64>, ahora_ms: u64) -> bool {
+    completa_desde.is_some_and(|d| ahora_ms.saturating_sub(d) > ESPERA_RETENCION_MS)
 }
 
 #[cfg(test)]
@@ -645,12 +692,74 @@ mod tests {
 
     #[test]
     fn progreso_limitado_a_cuatro_avisos_por_segundo() {
-        assert!(debe_avisar(None, 0));
-        assert!(!debe_avisar(Some(1000), 1000));
-        assert!(!debe_avisar(Some(1000), 1249));
-        assert!(debe_avisar(Some(1000), 1250));
+        assert!(debe_avisar(None, 0, false));
+        assert!(!debe_avisar(Some(1000), 1000, false));
+        assert!(!debe_avisar(Some(1000), 1249, false));
+        assert!(debe_avisar(Some(1000), 1250, false));
         // Un reloj que retrocede no dispara avisos.
-        assert!(!debe_avisar(Some(1000), 10));
+        assert!(!debe_avisar(Some(1000), 10, false));
+        // El último aviso, con todo recibido, no se descarta.
+        assert!(debe_avisar(Some(1000), 1001, true));
+    }
+
+    #[test]
+    fn retenida_tras_tres_segundos_con_todo_recibido() {
+        assert!(!esta_retenida(None, 100_000));
+        assert!(!esta_retenida(Some(1000), 1000));
+        assert!(!esta_retenida(Some(1000), 4000));
+        assert!(esta_retenida(Some(1000), 4001));
+        assert!(!esta_retenida(Some(1000), 10));
+    }
+
+    #[test]
+    fn una_descarga_parada_al_completo_pide_confirmacion_sea_cual_sea() {
+        let mut d = Descargas::default();
+        d.aplicar(inicio(1, false), None);
+        let retenida = EventoDescarga::Retenida {
+            id: 1,
+            recibidos: 100,
+        };
+        let aviso = d.aplicar(retenida, None);
+        assert_eq!(
+            aviso.as_deref(),
+            Some("Descarga pendiente de tu confirmación: 1.zip")
+        );
+        assert!(d.lista[0].retenida() && d.lista[0].puede_pedir_confirmacion());
+        d.aplicar(cambio(1, Estado::Completada, 100), None);
+        assert!(!d.lista[0].retenida() && !d.lista[0].puede_pedir_confirmacion());
+    }
+
+    #[test]
+    fn el_cambio_final_se_aplica_justo_despues_de_un_progreso() {
+        let mut d = Descargas::default();
+        d.aplicar(inicio(1, false), None);
+        d.aplicar(
+            EventoDescarga::Progreso {
+                id: 1,
+                recibidos: 98,
+                total: Some(100),
+            },
+            None,
+        );
+        // Dentro del mismo intervalo de 250 ms.
+        d.aplicar(cambio(1, Estado::Completada, 100), None);
+        assert_eq!(d.lista[0].estado, Estado::Completada);
+        assert_eq!(d.lista[0].recibidos, 100);
+    }
+
+    #[test]
+    fn el_motivo_de_interrupcion_sobrevive_al_reinicio() {
+        let storage = Storage::in_memory().unwrap();
+        let mut antes = Descargas::default();
+        antes.aplicar(inicio(1, false), Some(&storage));
+        antes.aplicar(
+            cambio(1, Estado::Interrumpida(Some("sin conexión".to_owned())), 5),
+            Some(&storage),
+        );
+        antes.aplicar(inicio(2, false), Some(&storage));
+        let despues = Descargas::cargar(&storage);
+        let motivos: Vec<_> = despues.lista.iter().map(|d| d.estado.motivo()).collect();
+        assert_eq!(motivos, [Some(MOTIVO_CIERRE), Some("sin conexión")]);
     }
 
     fn inicio(id: u64, privada: bool) -> EventoDescarga {
@@ -693,7 +802,7 @@ mod tests {
         );
         assert_eq!(d.progreso_conjunto(), Some(Some(0.2)));
         let aviso = d.aplicar(cambio(1, Estado::Completada, 100), s);
-        assert_eq!(aviso.as_deref(), Some("1.zip"));
+        assert_eq!(aviso.as_deref(), Some("Descarga completada: 1.zip"));
         assert_eq!(storage.list_downloads(10)[0].state, "completada");
         // Un evento rezagado no resucita una descarga terminada.
         assert!(d.aplicar(cambio(1, Estado::EnCurso, 1), s).is_none());
@@ -719,7 +828,7 @@ mod tests {
             despues
                 .lista
                 .iter()
-                .all(|d| d.estado == Estado::Interrumpida(None) && !d.de_sesion)
+                .all(|d| d.estado.motivo() == Some(MOTIVO_CIERRE) && !d.de_sesion)
         );
         assert!(!despues.hay_de_sesion());
     }

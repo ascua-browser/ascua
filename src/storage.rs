@@ -33,6 +33,8 @@ pub struct FilaDescarga {
     pub total_bytes: Option<u64>,
     pub received_bytes: u64,
     pub state: String,
+    /// Motivo de la interrupción, si se conoce.
+    pub reason: Option<String>,
     /// Fechas en segundos Unix; el panel no las muestra.
     #[cfg_attr(not(test), allow(dead_code))]
     pub started_at: i64,
@@ -200,11 +202,14 @@ impl Storage {
                 received_bytes INTEGER NOT NULL,
                 state          TEXT NOT NULL,
                 started_at     INTEGER NOT NULL,
-                finished_at    INTEGER
+                finished_at    INTEGER,
+                reason         TEXT
             );",
         )?;
         // Migración para DBs previas a los grupos: añade la columna si falta.
         let _ = conn.execute("ALTER TABLE session_tabs ADD COLUMN group_id INTEGER", []);
+        // Igual para el motivo de interrupción de las descargas.
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN reason TEXT", []);
         Ok(Self { conn })
     }
 
@@ -273,6 +278,7 @@ impl Storage {
         &self,
         id: i64,
         state: &str,
+        reason: Option<&str>,
         received: u64,
         total: Option<u64>,
     ) -> rusqlite::Result<()> {
@@ -281,14 +287,16 @@ impl Storage {
                 state          = ?2,
                 received_bytes = ?3,
                 total_bytes    = ?4,
-                finished_at    = CASE WHEN ?2 IN ('en_curso', 'pausada') THEN NULL ELSE ?5 END
+                finished_at    = CASE WHEN ?2 IN ('en_curso', 'pausada') THEN NULL ELSE ?5 END,
+                reason         = ?6
              WHERE id = ?1",
             params![
                 id,
                 state,
                 received as i64,
                 total.map(|t| t as i64),
-                now_epoch()
+                now_epoch(),
+                reason
             ],
         )?;
         Ok(())
@@ -297,7 +305,8 @@ impl Storage {
     /// Descargas guardadas, recientes primero.
     pub fn list_downloads(&self, limit: usize) -> Vec<FilaDescarga> {
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT id, url, path, total_bytes, received_bytes, state, started_at, finished_at
+            "SELECT id, url, path, total_bytes, received_bytes, state, started_at, finished_at,
+                    reason
              FROM downloads ORDER BY started_at DESC, id DESC LIMIT ?1",
         ) else {
             return Vec::new();
@@ -312,6 +321,7 @@ impl Storage {
                 state: r.get(5)?,
                 started_at: r.get(6)?,
                 finished_at: r.get(7)?,
+                reason: r.get(8)?,
             })
         });
         rows.map(|rs| rs.filter_map(|r| r.ok()).collect())
@@ -336,9 +346,9 @@ impl Storage {
     /// Lo que quedó a medias en una sesión anterior ya no va a continuar.
     pub fn interrupt_unfinished_downloads(&self) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE downloads SET state = 'interrumpida', finished_at = ?1
+            "UPDATE downloads SET state = 'interrumpida', finished_at = ?1, reason = ?2
              WHERE state IN ('en_curso', 'pausada')",
-            params![now_epoch()],
+            params![now_epoch(), crate::downloads::MOTIVO_CIERRE],
         )?;
         Ok(())
     }
@@ -624,7 +634,8 @@ mod tests {
         let b = s
             .insert_download("https://a.es/b", "C:\\d\\b", None, "en_curso")
             .unwrap();
-        s.update_download(a, "completada", 10, Some(10)).unwrap();
+        s.update_download(a, "completada", None, 10, Some(10))
+            .unwrap();
         let filas = s.list_downloads(10);
         // Recientes primero.
         assert_eq!(filas.iter().map(|f| f.id).collect::<Vec<_>>(), [b, a]);
@@ -651,6 +662,26 @@ mod tests {
             .unwrap();
         s.delete_download(c).unwrap();
         assert!(s.list_downloads(10).is_empty());
+    }
+
+    #[test]
+    fn la_tabla_de_descargas_antigua_gana_el_motivo_sin_perder_filas() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE downloads (
+                id INTEGER PRIMARY KEY, url TEXT NOT NULL, path TEXT NOT NULL,
+                total_bytes INTEGER, received_bytes INTEGER NOT NULL,
+                state TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER
+            );
+            INSERT INTO downloads VALUES (1, 'https://a.es/a', 'C:\\d\\a', 10, 5, 'en_curso', 1, NULL);",
+        )
+        .unwrap();
+        let s = Storage::from_connection(conn).unwrap();
+        assert_eq!(s.list_downloads(10)[0].reason, None);
+        s.interrupt_unfinished_downloads().unwrap();
+        let fila = &s.list_downloads(10)[0];
+        assert_eq!(fila.received_bytes, 5);
+        assert_eq!(fila.reason.as_deref(), Some("Ascua se cerró"));
     }
 
     #[test]

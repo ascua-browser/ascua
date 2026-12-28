@@ -42,13 +42,10 @@ impl AscuaApp {
         if Self::overlay_header(ui, "Descargas") {
             self.show_downloads = false;
         }
-        let hay_terminadas = self.descargas.lista.iter().any(|d| !d.estado.activa());
         ui.scope(|ui| {
             outline_buttons(ui);
-            if ui
-                .add_enabled(hay_terminadas, egui::Button::new("Vaciar lista"))
-                .clicked()
-            {
+            // Siempre activo: desactivado perdía el contorno.
+            if ui.button("Vaciar lista").clicked() {
                 self.descargas.vaciar(self.storage.as_ref());
             }
         });
@@ -81,6 +78,7 @@ impl AscuaApp {
             return;
         };
         let (motor, ruta, nombre) = (d.motor, d.ruta.clone(), d.nombre());
+        let privada = d.privada;
         let storage = self.storage.as_ref();
         match orden {
             Orden::Pausar => {
@@ -114,13 +112,34 @@ impl AscuaApp {
                 }
             }
             Orden::Quitar => self.descargas.quitar(clave, storage),
-            Orden::VerAviso => {
-                // El diálogo es del WebView: hay que volver a la página.
-                self.show_downloads = false;
-                if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
-                    engine::open_security_prompt(&wv.core);
-                }
-            }
+            Orden::VerAviso => self.ver_aviso(clave, motor, privada),
+        }
+    }
+}
+
+impl AscuaApp {
+    fn ver_aviso(&mut self, clave: u64, motor: Option<u64>, privada: bool) {
+        // El diálogo es del WebView: hay que volver a la página.
+        self.show_downloads = false;
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        // Cada perfil ve solo sus descargas.
+        if tab.private != privada {
+            let donde = if privada { "de incógnito" } else { "normal" };
+            self.set_notice(format!("Cambia a una pestaña {donde} para ver el aviso"));
+            return;
+        }
+        let hecho = tab
+            .live
+            .as_ref()
+            .zip(motor)
+            .and_then(|(wv, id)| engine::show_security_prompt(&wv.core, id));
+        match hecho {
+            // La repetida entra como descarga nueva: sobra la fila anterior.
+            Some(engine::Aviso::Repetida) => self.descargas.quitar(clave, self.storage.as_ref()),
+            Some(engine::Aviso::Abierto) => {}
+            None => self.set_notice("No se puede mostrar el aviso de esta descarga"),
         }
     }
 }

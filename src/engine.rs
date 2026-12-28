@@ -3,7 +3,7 @@
 //! de teclado dentro del WebView (AcceleratorKeyPressed). Nada de egui ni SQLite.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -36,7 +36,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BytesReceivedChangedEventHandler, CoreWebView2EnvironmentOptions,
+    BytesReceivedChangedEventHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
@@ -490,6 +490,12 @@ struct DescargaActiva {
     /// Operaciones de antes de un reinicio. No se sueltan mientras la descarga
     /// viva: hacerlo dejaría muda también a la nueva.
     anteriores: Vec<ICoreWebView2DownloadOperation>,
+    /// Desde cuándo tiene todos los bytes sin darse por terminada.
+    completa_desde: Option<u64>,
+    /// Ya se ha avisado de que está retenida.
+    retenida: bool,
+    /// Se le ocultó el diálogo de WebView2, así que no sale en él.
+    oculta: bool,
 }
 
 /// Descarga que ha reiniciado: id, ruta y operaciones previas.
@@ -501,6 +507,31 @@ thread_local! {
     static DESCARGA_NEXT_ID: Cell<u64> = const { Cell::new(1) };
     /// WebViews de pestañas ya cerradas que aún tienen descargas vivas.
     static RETENIDOS: RefCell<Vec<WebView>> = const { RefCell::new(Vec::new()) };
+    /// Pestañas (por id) en las que ha llegado a cargarse algún documento.
+    static CON_PAGINA: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// Pestañas abiertas solo para una navegación que acabó en descarga.
+    static SOLO_DESCARGA: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// Direcciones que la próxima vez se descargan con el diálogo a la vista.
+    static CON_AVISO: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Apunta que la pestaña llega a mostrar una página. Una navegación que acaba en
+/// descarga no lanza ContentLoading: solo NavigationCompleted sin éxito.
+fn hook_pagina(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Error> {
+    let handler = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+        CON_PAGINA.with(|p| p.borrow_mut().insert(tab_id));
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        core.add_ContentLoading(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Pestañas sin página que hay que cerrar porque su navegación era una descarga.
+pub fn take_download_only_tabs() -> Vec<u64> {
+    SOLO_DESCARGA.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
 fn tiene_descargas(core: &ICoreWebView2) -> bool {
@@ -542,7 +573,39 @@ fn soltar_retenidos() {
 pub fn take_download_events() -> Vec<EventoDescarga> {
     // Fuera de los callbacks de WebView2, que es donde se puede cerrar.
     soltar_retenidos();
+    vigilar_retenidas();
     DESCARGA_EVENTOS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+/// SmartScreen retiene archivos sin decirlo: la operación sigue "en curso" con
+/// todos los bytes recibidos y la API no ofrece otra señal. Se pregunta a la
+/// propia operación porque el último aviso de progreso puede no haber llegado.
+fn vigilar_retenidas() {
+    let ahora = now_ms();
+    let vivas: Vec<(u64, ICoreWebView2DownloadOperation)> = DESCARGAS.with(|d| {
+        d.borrow()
+            .iter()
+            .filter(|(_, a)| !a.retenida)
+            .map(|(id, a)| (*id, a.op.clone()))
+            .collect()
+    });
+    for (id, op) in vivas {
+        let en_curso = estado_de(&op) == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        let (recibidos, total) = avance(&op);
+        let completa = en_curso && total == Some(recibidos);
+        let retenida = DESCARGAS.with(|d| {
+            let mut d = d.borrow_mut();
+            let Some(a) = d.get_mut(&id) else {
+                return false;
+            };
+            a.completa_desde = completa.then(|| a.completa_desde.unwrap_or(ahora));
+            a.retenida = downloads::esta_retenida(a.completa_desde, ahora);
+            a.retenida
+        });
+        if retenida {
+            avisar_descarga(EventoDescarga::Retenida { id, recibidos });
+        }
+    }
 }
 
 fn avisar_descarga(evento: EventoDescarga) {
@@ -566,14 +629,35 @@ fn reinicio_de(url: &str, origen: Option<&ICoreWebView2>) -> Option<Reinicio> {
     Some((id, previa.ruta, previa.anteriores))
 }
 
-/// Muestra el panel de descargas de WebView2, donde se confirman los archivos
-/// que SmartScreen retiene.
-pub fn open_security_prompt(core: &ICoreWebView2) {
-    if let Ok(c9) = core.cast::<ICoreWebView2_9>() {
-        unsafe {
-            let _ = c9.OpenDefaultDownloadDialog();
-        }
+/// Qué se ha hecho para que el usuario pueda confirmar una descarga retenida.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Aviso {
+    /// Se ha abierto el diálogo de WebView2, que ya la tenía.
+    Abierto,
+    /// Se ha cancelado y pedido otra vez con el diálogo a la vista.
+    Repetida,
+}
+
+/// Lleva al usuario al aviso de seguridad de la descarga `id` usando el WebView
+/// visible. Las descargas con el diálogo oculto no salen en él (comprobado), así
+/// que hay que volver a pedirlas sin ocultarlo; una navegación que acaba en
+/// descarga no cambia la página.
+pub fn show_security_prompt(core: &ICoreWebView2, id: u64) -> Option<Aviso> {
+    let (url, oculta) =
+        DESCARGAS.with(|d| d.borrow().get(&id).map(|a| (a.url.clone(), a.oculta)))?;
+    if !oculta {
+        let c9 = core.cast::<ICoreWebView2_9>().ok()?;
+        return unsafe { c9.OpenDefaultDownloadDialog() }
+            .is_ok()
+            .then_some(Aviso::Abierto);
     }
+    // Solo lo que se puede volver a pedir por su dirección.
+    if !url.starts_with("http") || !cancel_download(id) {
+        return None;
+    }
+    CON_AVISO.with(|c| c.borrow_mut().insert(url.clone()));
+    navigate(core, &url);
+    Some(Aviso::Repetida)
 }
 
 /// Copia de la operación, para no tener el mapa prestado durante la llamada COM.
@@ -734,6 +818,7 @@ fn cambio_de_estado(id: u64, op: &ICoreWebView2DownloadOperation) {
 fn hook_downloads(
     core: &ICoreWebView2,
     private: bool,
+    tab_id: u64,
     carpeta: Rc<RefCell<PathBuf>>,
 ) -> Result<(), webview2_com::Error> {
     set_profile_download_dir(core, &carpeta.borrow());
@@ -749,9 +834,12 @@ fn hook_downloads(
             args.ResultFilePath(&mut pw)?;
             let propuesta = webview2_com::take_pwstr(pw);
             let nombre = downloads::sanear_nombre(&downloads::nombre_de(&propuesta));
-            // Diálogo de WebView2 oculto, salvo en ejecutables y scripts:
-            // SmartScreen puede retenerlos y solo desde ese diálogo se confirman.
-            args.SetHandled(!downloads::es_peligroso(&nombre))?;
+            // Diálogo de WebView2 oculto, salvo en ejecutables y scripts, que
+            // SmartScreen puede retener y solo desde él se confirman, y en lo que
+            // se repite porque se quedó retenido.
+            let oculta = !downloads::es_peligroso(&nombre)
+                && !CON_AVISO.with(|c| c.borrow_mut().remove(&url));
+            args.SetHandled(oculta)?;
 
             let previa = reinicio_de(&url, origen.as_ref());
             let reinicio = previa.is_some();
@@ -781,9 +869,9 @@ fn hook_downloads(
             let progreso = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
                 let Some(op) = op else { return Ok(()) };
                 let ahora = now_ms();
-                if downloads::debe_avisar(ultimo.get(), ahora) {
+                let (recibidos, total) = avance(&op);
+                if downloads::debe_avisar(ultimo.get(), ahora, total == Some(recibidos)) {
                     ultimo.set(Some(ahora));
-                    let (recibidos, total) = avance(&op);
                     DESCARGAS.with(|d| {
                         if let Some(a) = d.borrow_mut().get_mut(&id) {
                             // El propio reinicio avisa con cero: no olvidar el máximo.
@@ -833,9 +921,15 @@ fn hook_downloads(
                         recibidos: 0,
                         ruta,
                         anteriores,
+                        completa_desde: None,
+                        retenida: false,
+                        oculta,
                     },
                 )
             });
+            if !CON_PAGINA.with(|p| p.borrow().contains(&tab_id)) {
+                SOLO_DESCARGA.with(|s| s.borrow_mut().push(tab_id));
+            }
         }
         Ok(())
     }));
@@ -1106,7 +1200,8 @@ impl Engine {
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
         let _ = hook_process_failed(&core, tab_id);
-        let _ = hook_downloads(&core, private, Rc::clone(&self.download_dir));
+        let _ = hook_pagina(&core, tab_id);
+        let _ = hook_downloads(&core, private, tab_id, Rc::clone(&self.download_dir));
         phase(22); // navegación inicial
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {

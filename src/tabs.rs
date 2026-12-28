@@ -37,6 +37,8 @@ pub struct Tab {
     pub suspended: bool,
     /// Pestaña de incógnito (WebView2 InPrivate; no se registra en historial).
     pub private: bool,
+    /// Pestaña que la abrió como ventana emergente.
+    pub opener: Option<u64>,
 }
 
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
@@ -73,6 +75,7 @@ impl Tab {
             last_active: Instant::now(),
             suspended: false,
             private: false,
+            opener: None,
         }
     }
 
@@ -157,6 +160,7 @@ impl TabManager {
         let mut tab = Tab::restored(url, "");
         tab.group = inherit;
         tab.private = private;
+        tab.opener = Some(opener);
         let tab_id = tab.id;
         let idx = opener_idx.map(|i| i + 1).unwrap_or(self.tabs.len());
         self.tabs.insert(idx, tab);
@@ -376,6 +380,18 @@ impl TabManager {
             }
         }
         n
+    }
+
+    /// Índice de la pestaña `id`, que se va a cerrar porque solo sirvió para
+    /// descargar. Si es la activa, antes pasa el turno a la que la abrió.
+    pub fn prepare_download_tab_close(&mut self, id: u64) -> Option<usize> {
+        let idx = self.index_of(id)?;
+        if idx == self.active
+            && let Some(opener) = self.tabs[idx].opener.and_then(|o| self.index_of(o))
+        {
+            self.active = opener;
+        }
+        Some(idx)
     }
 
     /// Cierra la tab `idx`. Garantiza que siempre queda al menos una tab.
@@ -745,6 +761,21 @@ mod tests {
         assert_eq!(ids_de_grupos(&m), [b]);
         assert!(m.group(b).unwrap().collapsed);
         assert_eq!(m.create_group(0), b + 1);
+    }
+
+    #[test]
+    fn al_cerrar_la_pestana_de_una_descarga_vuelve_la_que_la_abrio() {
+        let mut m = gestor(3);
+        let (opener, popup) = (m.tabs[0].id, m.tabs[1].id);
+        m.tabs[1].opener = Some(opener);
+        m.active = 1;
+        assert_eq!(m.prepare_download_tab_close(popup), Some(1));
+        assert_eq!(m.active, 0);
+        // Si no estaba activa, la activa no cambia.
+        m.active = 2;
+        assert_eq!(m.prepare_download_tab_close(popup), Some(1));
+        assert_eq!(m.active, 2);
+        assert_eq!(m.prepare_download_tab_close(u64::MAX), None);
     }
 
     #[test]

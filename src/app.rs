@@ -136,7 +136,18 @@ impl eframe::App for AscuaApp {
             self.descargas.aplicar(evento, self.storage.as_ref());
         }
         self.descargas
-            .interrumpir_activas("Ascua se cerró", self.storage.as_ref());
+            .interrumpir_activas(downloads::MOTIVO_CIERRE, self.storage.as_ref());
+        // Sin esperar a otro frame: que la sesión no guarde la URL de una
+        // descarga como si fuera una pestaña.
+        for id in engine::take_download_only_tabs() {
+            if let Some(i) = self.tabs.prepare_download_tab_close(id) {
+                self.tabs.tabs.remove(i);
+                if i < self.tabs.active {
+                    self.tabs.active -= 1;
+                }
+            }
+        }
+        self.persist_session_if_changed();
         engine::cancel_all_downloads();
     }
 }
@@ -283,6 +294,8 @@ pub(crate) enum Action {
     OpenGroupMenu(u32),
     OpenPopup(engine::NewWindowRequest),
     ProcessFailed(engine::ProcessFailedEvent),
+    /// Pestaña (por id) que solo sirvió para iniciar una descarga.
+    CloseDownloadTab(u64),
 }
 
 impl AscuaApp {
@@ -367,6 +380,7 @@ impl AscuaApp {
         // Depuración: ASCUA_DEBUG_URL es la dirección que abre al arrancar la
         // pestaña que quedaría activa (para probar sin teclado).
         if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
+            && !url.is_empty()
             && let Some(tab) = self.tabs.tabs.get_mut(active.min(restored.len() - 1))
         {
             tab.url = url;
@@ -537,9 +551,12 @@ impl AscuaApp {
             pending.push(Action::OpenPopup(r));
         }
         for evento in engine::take_download_events() {
-            if let Some(nombre) = self.descargas.aplicar(evento, self.storage.as_ref()) {
-                self.set_notice(format!("Descarga completada: {nombre}"));
+            if let Some(aviso) = self.descargas.aplicar(evento, self.storage.as_ref()) {
+                self.set_notice(aviso);
             }
+        }
+        for tab in engine::take_download_only_tabs() {
+            pending.push(Action::CloseDownloadTab(tab));
         }
         // Si muere el proceso browser, CADA WebView vivo dispara su propio
         // ProcessFailed; con uno basta para recrear el Engine.
@@ -783,6 +800,13 @@ impl AscuaApp {
                         Some(gid)
                     };
                     self.tab_menu = None;
+                }
+                Action::CloseDownloadTab(id) => {
+                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock)
+                        && let Some(i) = self.tabs.prepare_download_tab_close(id)
+                    {
+                        self.tabs.close(i, engine, bounds, HOME_URL, ab);
+                    }
                 }
                 Action::OpenPopup(req) => {
                     engine::log(&format!("OpenPopup id={} creando tab...", req.id));
