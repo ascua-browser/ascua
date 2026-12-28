@@ -73,25 +73,25 @@ thread_local! {
 /// Info de un permiso pendiente para mostrar el prompt en la UI.
 pub struct PermissionRequestInfo {
     pub id: u64,
-    pub kind_label: String,
+    pub permiso: Permiso,
     pub origin: String,
 }
 
-/// Etiqueta corta de un tipo de permiso (para el panel de info del sitio).
-pub fn permission_short(kind: i32) -> &'static str {
+/// Tipo de permiso de WebView2 como lo entiende la interfaz.
+pub fn permiso_de(kind: i32) -> Permiso {
     let k = COREWEBVIEW2_PERMISSION_KIND(kind);
     if k == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
-        "Ubicación"
+        Permiso::Ubicacion
     } else if k == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
-        "Cámara"
+        Permiso::Camara
     } else if k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
-        "Micrófono"
+        Permiso::Microfono
     } else if k == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
-        "Notificaciones"
+        Permiso::Notificaciones
     } else if k == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
-        "Portapapeles"
+        Permiso::Portapapeles
     } else {
-        "Otro permiso"
+        Permiso::Otro
     }
 }
 
@@ -120,24 +120,6 @@ pub fn set_remembered(origin: &str, kind: i32, allow: bool) {
     });
 }
 
-fn permission_label(kind: i32) -> String {
-    let k = COREWEBVIEW2_PERMISSION_KIND(kind);
-    if k == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
-        "conocer tu ubicación"
-    } else if k == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
-        "usar tu cámara"
-    } else if k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
-        "usar tu micrófono"
-    } else if k == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
-        "enviarte notificaciones"
-    } else if k == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
-        "leer tu portapapeles"
-    } else {
-        "acceder a una función del dispositivo"
-    }
-    .to_owned()
-}
-
 /// Permisos pendientes de resolver (para la UI).
 pub fn pending_permissions() -> Vec<PermissionRequestInfo> {
     PERM_PENDING.with(|p| {
@@ -145,7 +127,7 @@ pub fn pending_permissions() -> Vec<PermissionRequestInfo> {
             .iter()
             .map(|x| PermissionRequestInfo {
                 id: x.id,
-                kind_label: permission_label(x.kind),
+                permiso: permiso_de(x.kind),
                 origin: x.origin.clone(),
             })
             .collect()
@@ -473,7 +455,8 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
 }
 
 use crate::adblock::{Adblock, host_of};
-use crate::downloads::{self, Estado, EventoDescarga};
+use crate::downloads::{self, Estado, EventoDescarga, Motivo};
+use crate::i18n::{self, Idioma, Permiso, Texto};
 
 // ---- Descargas ----
 // Mismo patrón que permisos y popups: las COM son !Send y sus eventos llegan al
@@ -733,40 +716,40 @@ fn avance(op: &ICoreWebView2DownloadOperation) -> (u64, Option<u64>) {
 }
 
 /// Traduce el motivo de interrupción de WebView2.
-fn motivo_interrupcion(motivo: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
+fn motivo_interrupcion(motivo: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> Motivo {
     use webview2_com::Microsoft::Web::WebView2::Win32 as wv;
     match motivo {
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => "acceso denegado",
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => "disco lleno",
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG => "nombre demasiado largo",
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE => "archivo demasiado grande",
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS => "archivo malicioso",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => Motivo::AccesoDenegado,
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => Motivo::DiscoLleno,
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG => Motivo::NombreLargo,
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE => Motivo::ArchivoGrande,
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS => Motivo::ArchivoMalicioso,
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
-            "bloqueada por seguridad"
+            Motivo::Bloqueada
         }
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => "sin conexión",
-        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => "tiempo de espera agotado",
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => Motivo::SinConexion,
+        wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => Motivo::TiempoAgotado,
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN
-        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => "error de red",
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => Motivo::Red,
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED => {
-            "el servidor no lo permite"
+            Motivo::ServidorNoPermite
         }
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => {
-            "certificado del servidor no válido"
+            Motivo::Certificado
         }
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH
-        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => "archivo incompleto",
+        | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => Motivo::Incompleto,
         wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE
         | wv::COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => {
-            "error del servidor"
+            Motivo::Servidor
         }
-        _ => "error al descargar",
+        _ => Motivo::Otro,
     }
 }
 
@@ -797,7 +780,7 @@ fn cambio_de_estado(id: u64, op: &ICoreWebView2DownloadOperation) {
             } else {
                 reanudable = puede.as_bool();
                 viva = reanudable;
-                Estado::Interrumpida(Some(motivo_interrupcion(motivo).to_owned()))
+                Estado::Interrumpida(Some(motivo_interrupcion(motivo).guardado().to_owned()))
             }
         }
     };
@@ -833,7 +816,8 @@ fn hook_downloads(
             let mut pw = PWSTR::null();
             args.ResultFilePath(&mut pw)?;
             let propuesta = webview2_com::take_pwstr(pw);
-            let nombre = downloads::sanear_nombre(&downloads::nombre_de(&propuesta));
+            let nombre =
+                downloads::sanear_nombre(&downloads::nombre_de(&propuesta), i18n::idioma());
             // Diálogo de WebView2 oculto, salvo en ejecutables y scripts, que
             // SmartScreen puede retener y solo desde él se confirman, y en lo que
             // se repite porque se quedó retenido.
@@ -954,43 +938,151 @@ fn js_string(text: &str) -> String {
         .replace('<', "\\u003c")
 }
 
-/// HTML de la nueva pestaña con el buscador vigente. Logo y fuente se embeben
-/// una vez; la plantilla de búsqueda se sustituye en cada petición.
-pub fn newtab_html(search_template: &str) -> String {
+/// Texto apto para ir dentro de HTML (contenido o atributo).
+fn escapar_html(texto: &str) -> String {
+    texto
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Como `escapar_html`, convirtiendo además `**así**` en negrita.
+fn html_con_negritas(texto: &str) -> String {
+    escapar_html(texto)
+        .split("**")
+        .enumerate()
+        .map(|(i, tramo)| {
+            if i % 2 == 1 {
+                format!("<b>{tramo}</b>")
+            } else {
+                tramo.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Textos visibles de una página interna: (marcador, texto). El marcador es el
+/// `__T_…__` de la plantilla y el `data-t` del elemento que lo muestra.
+fn textos_de_pagina(privada: bool) -> &'static [(&'static str, Texto)] {
+    if privada {
+        &[
+            ("encabezado", Texto::NavegacionPrivada),
+            ("intro", Texto::PrivadaIntro),
+            ("titulo_lista", Texto::PrivadaTitulo),
+            ("no_registra", Texto::PrivadaNoRegistra),
+            ("no_conserva", Texto::PrivadaNoConserva),
+            ("bloquea", Texto::PrivadaBloquea),
+            ("no_oculta", Texto::PrivadaNoOculta),
+        ]
+    } else {
+        &[]
+    }
+}
+
+/// Título de la página, pista del campo de búsqueda y etiqueta del botón.
+fn textos_de_formulario(privada: bool) -> (Texto, Texto, Texto) {
+    if privada {
+        (
+            Texto::NavegacionPrivada,
+            Texto::PrivadaPista,
+            Texto::PaginaIr,
+        )
+    } else {
+        (Texto::NuevaPestana, Texto::PaginaPista, Texto::PaginaIr)
+    }
+}
+
+/// Rellena los marcadores de texto de una plantilla.
+fn traducir_pagina(plantilla: &str, privada: bool, idioma: Idioma) -> String {
+    let (titulo, pista, ir) = textos_de_formulario(privada);
+    let fijo = |texto| escapar_html(i18n::en_idioma(idioma, texto));
+    let mut html = plantilla
+        .replace("__LANG__", idioma.codigo())
+        .replace("__T_titulo__", &fijo(titulo))
+        .replace("__T_pista__", &fijo(pista))
+        .replace("__T_ir__", &fijo(ir));
+    for &(marca, texto) in textos_de_pagina(privada) {
+        html = html.replace(
+            &format!("__T_{marca}__"),
+            &html_con_negritas(i18n::en_idioma(idioma, texto)),
+        );
+    }
+    html
+}
+
+/// HTML de la nueva pestaña con el buscador y el idioma vigentes. Logo y fuente
+/// se embeben una vez; lo demás se sustituye en cada petición.
+pub fn newtab_html(search_template: &str, idioma: Idioma) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
-    HTML.get_or_init(|| {
+    let base = HTML.get_or_init(|| {
         include_str!("../assets/newtab.html")
             .replace("__LOGO__", include_str!("../assets/logo.b64").trim())
             .replace(
                 "__FONT__",
                 include_str!("../assets/spacegrotesk.b64").trim(),
             )
-    })
-    .replace("__SEARCH__", &js_string(search_template))
+    });
+    // La plantilla del usuario, al final: no se interpreta como marcador.
+    traducir_pagina(base, false, idioma).replace("__SEARCH__", &js_string(search_template))
 }
 
-/// HTML de la nueva pestaña privada (modo incógnito).
-pub fn private_html(search_template: &str) -> String {
+/// HTML de la nueva pestaña privada.
+pub fn private_html(search_template: &str, idioma: Idioma) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
-    HTML.get_or_init(|| {
+    let base = HTML.get_or_init(|| {
         include_str!("../assets/private.html").replace(
             "__FONT__",
             include_str!("../assets/spacegrotesk.b64").trim(),
         )
-    })
-    .replace("__SEARCH__", &js_string(search_template))
+    });
+    traducir_pagina(base, true, idioma).replace("__SEARCH__", &js_string(search_template))
 }
 
-/// Cambia el buscador de una página interna ya abierta, sin recargarla.
-pub fn update_page_search(core: &ICoreWebView2, search_template: &str) {
-    let js = HSTRING::from(format!(
-        "window.ascuaBuscador={};",
-        js_string(search_template)
-    ));
+fn ejecutar_js(core: &ICoreWebView2, js: &str) {
+    let js = HSTRING::from(js);
     let completed = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
     unsafe {
         let _ = core.ExecuteScript(PCWSTR(js.as_ptr()), &completed);
     }
+}
+
+/// Cambia el buscador de una página interna ya abierta, sin recargarla.
+pub fn update_page_search(core: &ICoreWebView2, search_template: &str) {
+    ejecutar_js(
+        core,
+        &format!("window.ascuaBuscador={};", js_string(search_template)),
+    );
+}
+
+/// Script que pone en otro idioma los textos de una página interna abierta.
+fn js_de_idioma(privada: bool, idioma: Idioma) -> String {
+    let (titulo, pista, ir) = textos_de_formulario(privada);
+    let textos: serde_json::Map<String, serde_json::Value> = textos_de_pagina(privada)
+        .iter()
+        .map(|&(marca, texto)| {
+            let html = html_con_negritas(i18n::en_idioma(idioma, texto));
+            (marca.to_owned(), html.into())
+        })
+        .collect();
+    format!(
+        "(function(t){{document.documentElement.lang={};document.title={};\
+         document.getElementById('q').placeholder={};\
+         document.querySelector('.go').setAttribute('aria-label',{});\
+         document.querySelectorAll('[data-t]').forEach(function(e){{\
+         e.innerHTML=t[e.getAttribute('data-t')];}});}})({});",
+        js_string(idioma.codigo()),
+        js_string(i18n::en_idioma(idioma, titulo)),
+        js_string(i18n::en_idioma(idioma, pista)),
+        js_string(i18n::en_idioma(idioma, ir)),
+        serde_json::Value::Object(textos),
+    )
+}
+
+/// Cambia el idioma de una página interna ya abierta, sin recargarla.
+pub fn update_page_language(core: &ICoreWebView2, privada: bool, idioma: Idioma) {
+    ejecutar_js(core, &js_de_idioma(privada, idioma));
 }
 
 /// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
@@ -1205,9 +1297,11 @@ impl Engine {
         phase(22); // navegación inicial
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {
-                navigate_to_string(&core, &newtab_html(&self.search_template.borrow()));
+                let buscador = self.search_template.borrow();
+                navigate_to_string(&core, &newtab_html(&buscador, i18n::idioma()));
             } else if url == PRIVATE_NEWTAB_URL {
-                navigate_to_string(&core, &private_html(&self.search_template.borrow()));
+                let buscador = self.search_template.borrow();
+                navigate_to_string(&core, &private_html(&buscador, i18n::idioma()));
             } else {
                 navigate(&core, url);
             }
@@ -1560,6 +1654,56 @@ pub fn document_title(core: &ICoreWebView2) -> String {
             webview2_com::take_pwstr(s)
         } else {
             String::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn las_paginas_internas_salen_completas_en_cada_idioma() {
+        for idioma in [Idioma::Es, Idioma::En] {
+            for html in [
+                newtab_html("https://a.es/?q=%s", idioma),
+                private_html("https://a.es/?q=%s", idioma),
+            ] {
+                assert!(html.contains(&format!("<html lang=\"{}\">", idioma.codigo())));
+                assert!(!html.contains("__T_"));
+                assert!(!html.contains("**no"));
+            }
+        }
+        let privada = private_html("https://a.es/?q=%s", Idioma::En);
+        assert!(privada.contains("<title>Private browsing</title>"));
+        assert!(privada.contains("<b>doesn&#39;t save</b>"));
+    }
+
+    #[test]
+    fn el_texto_insertado_en_html_se_escapa() {
+        assert_eq!(
+            html_con_negritas("a <i> & \"b\" **c'**"),
+            "a &lt;i&gt; &amp; &quot;b&quot; <b>c&#39;</b>"
+        );
+    }
+
+    #[test]
+    fn el_script_de_idioma_lleva_un_texto_por_elemento_marcado() {
+        let js = js_de_idioma(true, Idioma::En);
+        let plantilla = include_str!("../assets/private.html");
+        assert_eq!(
+            plantilla.matches("data-t=\"").count(),
+            textos_de_pagina(true).len()
+        );
+        for (marca, _) in textos_de_pagina(true) {
+            assert!(
+                plantilla.contains(&format!("data-t=\"{marca}\"")),
+                "{marca}"
+            );
+            assert!(js.contains(&format!("\"{marca}\":")), "{marca}");
+        }
+        if let Ok(ruta) = std::env::var("ASCUA_DUMP_JS") {
+            std::fs::write(ruta, js).unwrap();
         }
     }
 }

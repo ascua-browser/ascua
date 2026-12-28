@@ -8,6 +8,7 @@ mod app;
 mod downloads;
 mod engine;
 mod fuzzy;
+mod i18n;
 mod settings;
 mod shell;
 mod storage;
@@ -24,14 +25,15 @@ use app::{AscuaApp, hwnd_from};
 use ui::theme::{apply_style, load_fonts, window_icon_rgba};
 
 fn main() -> eframe::Result {
+    // Hasta leer los ajustes: ASCUA_LANG y, si no, el idioma de Windows.
+    i18n::fijar(
+        settings::EnvOverrides::read()
+            .idioma(&settings::Settings::default(), &shell::idioma_windows()),
+    );
     // Antes de crear nada en %APPDATA%\ascua: mueve los datos de la versión anterior.
     // Si falla se avisa y se sale sin crear nada, para que el siguiente arranque reintente.
     if let Err(e) = storage::migrate_legacy_data_dir() {
-        let text = HSTRING::from(format!(
-            "No se pudieron mover tus datos de la versión anterior (Kaze). \
-             Cierra Kaze si sigue abierto y vuelve a abrir Ascua. \
-             Tus datos no se han modificado.\n\n{e}"
-        ));
+        let text = HSTRING::from(i18n::migracion_fallida(i18n::idioma(), &e.to_string()));
         unsafe {
             MessageBoxW(None, &text, w!("Ascua"), MB_OK | MB_ICONERROR);
         }

@@ -4,12 +4,35 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
+use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows::Win32::UI::Shell::{
     ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, FOLDERID_Downloads,
     KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+/// Primer idioma de la interfaz de Windows (`es-ES`, `en-US`…); vacío si no se
+/// puede saber.
+pub(crate) fn idioma_windows() -> String {
+    let mut buffer = [0u16; 512];
+    let mut largo = buffer.len() as u32;
+    let mut cuantos = 0u32;
+    let resultado = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut cuantos,
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &mut largo,
+        )
+    };
+    if resultado.is_err() {
+        return String::new();
+    }
+    // Lista separada por nulos: vale el primero.
+    let primero = buffer.split(|&c| c == 0).next().unwrap_or_default();
+    String::from_utf16_lossy(primero)
+}
 
 /// Carpeta Descargas del usuario (respeta si la ha movido de sitio).
 pub(crate) fn carpeta_descargas_usuario() -> PathBuf {

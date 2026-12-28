@@ -7,6 +7,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
+use crate::i18n::{self, Texto, t};
 use crate::ui::theme::{
     BORDER, BRAND_ACCENT, BRAND_HOT, BRAND_PRIMARY, ICON_BACK, ICON_DOWNLOAD, ICON_FOLDER,
     ICON_FORWARD, ICON_GLOBE, ICON_HISTORY, ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE,
@@ -36,17 +37,21 @@ impl AscuaApp {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("🔐").size(15.0));
                     ui.label(
-                        egui::RichText::new(format!("{} quiere {}", req.origin, req.kind_label))
-                            .size(14.0),
+                        egui::RichText::new(i18n::pregunta_permiso(
+                            i18n::idioma(),
+                            &req.origin,
+                            req.permiso,
+                        ))
+                        .size(14.0),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Bloquear").clicked() {
+                        if ui.button(t(Texto::Bloquear)).clicked() {
                             engine::resolve_permission(req.id, false, self.perm_remember);
                         }
-                        if ui.button("Permitir").clicked() {
+                        if ui.button(t(Texto::Permitir)).clicked() {
                             engine::resolve_permission(req.id, true, self.perm_remember);
                         }
-                        ui.checkbox(&mut self.perm_remember, "Recordar");
+                        ui.checkbox(&mut self.perm_remember, t(Texto::Recordar));
                     });
                 });
             });
@@ -121,18 +126,16 @@ impl AscuaApp {
             ));
         }
         let bolt_tex = self.bolt_texture.clone();
-        let quality_line = if self.adaptive_quality {
-            format!("  ·  Calidad {:.0}%", quality_factor(self.mem_load) * 100.0)
-        } else {
-            String::new()
-        };
-        let bolt_hover = format!(
-            "Ascua — nueva pestaña\nRAM del sistema: {}%  ·  suspender tras {}s{}{}\n{} pestañas inactivas",
+        let quality = self
+            .adaptive_quality
+            .then(|| (quality_factor(self.mem_load) * 100.0).round() as u64);
+        let bolt_hover = i18n::resumen_logo(
+            i18n::idioma(),
             self.mem_load,
             self.current_threshold.as_secs(),
-            if self.adaptive { " (adaptativo)" } else { "" },
-            quality_line,
-            self.inactive_tab_count(),
+            self.adaptive,
+            quality,
+            self.inactive_tab_count() as u64,
         );
 
         ui.horizontal(|ui| {
@@ -156,21 +159,21 @@ impl AscuaApp {
             ui.add_space(2.0);
             let r = ui.button(self.icon(ICON_BACK, "<"));
             if r.hovered() {
-                self.hover_hint = "Atrás (Alt+←)".to_owned();
+                self.hover_hint = t(Texto::AyudaAtras).to_owned();
             }
             if r.clicked() {
                 pending.push(Action::Back);
             }
             let r = ui.button(self.icon(ICON_FORWARD, ">"));
             if r.hovered() {
-                self.hover_hint = "Adelante (Alt+→)".to_owned();
+                self.hover_hint = t(Texto::AyudaAdelante).to_owned();
             }
             if r.clicked() {
                 pending.push(Action::Forward);
             }
             let r = ui.button(self.icon(ICON_REFRESH, "R"));
             if r.hovered() {
-                self.hover_hint = "Recargar (F5)".to_owned();
+                self.hover_hint = t(Texto::AyudaRecargar).to_owned();
             }
             if r.clicked() {
                 pending.push(Action::Reload);
@@ -190,9 +193,9 @@ impl AscuaApp {
             let r = ui.button(star);
             if r.hovered() {
                 self.hover_hint = if bookmarked {
-                    "Quitar de marcadores (Ctrl+D)".to_owned()
+                    t(Texto::AyudaQuitarMarcador).to_owned()
                 } else {
-                    "Guardar en marcadores (Ctrl+D)".to_owned()
+                    t(Texto::AyudaGuardarMarcador).to_owned()
                 };
             }
             if r.clicked() {
@@ -200,14 +203,14 @@ impl AscuaApp {
             }
             let r = ui.button(self.icon(ICON_FOLDER, "B"));
             if r.hovered() {
-                self.hover_hint = "Marcadores (Ctrl+Shift+B)".to_owned();
+                self.hover_hint = t(Texto::AyudaMarcadores).to_owned();
             }
             if r.clicked() {
                 self.toggle_bookmarks();
             }
             let r = ui.button(self.icon(ICON_HISTORY, "H"));
             if r.hovered() {
-                self.hover_hint = "Historial (Ctrl+H)".to_owned();
+                self.hover_hint = t(Texto::AyudaHistorial).to_owned();
             }
             if r.clicked() {
                 self.toggle_history();
@@ -215,7 +218,7 @@ impl AscuaApp {
             self.draw_downloads_button(ui);
             let r = ui.button(self.icon(ICON_MENU, "≡"));
             if r.hovered() {
-                self.hover_hint = "Menú".to_owned();
+                self.hover_hint = t(Texto::Menu).to_owned();
             }
             if r.clicked() {
                 self.show_menu = !self.show_menu;
@@ -227,19 +230,19 @@ impl AscuaApp {
             }
 
             // Icono de seguridad del sitio (candado HTTPS / privado / globo).
-            let (sec_icon, sec_col, sec_hint) = {
+            let (sec_icon, sec_col) = {
                 let t = self.tabs.active_tab();
                 let is_priv = t.map(|t| t.private).unwrap_or(false);
                 let url = t.map(|t| t.url.clone()).unwrap_or_default();
                 let soft = TEXT_SOFT;
                 if is_priv {
-                    (ICON_PRIVATE, BRAND_HOT, "Navegación privada")
+                    (ICON_PRIVATE, BRAND_HOT)
                 } else if url.starts_with("https://") {
-                    (ICON_LOCK, soft, "Conexión segura (HTTPS)")
+                    (ICON_LOCK, soft)
                 } else if url.starts_with("http://") {
-                    (ICON_INFO, BRAND_HOT, "Conexión no segura (HTTP)")
+                    (ICON_INFO, BRAND_HOT)
                 } else {
-                    (ICON_GLOBE, soft, "")
+                    (ICON_GLOBE, soft)
                 }
             };
             let sec = ui.add(
@@ -247,7 +250,7 @@ impl AscuaApp {
                     .sense(egui::Sense::click()),
             );
             if sec.hovered() {
-                self.hover_hint = "Información del sitio".to_owned();
+                self.hover_hint = t(Texto::InformacionDelSitio).to_owned();
             }
             if sec.clicked() {
                 self.show_site_info = !self.show_site_info;
@@ -258,7 +261,6 @@ impl AscuaApp {
                 self.show_settings = false;
                 self.show_downloads = false;
             }
-            let _ = sec_hint;
 
             // De derecha a izquierda: primero el escudo y el campo de URL ocupa
             // todo lo que quede.
@@ -270,7 +272,7 @@ impl AscuaApp {
                     .desired_width(ui.available_width())
                     .min_size(egui::vec2(0.0, ROW_HEIGHT))
                     .vertical_align(egui::Align::Center)
-                    .hint_text("Busca o escribe una URL")
+                    .hint_text(t(Texto::BuscaOEscribeUrl))
                     .show(ui);
                 let resp = &output.response;
                 focus_ring(ui, resp);
@@ -350,7 +352,7 @@ impl AscuaApp {
             ui.painter().rect_filled(hecho, 1.5, color);
         }
         if r.hovered() {
-            self.hover_hint = "Descargas (Ctrl+J)".to_owned();
+            self.hover_hint = t(Texto::AyudaDescargas).to_owned();
         }
         if r.clicked() {
             self.toggle_downloads();
@@ -388,16 +390,17 @@ impl AscuaApp {
         } else {
             self.icon(ICON_SHIELD, "S").color(BRAND_ACCENT)
         };
+        let idioma = i18n::idioma();
         let hover = if !ready {
-            "Adblock: cargando listas de filtros…".to_owned()
+            t(Texto::CargandoFiltros).to_owned()
         } else if off {
-            format!("Adblock desactivado en {host} — click para activarlo")
+            i18n::bloqueo_desactivado(idioma, &host)
         } else {
-            format!("{count} requests bloqueados en esta pestaña — click para desactivar en {host}")
+            i18n::bloqueadas(idioma, count.into(), &host)
         };
         // La fila va de derecha a izquierda: primero el contador, luego el escudo.
         let count_text = if off {
-            "off".to_owned()
+            t(Texto::BloqueoApagado).to_owned()
         } else {
             count.to_string()
         };

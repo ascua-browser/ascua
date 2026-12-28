@@ -2,6 +2,7 @@
 //! variables de entorno. La lógica es pura; la base de datos solo se toca a
 //! través de `Storage::get_setting` / `set_setting`.
 
+use crate::i18n::{self, Idioma, Texto};
 use crate::storage::Storage;
 
 pub const DUCKDUCKGO_TEMPLATE: &str = "https://duckduckgo.com/?q=%s";
@@ -24,6 +25,52 @@ pub const ENV_SUSPEND_SECS: &str = "ASCUA_SUSPEND_SECS";
 pub const ENV_ADAPTIVE: &str = "ASCUA_ADAPTIVE";
 pub const ENV_ADAPTIVE_QUALITY: &str = "ASCUA_ADAPTIVE_QUALITY";
 pub const ENV_RENDERER_LIMIT: &str = "ASCUA_RENDERER_LIMIT";
+pub const ENV_LANG: &str = "ASCUA_LANG";
+
+/// Ajuste de idioma de la interfaz.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum AjusteIdioma {
+    /// El de la interfaz de Windows.
+    #[default]
+    Auto,
+    Es,
+    En,
+}
+
+impl AjusteIdioma {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Es, Self::En];
+
+    /// Identificador con el que se guarda.
+    pub fn id(self) -> &'static str {
+        match self.fijo() {
+            Some(idioma) => idioma.codigo(),
+            None => "auto",
+        }
+    }
+
+    /// Idioma que impone, si no es automático.
+    pub fn fijo(self) -> Option<Idioma> {
+        match self {
+            Self::Auto => None,
+            Self::Es => Some(Idioma::Es),
+            Self::En => Some(Idioma::En),
+        }
+    }
+
+    /// Nombre que se muestra en la página de ajustes.
+    pub fn label(self, idioma: Idioma) -> &'static str {
+        let texto = match self {
+            Self::Auto => Texto::IdiomaAutomatico,
+            Self::Es => Texto::Espanol,
+            Self::En => Texto::Ingles,
+        };
+        i18n::en_idioma(idioma, texto)
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SearchEngine {
@@ -58,14 +105,14 @@ impl SearchEngine {
     }
 
     /// Nombre que se muestra en la página de ajustes.
-    pub fn label(self) -> &'static str {
+    pub fn label(self, idioma: Idioma) -> &'static str {
         match self {
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Google => "Google",
             Self::Bing => "Bing",
             Self::Brave => "Brave",
             Self::Startpage => "Startpage",
-            Self::Custom => "Personalizado",
+            Self::Custom => i18n::en_idioma(idioma, Texto::Personalizado),
         }
     }
 
@@ -96,10 +143,11 @@ pub enum Key {
     RendererLimit,
     YoutubeAdblock,
     DownloadDir,
+    Language,
 }
 
 impl Key {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -108,6 +156,7 @@ impl Key {
         Self::RendererLimit,
         Self::YoutubeAdblock,
         Self::DownloadDir,
+        Self::Language,
     ];
 
     pub fn name(self) -> &'static str {
@@ -120,6 +169,7 @@ impl Key {
             Self::RendererLimit => "renderer_limit",
             Self::YoutubeAdblock => "youtube_adblock",
             Self::DownloadDir => "download_dir",
+            Self::Language => "language",
         }
     }
 }
@@ -137,6 +187,7 @@ pub struct Settings {
     /// Carpeta de las descargas; vacía = la de Descargas del usuario. Se
     /// conserva aunque no sea válida, para que el usuario pueda corregirla.
     pub download_dir: String,
+    pub language: AjusteIdioma,
 }
 
 impl Default for Settings {
@@ -150,6 +201,7 @@ impl Default for Settings {
             renderer_limit: DEFAULT_RENDERER_LIMIT,
             youtube_adblock: true,
             download_dir: String::new(),
+            language: AjusteIdioma::Auto,
         }
     }
 }
@@ -184,6 +236,9 @@ impl Settings {
             download_dir: get(Key::DownloadDir)
                 .filter(|v| v.len() <= MAX_TEMPLATE_LEN && !v.chars().any(char::is_control))
                 .unwrap_or(d.download_dir),
+            language: get(Key::Language)
+                .and_then(|v| AjusteIdioma::from_id(&v))
+                .unwrap_or(d.language),
         }
     }
 
@@ -202,6 +257,7 @@ impl Settings {
             Key::RendererLimit => self.renderer_limit.to_string(),
             Key::YoutubeAdblock => self.youtube_adblock.to_string(),
             Key::DownloadDir => self.download_dir.clone(),
+            Key::Language => self.language.id().to_owned(),
         }
     }
 
@@ -236,6 +292,8 @@ pub struct EnvOverrides {
     pub adaptive_quality: Option<bool>,
     /// Se pasa a Chromium tal cual, sin validar.
     pub renderer_limit: Option<String>,
+    /// Solo `es` o `en`; cualquier otra cosa se ignora.
+    pub language: Option<Idioma>,
 }
 
 impl EnvOverrides {
@@ -250,6 +308,7 @@ impl EnvOverrides {
             adaptive_suspend: flag(ENV_ADAPTIVE),
             adaptive_quality: flag(ENV_ADAPTIVE_QUALITY),
             renderer_limit: lookup(ENV_RENDERER_LIMIT),
+            language: lookup(ENV_LANG).and_then(|v| Idioma::desde_codigo(&v)),
         }
     }
 
@@ -272,6 +331,16 @@ impl EnvOverrides {
             self.adaptive_quality,
             Some(settings.adaptive_quality),
             false,
+        )
+    }
+
+    /// Idioma de la interfaz: variable de entorno, si no el ajuste, si no el de
+    /// Windows (`sistema` es su nombre de configuración regional).
+    pub fn idioma(&self, settings: &Settings, sistema: &str) -> Idioma {
+        precedence(
+            self.language,
+            settings.language.fijo(),
+            Idioma::desde_configuracion(sistema),
         )
     }
 
@@ -325,6 +394,8 @@ mod tests {
             ("renderer_limit", "33"),
             ("renderer_limit", "4.5"),
             ("youtube_adblock", ""),
+            ("language", "fr"),
+            ("language", "EN"),
         ] {
             assert_eq!(desde(&[(key, value)]), Settings::default(), "{key}={value}");
         }
@@ -415,6 +486,25 @@ mod tests {
     }
 
     #[test]
+    fn el_idioma_sigue_entorno_ajuste_y_windows() {
+        let ajuste = |id: &str| desde(&[("language", id)]);
+        let sin = EnvOverrides::default();
+        assert_eq!(ajuste("auto").language, AjusteIdioma::Auto);
+        assert_eq!(sin.idioma(&ajuste("auto"), "es-ES"), Idioma::Es);
+        assert_eq!(sin.idioma(&ajuste("auto"), "fr-FR"), Idioma::En);
+        assert_eq!(sin.idioma(&ajuste("auto"), ""), Idioma::En);
+        assert_eq!(sin.idioma(&ajuste("en"), "es-ES"), Idioma::En);
+        assert_eq!(sin.idioma(&ajuste("es"), "en-US"), Idioma::Es);
+        let entorno =
+            |v: &str| EnvOverrides::from_lookup(|n| (n == ENV_LANG).then(|| v.to_owned()));
+        assert_eq!(entorno("es").idioma(&ajuste("en"), "en-US"), Idioma::Es);
+        assert_eq!(entorno("en").idioma(&ajuste("es"), "es-ES"), Idioma::En);
+        // Un valor que no se entiende no pisa el ajuste.
+        assert_eq!(entorno("fr").language, None);
+        assert_eq!(entorno("fr").idioma(&ajuste("es"), "en-US"), Idioma::Es);
+    }
+
+    #[test]
     fn ida_y_vuelta_por_la_base_de_datos() {
         let storage = Storage::in_memory().unwrap();
         assert_eq!(Settings::load(&storage), Settings::default());
@@ -427,6 +517,7 @@ mod tests {
             renderer_limit: 12,
             youtube_adblock: false,
             download_dir: "D:\\descargas".to_owned(),
+            language: AjusteIdioma::En,
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();
@@ -450,8 +541,8 @@ mod tests {
         let ajustes = Settings::load(&storage);
         assert_eq!(ajustes.search_template(), GOOGLE_TEMPLATE);
         for html in [
-            crate::engine::newtab_html(ajustes.search_template()),
-            crate::engine::private_html(ajustes.search_template()),
+            crate::engine::newtab_html(ajustes.search_template(), Idioma::Es),
+            crate::engine::private_html(ajustes.search_template(), Idioma::En),
         ] {
             assert!(html.contains(GOOGLE_TEMPLATE));
             assert!(!html.contains("__SEARCH__"));

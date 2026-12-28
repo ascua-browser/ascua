@@ -4,10 +4,11 @@ use eframe::egui;
 
 use crate::app::AscuaApp;
 use crate::downloads::{ENV_DEBUG_DOWNLOAD_DIR, carpeta_valida};
+use crate::i18n::{self, Idioma, Texto, t};
 use crate::settings::{
-    ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_RENDERER_LIMIT, ENV_SUSPEND_SECS, Key,
-    MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS, MIN_RENDERER_LIMIT, MIN_SUSPEND_SECS, SearchEngine,
-    is_valid_template,
+    AjusteIdioma, ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_LANG, ENV_RENDERER_LIMIT,
+    ENV_SUSPEND_SECS, Key, MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS, MIN_RENDERER_LIMIT,
+    MIN_SUSPEND_SECS, SearchEngine, is_valid_template,
 };
 use crate::storage;
 use crate::ui::theme::{BRAND_HOT, SURFACE_FIELD, TEXT_DORMANT, field_outline};
@@ -17,9 +18,10 @@ const ROW_HEIGHT: f32 = 28.0;
 
 impl AscuaApp {
     pub(crate) fn overlay_settings(&mut self, ui: &mut egui::Ui) {
-        if Self::overlay_header(ui, "Ajustes") {
+        if Self::overlay_header(ui, t(Texto::Ajustes)) {
             self.show_settings = false;
         }
+        let idioma = i18n::idioma();
         // Se edita una copia y después se guarda lo que haya cambiado.
         let mut draft = self.settings.clone();
         let env = self.env.clone();
@@ -32,41 +34,64 @@ impl AscuaApp {
                 // La columna de los paneles centra; un formulario va a la izquierda.
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     outline_controls(ui);
-                    section(ui, "Búsqueda");
-                    let group = ui.label("Buscador");
+                    let titulo = ui.scope(|ui| section(ui, t(Texto::SeccionIdioma)));
+                    let fixed = env.language;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        // Fijado por el entorno: se enseña lo que manda.
+                        let mut elegido = match fixed {
+                            Some(Idioma::Es) => AjusteIdioma::Es,
+                            Some(Idioma::En) => AjusteIdioma::En,
+                            None => draft.language,
+                        };
+                        for opcion in AjusteIdioma::ALL {
+                            let r = ui.add_enabled(
+                                fixed.is_none(),
+                                egui::RadioButton::new(elegido == opcion, opcion.label(idioma)),
+                            );
+                            follow_focus(&r);
+                            if r.labelled_by(titulo.response.id).clicked() {
+                                elegido = opcion;
+                                draft.language = opcion;
+                            }
+                        }
+                    });
+                    env_note(ui, fixed.is_some(), ENV_LANG);
+
+                    section(ui, t(Texto::SeccionBusqueda));
+                    let group = ui.label(t(Texto::Buscador));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
                         for engine in SearchEngine::ALL {
-                            let r =
-                                ui.radio_value(&mut draft.search_engine, engine, engine.label());
+                            let r = ui.radio_value(
+                                &mut draft.search_engine,
+                                engine,
+                                engine.label(idioma),
+                            );
                             follow_focus(&r.labelled_by(group.id));
                         }
                     });
                     if draft.search_engine == SearchEngine::Custom {
                         ui.add_space(4.0);
-                        let label = ui.label("Plantilla de búsqueda");
+                        let label = ui.label(t(Texto::PlantillaDeBusqueda));
                         let field = ui
                             .add(
                                 egui::TextEdit::singleline(&mut draft.search_custom_url)
                                     .desired_width(ui.available_width().min(560.0))
-                                    .hint_text("https://ejemplo.com/buscar?q=%s"),
+                                    .hint_text(t(Texto::EjemploPlantilla)),
                             )
                             .labelled_by(label.id);
                         field_outline(ui, &field);
                         follow_focus(&field);
-                        ui.weak("Usa %s donde va la búsqueda");
+                        ui.weak(t(Texto::UsaMarcador));
                         if !is_valid_template(&draft.search_custom_url) {
-                            ui.colored_label(
-                                BRAND_HOT,
-                                "Plantilla no válida: debe empezar por https:// o http:// y \
-                                 contener %s una sola vez. Mientras tanto se usa DuckDuckGo.",
-                            );
+                            ui.colored_label(BRAND_HOT, t(Texto::PlantillaNoValida));
                         }
                     }
 
-                    section(ui, "Descargas");
+                    section(ui, t(Texto::Descargas));
                     let fixed = depuracion.is_some();
-                    let label = ui.label("Carpeta de destino");
+                    let label = ui.label(t(Texto::CarpetaDeDestino));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
                         let mut ruta = depuracion
@@ -90,7 +115,7 @@ impl AscuaApp {
                         }
                         let r = ui.add_enabled(
                             !fixed && !draft.download_dir.is_empty(),
-                            egui::Button::new("Restablecer"),
+                            egui::Button::new(t(Texto::Restablecer)),
                         );
                         follow_focus(&r);
                         if r.clicked() {
@@ -101,29 +126,24 @@ impl AscuaApp {
                         && !draft.download_dir.is_empty()
                         && !carpeta_valida(&draft.download_dir)
                     {
-                        ui.colored_label(
-                            BRAND_HOT,
-                            format!(
-                                "La carpeta no existe o no es un directorio. Mientras tanto se \
-                                 usa {usuario}"
-                            ),
-                        );
+                        ui.colored_label(BRAND_HOT, i18n::carpeta_no_existe(idioma, &usuario));
                     } else if !fixed && draft.download_dir.is_empty() {
-                        ui.weak("Vacío: se usa tu carpeta Descargas");
+                        ui.weak(t(Texto::CarpetaVacia));
                     }
                     env_note(ui, fixed, ENV_DEBUG_DOWNLOAD_DIR);
 
-                    section(ui, "Rendimiento");
+                    section(ui, t(Texto::SeccionRendimiento));
                     let fixed = env.suspend_secs.is_some();
                     number_row(ui, |ui| {
-                        let label = ui.label("Suspender las pestañas inactivas tras");
+                        let label = ui.label(t(Texto::SuspenderTras));
                         let mut secs = if fixed {
                             env.suspend_secs(&draft)
                         } else {
                             draft.suspend_secs
                         };
+                        let sufijo = i18n::sufijo_segundos(idioma, secs);
                         let mut drag = egui::DragValue::new(&mut secs)
-                            .suffix(" segundos")
+                            .suffix(sufijo)
                             .update_while_editing(false);
                         // Un valor de entorno puede salirse del rango: no recortarlo.
                         if !fixed {
@@ -139,26 +159,21 @@ impl AscuaApp {
 
                     let fixed = env.adaptive_suspend.is_some();
                     let mut on = env.adaptive_suspend(&draft);
-                    if checkbox(
-                        ui,
-                        !fixed,
-                        &mut on,
-                        "Suspensión adaptativa según la memoria del sistema",
-                    ) {
+                    if checkbox(ui, !fixed, &mut on, t(Texto::SuspensionAdaptativa)) {
                         draft.adaptive_suspend = on;
                     }
                     env_note(ui, fixed, ENV_ADAPTIVE);
 
                     let fixed = env.adaptive_quality.is_some();
                     let mut on = env.adaptive_quality(&draft);
-                    if checkbox(ui, !fixed, &mut on, "Calidad de imagen adaptativa") {
+                    if checkbox(ui, !fixed, &mut on, t(Texto::CalidadAdaptativa)) {
                         draft.adaptive_quality = on;
                     }
                     env_note(ui, fixed, ENV_ADAPTIVE_QUALITY);
 
                     let fixed = env.renderer_limit.is_some();
                     number_row(ui, |ui| {
-                        let label = ui.label("Límite de procesos de página");
+                        let label = ui.label(t(Texto::LimiteProcesos));
                         let mut limit = env
                             .renderer_limit(&draft)
                             .parse()
@@ -174,27 +189,24 @@ impl AscuaApp {
                             draft.renderer_limit = limit;
                         }
                     });
-                    ui.weak("Se aplica al reiniciar Ascua");
+                    ui.weak(t(Texto::AlReiniciar));
                     env_note(ui, fixed, ENV_RENDERER_LIMIT);
 
-                    section(ui, "Bloqueo de anuncios");
+                    section(ui, t(Texto::SeccionBloqueo));
                     checkbox(
                         ui,
                         true,
                         &mut draft.youtube_adblock,
-                        "Bloquear anuncios en YouTube",
+                        t(Texto::BloquearYoutube),
                     );
-                    ui.weak(
-                        "Se aplica al recargar la página. El filtrado de red de las listas \
-                         sigue activo.",
-                    );
+                    ui.weak(t(Texto::NotaYoutube));
 
                     ui.add_space(24.0);
                     ui.separator();
-                    ui.weak(format!(
-                        "Ascua {} · Datos en {}",
+                    ui.weak(i18n::acerca_de(
+                        idioma,
                         env!("CARGO_PKG_VERSION"),
-                        storage::data_dir()
+                        &storage::data_dir(),
                     ));
                 });
             });
@@ -256,7 +268,7 @@ fn number_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 fn env_note(ui: &mut egui::Ui, fixed: bool, name: &str) {
     if fixed {
-        ui.weak(format!("Fijado por la variable de entorno {name}"));
+        ui.weak(i18n::fijado_por_entorno(i18n::idioma(), name));
     }
 }
 

@@ -8,6 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use crate::app::AscuaApp;
 use crate::downloads::{Descarga, Estado, es_peligroso, linea_estado};
 use crate::engine;
+use crate::i18n::{self, Texto, t};
 use crate::shell;
 use crate::ui::theme::{BORDER, BRAND_HOT, BRAND_PRIMARY, SURFACE_RAISED, TEXT_SOFT};
 use crate::util::short_host;
@@ -39,13 +40,13 @@ impl AscuaApp {
     }
 
     pub(crate) fn overlay_downloads(&mut self, ui: &mut egui::Ui) {
-        if Self::overlay_header(ui, "Descargas") {
+        if Self::overlay_header(ui, t(Texto::Descargas)) {
             self.show_downloads = false;
         }
         ui.scope(|ui| {
             outline_buttons(ui);
             // Siempre activo: desactivado perdía el contorno.
-            if ui.button("Vaciar lista").clicked() {
+            if ui.button(t(Texto::VaciarLista)).clicked() {
                 self.descargas.vaciar(self.storage.as_ref());
             }
         });
@@ -57,7 +58,7 @@ impl AscuaApp {
             .show(ui, |ui| {
                 if self.descargas.lista.is_empty() {
                     ui.add_space(20.0);
-                    ui.weak("No hay descargas");
+                    ui.weak(t(Texto::SinDescargas));
                 }
                 for d in &self.descargas.lista {
                     let confirmando = self.descargas.confirmar == Some(d.clave);
@@ -90,7 +91,7 @@ impl AscuaApp {
                 if motor.is_some_and(engine::resume_download) {
                     self.descargas.marcar(clave, Estado::EnCurso, storage);
                 } else {
-                    self.set_notice("No se puede reanudar esta descarga");
+                    self.set_notice(t(Texto::NoSeReanuda));
                 }
             }
             Orden::Cancelar => {
@@ -102,13 +103,13 @@ impl AscuaApp {
             Orden::Abrir | Orden::ConfirmarApertura => {
                 self.descargas.confirmar = None;
                 if !shell::abrir_archivo(&ruta) {
-                    self.set_notice("No se pudo abrir el archivo");
+                    self.set_notice(t(Texto::NoSeAbrioArchivo));
                 }
             }
             Orden::DescartarApertura => self.descargas.confirmar = None,
             Orden::Mostrar => {
                 if !shell::mostrar_en_carpeta(&ruta) {
-                    self.set_notice("No se pudo abrir la carpeta");
+                    self.set_notice(t(Texto::NoSeAbrioCarpeta));
                 }
             }
             Orden::Quitar => self.descargas.quitar(clave, storage),
@@ -126,8 +127,11 @@ impl AscuaApp {
         };
         // Cada perfil ve solo sus descargas.
         if tab.private != privada {
-            let donde = if privada { "de incógnito" } else { "normal" };
-            self.set_notice(format!("Cambia a una pestaña {donde} para ver el aviso"));
+            self.set_notice(t(if privada {
+                Texto::AvisoEnPrivada
+            } else {
+                Texto::AvisoEnNormal
+            }));
             return;
         }
         let hecho = tab
@@ -139,7 +143,7 @@ impl AscuaApp {
             // La repetida entra como descarga nueva: sobra la fila anterior.
             Some(engine::Aviso::Repetida) => self.descargas.quitar(clave, self.storage.as_ref()),
             Some(engine::Aviso::Abierto) => {}
-            None => self.set_notice("No se puede mostrar el aviso de esta descarga"),
+            None => self.set_notice(t(Texto::NoSeMuestraAviso)),
         }
     }
 }
@@ -157,12 +161,13 @@ fn fila(ui: &mut egui::Ui, d: &Descarga, confirmando: bool) -> Option<Orden> {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(egui::RichText::new(d.nombre()).size(15.0)).truncate());
 
-            let mut estado = linea_estado(&d.estado, d.recibidos, d.total);
+            let mut estado = linea_estado(i18n::idioma(), &d.estado, d.recibidos, d.total);
             if d.retenida() {
-                estado = "Pendiente de tu confirmación en el aviso de seguridad".to_owned();
+                estado = t(Texto::PendienteConfirmacion).to_owned();
             }
             if completada && !existe {
-                estado.push_str(" · Archivo no encontrado");
+                estado.push_str(" · ");
+                estado.push_str(t(Texto::ArchivoNoEncontrado));
             }
             let color = match d.estado {
                 Estado::Interrumpida(_) => BRAND_HOT,
@@ -190,42 +195,39 @@ fn fila(ui: &mut egui::Ui, d: &Descarga, confirmando: bool) -> Option<Orden> {
                 };
                 match d.estado {
                     Estado::EnCurso => {
-                        boton(ui, true, "Pausar", Orden::Pausar);
-                        boton(ui, true, "Cancelar", Orden::Cancelar);
+                        boton(ui, true, t(Texto::Pausar), Orden::Pausar);
+                        boton(ui, true, t(Texto::Cancelar), Orden::Cancelar);
                         if d.puede_pedir_confirmacion() {
-                            boton(ui, true, "Ver aviso de seguridad", Orden::VerAviso);
+                            boton(ui, true, t(Texto::VerAviso), Orden::VerAviso);
                         }
                     }
                     Estado::Pausada => {
-                        boton(ui, true, "Reanudar", Orden::Reanudar);
-                        boton(ui, true, "Cancelar", Orden::Cancelar);
+                        boton(ui, true, t(Texto::Reanudar), Orden::Reanudar);
+                        boton(ui, true, t(Texto::Cancelar), Orden::Cancelar);
                     }
                     Estado::Interrumpida(_) if d.reanudable => {
-                        boton(ui, true, "Reanudar", Orden::Reanudar);
+                        boton(ui, true, t(Texto::Reanudar), Orden::Reanudar);
                     }
                     Estado::Completada => {
-                        boton(ui, existe, "Abrir", Orden::Abrir);
-                        boton(ui, existe, "Mostrar en carpeta", Orden::Mostrar);
+                        boton(ui, existe, t(Texto::Abrir), Orden::Abrir);
+                        boton(ui, existe, t(Texto::MostrarEnCarpeta), Orden::Mostrar);
                     }
                     Estado::Cancelada | Estado::Interrumpida(_) => {}
                 }
                 if !d.estado.activa() {
-                    boton(ui, true, "Quitar de la lista", Orden::Quitar);
+                    boton(ui, true, t(Texto::QuitarDeLista), Orden::Quitar);
                 }
             });
 
             if confirmando && existe {
                 ui.add_space(4.0);
-                ui.colored_label(
-                    BRAND_HOT,
-                    "Este archivo puede modificar tu equipo. ¿Abrir de todos modos?",
-                );
+                ui.colored_label(BRAND_HOT, t(Texto::AvisoPeligroso));
                 ui.horizontal(|ui| {
                     outline_buttons(ui);
-                    if ui.button("Abrir de todos modos").clicked() {
+                    if ui.button(t(Texto::AbrirDeTodosModos)).clicked() {
                         orden = Some(Orden::ConfirmarApertura);
                     }
-                    if ui.button("No abrir").clicked() {
+                    if ui.button(t(Texto::NoAbrir)).clicked() {
                         orden = Some(Orden::DescartarApertura);
                     }
                 });

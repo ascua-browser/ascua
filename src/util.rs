@@ -1,5 +1,6 @@
 //! Funciones libres sin estado de interfaz.
 
+use crate::i18n::{self, Idioma};
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
@@ -188,15 +189,17 @@ pub(crate) fn adaptive_threshold(base: Duration, load: u32) -> Duration {
 
 /// Línea de estado del menú (pestañas sin WebView y uso de RAM del sistema), en
 /// dos tramos para poder colorear el de la RAM.
-pub(crate) fn suspended_summary(suspended: usize, mem_load: u32) -> (String, String) {
-    let tabs = if suspended == 1 {
-        "pestaña suspendida"
-    } else {
-        "pestañas suspendidas"
-    };
+pub(crate) fn suspended_summary(
+    idioma: Idioma,
+    suspended: usize,
+    mem_load: u32,
+) -> (String, String) {
     (
-        format!("{suspended} {tabs} · "),
-        format!("RAM del sistema {mem_load} %"),
+        format!(
+            "{} · ",
+            i18n::pestanas_suspendidas(idioma, suspended as u64)
+        ),
+        i18n::ram_sistema(idioma, mem_load),
     )
 }
 
@@ -254,16 +257,16 @@ mod tests {
 
     #[test]
     fn resumen_de_suspendidas_concuerda_en_numero() {
-        let (tabs, ram) = suspended_summary(1, 87);
+        let (tabs, ram) = suspended_summary(Idioma::Es, 1, 87);
         assert_eq!(tabs, "1 pestaña suspendida · ");
         assert_eq!(ram, "RAM del sistema 87 %");
         assert!(
-            suspended_summary(0, 5)
+            suspended_summary(Idioma::Es, 0, 5)
                 .0
                 .starts_with("0 pestañas suspendidas")
         );
         assert!(
-            suspended_summary(2, 5)
+            suspended_summary(Idioma::Es, 2, 5)
                 .0
                 .starts_with("2 pestañas suspendidas")
         );

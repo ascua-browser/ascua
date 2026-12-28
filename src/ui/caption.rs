@@ -5,6 +5,7 @@ use eframe::egui;
 use egui::emath::GuiRounding as _;
 
 use crate::app::AscuaApp;
+use crate::i18n::{Texto, t};
 use crate::ui::theme::{BRAND_INK, SURFACE_TAB_ACTIVE};
 
 /// Ancho de cada botón de ventana, en píxeles lógicos.
@@ -26,10 +27,10 @@ enum WindowButton {
 impl WindowButton {
     fn label(self) -> &'static str {
         match self {
-            Self::Minimize => "Minimizar",
-            Self::Maximize => "Maximizar",
-            Self::Restore => "Restaurar",
-            Self::Close => "Cerrar",
+            Self::Minimize => t(Texto::Minimizar),
+            Self::Maximize => t(Texto::Maximizar),
+            Self::Restore => t(Texto::Restaurar),
+            Self::Close => t(Texto::Cerrar),
         }
     }
 

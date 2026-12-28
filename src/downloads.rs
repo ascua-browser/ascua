@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{self, Idioma, Texto};
 use crate::storage::{FilaDescarga, Storage};
 
 /// Carpeta de destino forzada, para depuración y pruebas.
@@ -16,9 +17,120 @@ pub const LIMITE_LISTA: usize = 200;
 /// considera retenida.
 pub const ESPERA_RETENCION_MS: u64 = 3000;
 /// Motivo de lo que se corta porque Ascua se cierra.
-pub const MOTIVO_CIERRE: &str = "Ascua se cerró";
+pub const MOTIVO_CIERRE: &str = Motivo::Cierre.guardado();
 /// Longitud máxima de un nombre de archivo propuesto (en caracteres).
 const MAX_NOMBRE: usize = 150;
+
+/// Por qué se interrumpió una descarga. En la base de datos se guarda la clave
+/// de `guardado` (el texto que ya usaban las versiones en un solo idioma) y se
+/// traduce al mostrarlo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Motivo {
+    Cierre,
+    MotorReiniciado,
+    AccesoDenegado,
+    DiscoLleno,
+    NombreLargo,
+    ArchivoGrande,
+    ArchivoMalicioso,
+    Bloqueada,
+    SinConexion,
+    TiempoAgotado,
+    Red,
+    ServidorNoPermite,
+    Certificado,
+    Incompleto,
+    Servidor,
+    Otro,
+}
+
+impl Motivo {
+    const TODOS: [Self; 16] = [
+        Self::Cierre,
+        Self::MotorReiniciado,
+        Self::AccesoDenegado,
+        Self::DiscoLleno,
+        Self::NombreLargo,
+        Self::ArchivoGrande,
+        Self::ArchivoMalicioso,
+        Self::Bloqueada,
+        Self::SinConexion,
+        Self::TiempoAgotado,
+        Self::Red,
+        Self::ServidorNoPermite,
+        Self::Certificado,
+        Self::Incompleto,
+        Self::Servidor,
+        Self::Otro,
+    ];
+
+    /// Clave estable en la base de datos: no traducir ni cambiar.
+    pub const fn guardado(self) -> &'static str {
+        match self {
+            Self::Cierre => "Ascua se cerró",
+            Self::MotorReiniciado => "el motor web se reinició",
+            Self::AccesoDenegado => "acceso denegado",
+            Self::DiscoLleno => "disco lleno",
+            Self::NombreLargo => "nombre demasiado largo",
+            Self::ArchivoGrande => "archivo demasiado grande",
+            Self::ArchivoMalicioso => "archivo malicioso",
+            Self::Bloqueada => "bloqueada por seguridad",
+            Self::SinConexion => "sin conexión",
+            Self::TiempoAgotado => "tiempo de espera agotado",
+            Self::Red => "error de red",
+            Self::ServidorNoPermite => "el servidor no lo permite",
+            Self::Certificado => "certificado del servidor no válido",
+            Self::Incompleto => "archivo incompleto",
+            Self::Servidor => "error del servidor",
+            Self::Otro => "error al descargar",
+        }
+    }
+
+    fn texto(self) -> Texto {
+        match self {
+            Self::Cierre => Texto::MotivoCierre,
+            Self::MotorReiniciado => Texto::MotivoMotorReiniciado,
+            Self::AccesoDenegado => Texto::MotivoAccesoDenegado,
+            Self::DiscoLleno => Texto::MotivoDiscoLleno,
+            Self::NombreLargo => Texto::MotivoNombreLargo,
+            Self::ArchivoGrande => Texto::MotivoArchivoGrande,
+            Self::ArchivoMalicioso => Texto::MotivoArchivoMalicioso,
+            Self::Bloqueada => Texto::MotivoBloqueada,
+            Self::SinConexion => Texto::MotivoSinConexion,
+            Self::TiempoAgotado => Texto::MotivoTiempoAgotado,
+            Self::Red => Texto::MotivoRed,
+            Self::ServidorNoPermite => Texto::MotivoServidorNoPermite,
+            Self::Certificado => Texto::MotivoCertificado,
+            Self::Incompleto => Texto::MotivoIncompleto,
+            Self::Servidor => Texto::MotivoServidor,
+            Self::Otro => Texto::MotivoDescarga,
+        }
+    }
+}
+
+/// Motivo guardado, en el idioma pedido; uno desconocido se muestra tal cual.
+fn traducir_motivo(idioma: Idioma, guardado: &str) -> &str {
+    Motivo::TODOS
+        .into_iter()
+        .find(|m| m.guardado() == guardado)
+        .map_or(guardado, |m| i18n::en_idioma(idioma, m.texto()))
+}
+
+/// Aviso transitorio que provoca un evento de descarga.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AvisoDescarga {
+    Completada(String),
+    Pendiente(String),
+}
+
+impl AvisoDescarga {
+    pub fn texto(&self, idioma: Idioma) -> String {
+        match self {
+            Self::Completada(nombre) => i18n::descarga_completada(idioma, nombre),
+            Self::Pendiente(nombre) => i18n::descarga_pendiente(idioma, nombre),
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Estado {
@@ -186,7 +298,11 @@ impl Descargas {
 
     /// Aplica un evento del motor. Devuelve el aviso que hay que mostrar, si lo
     /// hay: descarga completada o pendiente de confirmación.
-    pub fn aplicar(&mut self, evento: EventoDescarga, storage: Option<&Storage>) -> Option<String> {
+    pub fn aplicar(
+        &mut self,
+        evento: EventoDescarga,
+        storage: Option<&Storage>,
+    ) -> Option<AvisoDescarga> {
         match evento {
             EventoDescarga::Inicio {
                 id,
@@ -238,10 +354,7 @@ impl Descargas {
                 }
                 d.recibidos = recibidos;
                 d.sin_terminar = true;
-                Some(format!(
-                    "Descarga pendiente de tu confirmación: {}",
-                    d.nombre()
-                ))
+                Some(AvisoDescarga::Pendiente(d.nombre()))
             }
             EventoDescarga::Cambio {
                 id,
@@ -261,8 +374,7 @@ impl Descargas {
                 d.reanudable = reanudable;
                 d.sin_terminar = false;
                 guardar(d, storage);
-                (d.estado == Estado::Completada)
-                    .then(|| format!("Descarga completada: {}", d.nombre()))
+                (d.estado == Estado::Completada).then(|| AvisoDescarga::Completada(d.nombre()))
             }
         }
     }
@@ -365,7 +477,7 @@ fn partir_extension(nombre: &str) -> (&str, &str) {
 /// ni caracteres prohibidos, sin marcas que inviertan el texto (disfrazan la
 /// extensión), sin nombres de dispositivo, sin puntos ni espacios finales y de
 /// longitud razonable.
-pub fn sanear_nombre(propuesto: &str) -> String {
+pub fn sanear_nombre(propuesto: &str, idioma: Idioma) -> String {
     let limpio: String = propuesto
         .chars()
         .filter(|c| !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
@@ -396,7 +508,7 @@ pub fn sanear_nombre(propuesto: &str) -> String {
         nombre = recortar(&format!("{base}{ext}"));
     }
     if nombre.is_empty() {
-        return "descarga".to_owned();
+        return i18n::en_idioma(idioma, Texto::NombreDescarga).to_owned();
     }
     if es_reservado(&nombre) {
         nombre.insert(0, '_');
@@ -441,8 +553,8 @@ pub fn carpeta_destino(depuracion: Option<&str>, ajuste: &str, por_defecto: &Pat
     }
 }
 
-/// Tamaño legible con coma decimal (B, kB, MB, GB; base 1000).
-pub fn formato_tamano(bytes: u64) -> String {
+/// Tamaño legible con el separador decimal del idioma (B, kB, MB, GB; base 1000).
+pub fn formato_tamano(idioma: Idioma, bytes: u64) -> String {
     if bytes < 1000 {
         return format!("{bytes} B");
     }
@@ -457,28 +569,32 @@ pub fn formato_tamano(bytes: u64) -> String {
         unidad = siguiente;
     }
     let texto = format!("{valor:.1}");
-    let texto = texto.strip_suffix(".0").unwrap_or(&texto).replace('.', ",");
+    let texto = i18n::decimal(idioma, texto.strip_suffix(".0").unwrap_or(&texto));
     format!("{texto} {unidad}")
 }
 
 /// Texto de estado de una fila.
-pub fn linea_estado(estado: &Estado, recibidos: u64, total: Option<u64>) -> String {
+pub fn linea_estado(idioma: Idioma, estado: &Estado, recibidos: u64, total: Option<u64>) -> String {
+    let tamano = |bytes| formato_tamano(idioma, bytes);
     let avance = || match total.filter(|t| *t > 0) {
-        Some(total) => format!(
-            "{} de {} · {} %",
-            formato_tamano(recibidos),
-            formato_tamano(total),
-            recibidos.min(total) * 100 / total
+        Some(total) => i18n::avance(
+            idioma,
+            &tamano(recibidos),
+            &tamano(total),
+            recibidos.min(total) * 100 / total,
         ),
-        None => formato_tamano(recibidos),
+        None => tamano(recibidos),
     };
+    let fijo = |texto| i18n::en_idioma(idioma, texto).to_owned();
     match estado {
         Estado::EnCurso => avance(),
-        Estado::Pausada => format!("En pausa · {}", avance()),
-        Estado::Completada => format!("Completada · {}", formato_tamano(recibidos)),
-        Estado::Cancelada => "Cancelada".to_owned(),
-        Estado::Interrumpida(Some(motivo)) => format!("Interrumpida: {motivo}"),
-        Estado::Interrumpida(None) => "Interrumpida".to_owned(),
+        Estado::Pausada => i18n::en_pausa(idioma, &avance()),
+        Estado::Completada => i18n::completada(idioma, &tamano(recibidos)),
+        Estado::Cancelada => fijo(Texto::Cancelada),
+        Estado::Interrumpida(Some(motivo)) => {
+            i18n::interrumpida_por(idioma, traducir_motivo(idioma, motivo))
+        }
+        Estado::Interrumpida(None) => fijo(Texto::Interrumpida),
     }
 }
 
@@ -562,12 +678,13 @@ mod tests {
             ("factura\u{202E}fdp.exe", "facturafdp.exe"),
             ("a\nb", "a_b"),
         ] {
-            assert_eq!(sanear_nombre(entrada), salida, "{entrada:?}");
+            assert_eq!(sanear_nombre(entrada, Idioma::Es), salida, "{entrada:?}");
         }
-        let largo = sanear_nombre(&format!("{}.iso", "ñ".repeat(400)));
+        let largo = sanear_nombre(&format!("{}.iso", "ñ".repeat(400)), Idioma::Es);
         assert_eq!(largo.chars().count(), MAX_NOMBRE);
         assert!(largo.ends_with(".iso"));
-        let rara = sanear_nombre(&format!("a.{}", "x".repeat(400)));
+        assert_eq!(sanear_nombre("", Idioma::En), "download");
+        let rara = sanear_nombre(&format!("a.{}", "x".repeat(400)), Idioma::Es);
         assert_eq!(rara.chars().count(), MAX_NOMBRE);
     }
 
@@ -606,13 +723,15 @@ mod tests {
             (2_500_000_000, "2,5 GB"),
             (1_500_000_000_000, "1500 GB"),
         ] {
-            assert_eq!(formato_tamano(bytes), texto, "{bytes}");
+            assert_eq!(formato_tamano(Idioma::Es, bytes), texto, "{bytes}");
+            let ingles = texto.replace(',', ".");
+            assert_eq!(formato_tamano(Idioma::En, bytes), ingles, "{bytes}");
         }
     }
 
     #[test]
     fn linea_de_estado() {
-        let linea = |e: Estado, r, t| linea_estado(&e, r, t);
+        let linea = |e: Estado, r, t| linea_estado(Idioma::Es, &e, r, t);
         assert_eq!(
             linea(Estado::EnCurso, 3_200_000, Some(10_000_000)),
             "3,2 MB de 10 MB · 32 %"
@@ -633,6 +752,45 @@ mod tests {
             "Interrumpida: sin conexión"
         );
         assert_eq!(linea(Estado::Interrumpida(None), 5, None), "Interrumpida");
+    }
+
+    #[test]
+    fn linea_de_estado_en_ingles() {
+        let linea = |e: Estado, r, t| linea_estado(Idioma::En, &e, r, t);
+        assert_eq!(
+            linea(Estado::EnCurso, 3_200_000, Some(10_000_000)),
+            "3.2 MB of 10 MB · 32%"
+        );
+        assert_eq!(
+            linea(Estado::Pausada, 5_000, Some(10_000)),
+            "Paused · 5 kB of 10 kB · 50%"
+        );
+        assert_eq!(linea(Estado::Completada, 1_500, None), "Completed · 1.5 kB");
+        assert_eq!(linea(Estado::Cancelada, 5, None), "Canceled");
+        // El motivo se guarda con su clave y se traduce al mostrarlo.
+        let motivo = Some(Motivo::SinConexion.guardado().to_owned());
+        assert_eq!(
+            linea(Estado::Interrumpida(motivo), 5, None),
+            "Interrupted: no connection"
+        );
+        assert_eq!(
+            linea(Estado::Interrumpida(Some("otra cosa".into())), 5, None),
+            "Interrupted: otra cosa"
+        );
+    }
+
+    #[test]
+    fn cada_motivo_guardado_se_traduce() {
+        for motivo in Motivo::TODOS {
+            assert_eq!(
+                traducir_motivo(Idioma::Es, motivo.guardado()),
+                motivo.guardado()
+            );
+            assert_ne!(
+                traducir_motivo(Idioma::En, motivo.guardado()),
+                motivo.guardado()
+            );
+        }
     }
 
     #[test]
@@ -721,7 +879,7 @@ mod tests {
         };
         let aviso = d.aplicar(retenida, None);
         assert_eq!(
-            aviso.as_deref(),
+            aviso.map(|a| a.texto(Idioma::Es)).as_deref(),
             Some("Descarga pendiente de tu confirmación: 1.zip")
         );
         assert!(d.lista[0].retenida() && d.lista[0].puede_pedir_confirmacion());
@@ -802,7 +960,10 @@ mod tests {
         );
         assert_eq!(d.progreso_conjunto(), Some(Some(0.2)));
         let aviso = d.aplicar(cambio(1, Estado::Completada, 100), s);
-        assert_eq!(aviso.as_deref(), Some("Descarga completada: 1.zip"));
+        assert_eq!(
+            aviso.map(|a| a.texto(Idioma::Es)).as_deref(),
+            Some("Descarga completada: 1.zip")
+        );
         assert_eq!(storage.list_downloads(10)[0].state, "completada");
         // Un evento rezagado no resucita una descarga terminada.
         assert!(d.aplicar(cambio(1, Estado::EnCurso, 1), s).is_none());

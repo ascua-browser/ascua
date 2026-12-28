@@ -10,6 +10,7 @@ use crate::adblock;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::fuzzy::{fuzzy_score, fuzzy_score_strict};
+use crate::i18n::{self, Idioma, Texto, t};
 use crate::storage::Storage;
 use crate::tabs::Tab;
 use crate::ui::theme::{
@@ -51,12 +52,12 @@ pub(crate) enum Seccion {
 }
 
 impl Seccion {
-    fn titulo(self) -> Option<&'static str> {
+    fn titulo(self) -> Option<Texto> {
         match self {
-            Seccion::Comandos => Some("Comandos"),
-            Seccion::Pestanas => Some("Pestañas abiertas"),
-            Seccion::Marcadores => Some("Marcadores"),
-            Seccion::Historial => Some("Historial"),
+            Seccion::Comandos => Some(Texto::Comandos),
+            Seccion::Pestanas => Some(Texto::PestanasAbiertas),
+            Seccion::Marcadores => Some(Texto::Marcadores),
+            Seccion::Historial => Some(Texto::Historial),
             Seccion::Direccion => None,
         }
     }
@@ -104,40 +105,36 @@ pub(crate) struct Fuentes<'a> {
     pub(crate) buscador: &'a str,
     /// Hay otro navegador predeterminado al que mandar la página.
     pub(crate) externo: bool,
+    pub(crate) idioma: Idioma,
 }
 
 /// Comandos fijos: (orden, etiqueta, atajo, solo en páginas web).
-const COMANDOS: &[(Orden, &str, &str, bool)] = &[
-    (Orden::NuevaPestana, "Nueva pestaña", "Ctrl+T", false),
+const COMANDOS: &[(Orden, Texto, &str, bool)] = &[
+    (Orden::NuevaPestana, Texto::NuevaPestana, "Ctrl+T", false),
     (
         Orden::NuevaPrivada,
-        "Nueva pestaña de incógnito",
+        Texto::NuevaPrivada,
         "Ctrl+Shift+N",
         false,
     ),
-    (Orden::CerrarPestana, "Cerrar pestaña", "Ctrl+W", false),
-    (Orden::Recargar, "Recargar", "Ctrl+R", false),
-    (Orden::Atras, "Atrás", "Alt+←", false),
-    (Orden::Adelante, "Adelante", "Alt+→", false),
-    (Orden::Historial, "Historial", "Ctrl+H", false),
-    (Orden::Descargas, "Descargas", "Ctrl+J", false),
-    (Orden::Marcadores, "Marcadores", "Ctrl+Shift+B", false),
+    (Orden::CerrarPestana, Texto::CerrarPestana, "Ctrl+W", false),
+    (Orden::Recargar, Texto::Recargar, "Ctrl+R", false),
+    (Orden::Atras, Texto::Atras, "Alt+←", false),
+    (Orden::Adelante, Texto::Adelante, "Alt+→", false),
+    (Orden::Historial, Texto::Historial, "Ctrl+H", false),
+    (Orden::Descargas, Texto::Descargas, "Ctrl+J", false),
+    (Orden::Marcadores, Texto::Marcadores, "Ctrl+Shift+B", false),
     (
         Orden::AlternarMarcador,
-        "Añadir o quitar marcador",
+        Texto::AlternarMarcador,
         "Ctrl+D",
         true,
     ),
-    (Orden::Ajustes, "Ajustes", "Ctrl+,", false),
-    (
-        Orden::AlternarBloqueo,
-        "Activar o desactivar el bloqueo de anuncios en este sitio",
-        "",
-        true,
-    ),
+    (Orden::Ajustes, Texto::Ajustes, "Ctrl+,", false),
+    (Orden::AlternarBloqueo, Texto::AlternarBloqueo, "", true),
     (
         Orden::NavegadorExterno,
-        "Abrir en el navegador predeterminado",
+        Texto::AbrirEnPredeterminado,
         "",
         true,
     ),
@@ -209,6 +206,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
         .filter(|(.., solo_web)| en_web || !solo_web)
         .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
         .filter_map(|(orden, etiqueta, atajo, _)| {
+            let etiqueta = i18n::en_idioma(fuentes.idioma, *etiqueta);
             let puntos = fuzzy_score_strict(consulta, etiqueta)?;
             let detalle = match orden {
                 Orden::AlternarBloqueo => adblock::host_of(url_activa).unwrap_or("").to_owned(),
@@ -216,7 +214,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             };
             Some(Fila {
                 seccion: Seccion::Comandos,
-                etiqueta: (*etiqueta).to_owned(),
+                etiqueta: etiqueta.to_owned(),
                 detalle,
                 atajo,
                 privada: false,
@@ -230,7 +228,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
     // Páginas ya listadas, para no repetirlas más abajo.
     let mut vistas: HashSet<String> = HashSet::new();
 
-    // Las de incógnito no se enseñan, salvo la que ya se está viendo.
+    // Las privadas no se enseñan, salvo la que ya se está viendo.
     let pestanas = fuentes
         .tabs
         .iter()
@@ -243,13 +241,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             } else {
                 short_host(&t.url)
             };
-            let etiqueta = if !t.title.trim().is_empty() {
-                t.title.clone()
-            } else if interna || t.url.is_empty() {
-                "Nueva pestaña".to_owned()
-            } else {
-                t.url.clone()
-            };
+            let etiqueta = t.titulo_visible(fuentes.idioma).to_owned();
             let puntos = mejor(consulta, [&etiqueta, &host])?;
             vistas.insert(clave(&t.url).to_owned());
             Some(Fila {
@@ -301,9 +293,9 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
 
     if let Some(url) = url_from_input(consulta, fuentes.buscador) {
         let etiqueta = if es_busqueda(consulta, fuentes.buscador) {
-            format!("Buscar «{consulta}»")
+            i18n::buscar(fuentes.idioma, consulta)
         } else {
-            format!("Ir a {url}")
+            i18n::ir_a(fuentes.idioma, &url)
         };
         filas.push(Fila {
             seccion: Seccion::Direccion,
@@ -364,6 +356,7 @@ impl AscuaApp {
                 storage: self.storage.as_ref(),
                 buscador: self.settings.search_template(),
                 externo: self.navegador_externo,
+                idioma: i18n::idioma(),
             },
         )
     }
@@ -409,7 +402,7 @@ impl AscuaApp {
                 .margin(egui::Margin::symmetric(12, 10))
                 // Tab no saca el foco del campo.
                 .lock_focus(true)
-                .hint_text("Escribe un comando, una pestaña o una dirección"),
+                .hint_text(t(Texto::PistaPaleta)),
         );
         // También tras pinchar en un hueco, que deja el foco sin dueño.
         if self.paleta.enfocar || ui.memory(|m| m.focused().is_none()) {
@@ -496,7 +489,7 @@ fn dibujar_rotulo(ui: &mut egui::Ui, seccion: Seccion) -> egui::Rect {
         ui.painter().text(
             rect.left_bottom() + egui::vec2(12.0, -4.0),
             egui::Align2::LEFT_BOTTOM,
-            titulo,
+            t(titulo),
             egui::FontId::proportional(11.5),
             TEXT_SOFT,
         );
@@ -592,6 +585,7 @@ mod tests {
                 storage,
                 buscador: DUCKDUCKGO_TEMPLATE,
                 externo: true,
+                idioma: Idioma::Es,
             },
         )
     }
@@ -777,9 +771,35 @@ mod tests {
                 storage: None,
                 buscador: DUCKDUCKGO_TEMPLATE,
                 externo: false,
+                idioma: Idioma::Es,
             },
         );
         assert!(lista.iter().all(|f| f.orden != Orden::NavegadorExterno));
+    }
+
+    #[test]
+    fn la_paleta_en_ingles() {
+        let tabs = pestanas();
+        let lista = |consulta: &str| {
+            construir_filas(
+                consulta,
+                &Fuentes {
+                    tabs: &tabs,
+                    activa: 0,
+                    storage: None,
+                    buscador: DUCKDUCKGO_TEMPLATE,
+                    externo: false,
+                    idioma: Idioma::En,
+                },
+            )
+        };
+        assert_eq!(lista("")[0].etiqueta, "New tab");
+        assert_eq!(lista("sett")[0].orden, Orden::Ajustes);
+        assert_eq!(elegida(&lista("zzzz")), "Search “zzzz”");
+        assert_eq!(
+            elegida(&lista("localhost:3000")),
+            "Go to http://localhost:3000"
+        );
     }
 
     #[test]

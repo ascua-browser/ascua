@@ -11,6 +11,7 @@ use windows::Win32::Foundation::RECT;
 
 use crate::adblock::Adblock;
 use crate::engine::{self, Engine, FaviconSlot, WebView};
+use crate::i18n::{self, Idioma, Texto};
 
 /// Contador global de ids de tab (empieza en 1; 0 queda libre como "sin opener").
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -79,18 +80,25 @@ impl Tab {
         }
     }
 
+    /// Título que se muestra. El de las páginas internas sale de su dirección,
+    /// no del guardado, para que siga al idioma vigente; el resto usa el título
+    /// de la página o, si no tiene, la dirección.
+    pub fn titulo_visible(&self, idioma: Idioma) -> &str {
+        let fijo = |texto| i18n::en_idioma(idioma, texto);
+        match self.url.as_str() {
+            engine::NEWTAB_URL => fijo(Texto::NuevaPestana),
+            engine::PRIVATE_NEWTAB_URL => fijo(Texto::NavegacionPrivada),
+            _ if !self.title.trim().is_empty() => &self.title,
+            "" => fijo(Texto::NuevaPestana),
+            url => url,
+        }
+    }
+
     pub fn label(&self) -> String {
-        let t = if self.title.trim().is_empty() {
-            &self.url
-        } else {
-            &self.title
-        };
+        let t = self.titulo_visible(i18n::idioma());
         let mut label: String = t.chars().take(20).collect();
         if t.chars().count() > 20 {
             label.push('…');
-        }
-        if label.is_empty() {
-            label = "Nueva tab".to_owned();
         }
         label
     }
@@ -200,12 +208,17 @@ impl TabManager {
 
     /// Crea un grupo nuevo con la tab `idx` dentro. Devuelve el id.
     pub fn create_group(&mut self, idx: usize) -> u32 {
+        self.create_group_in(idx, i18n::idioma())
+    }
+
+    /// Como `create_group`, con el nombre por defecto en `idioma`.
+    pub fn create_group_in(&mut self, idx: usize, idioma: Idioma) -> u32 {
         let id = self.next_group_id;
         self.next_group_id += 1;
         let color = GROUP_COLORS[self.groups.len() % GROUP_COLORS.len()];
         self.groups.push(TabGroup {
             id,
-            name: format!("Grupo {}", self.groups.len() + 1),
+            name: i18n::nombre_grupo(idioma, self.groups.len() + 1),
             color,
             collapsed: false,
         });
@@ -490,9 +503,9 @@ impl TabManager {
         }
     }
 
-    /// Lleva el buscador nuevo a las páginas internas ya abiertas. Las dormidas
-    /// se despiertan (volverán a suspenderse solas).
-    pub fn update_internal_pages(&mut self, search_template: &str) {
+    /// Lleva el buscador y el idioma nuevos a las páginas internas ya abiertas.
+    /// Las dormidas se despiertan (volverán a suspenderse solas).
+    pub fn update_internal_pages(&mut self, search_template: &str, idioma: Idioma) {
         for tab in &mut self.tabs {
             if tab.url != engine::NEWTAB_URL && tab.url != engine::PRIVATE_NEWTAB_URL {
                 continue;
@@ -504,6 +517,8 @@ impl TabManager {
                 tab.last_active = Instant::now();
             }
             engine::update_page_search(&wv.core, search_template);
+            let privada = tab.url == engine::PRIVATE_NEWTAB_URL;
+            engine::update_page_language(&wv.core, privada, idioma);
         }
     }
 
@@ -588,8 +603,8 @@ mod tests {
     #[test]
     fn crea_grupos_con_id_nombre_y_color_consecutivos() {
         let mut m = gestor(2);
-        assert_eq!(m.create_group(0), 0);
-        assert_eq!(m.create_group(1), 1);
+        assert_eq!(m.create_group_in(0, Idioma::Es), 0);
+        assert_eq!(m.create_group_in(1, Idioma::Es), 1);
         assert_eq!(grupos_de_tabs(&m), [Some(0), Some(1)]);
         let g = m.group(1).unwrap();
         assert_eq!(g.name, "Grupo 2");
@@ -713,10 +728,10 @@ mod tests {
     #[test]
     fn el_nombre_de_grupo_puede_repetirse_tras_borrar() {
         let mut m = gestor(3);
-        let a = m.create_group(0);
-        m.create_group(1);
+        let a = m.create_group_in(0, Idioma::Es);
+        m.create_group_in(1, Idioma::Es);
         m.delete_group(a);
-        let c = m.create_group(2);
+        let c = m.create_group_in(2, Idioma::Es);
         assert_eq!(c, 2);
         // Comportamiento actual; ver informe
         let nombres: Vec<&str> = m.groups.iter().map(|g| g.name.as_str()).collect();
@@ -776,6 +791,20 @@ mod tests {
         assert_eq!(m.prepare_download_tab_close(popup), Some(1));
         assert_eq!(m.active, 2);
         assert_eq!(m.prepare_download_tab_close(u64::MAX), None);
+    }
+
+    #[test]
+    fn el_titulo_de_las_paginas_internas_sigue_al_idioma() {
+        let guardada = Tab::restored(engine::NEWTAB_URL, "Nueva pestaña");
+        assert_eq!(guardada.titulo_visible(Idioma::En), "New tab");
+        let privada = Tab::restored(engine::PRIVATE_NEWTAB_URL, "");
+        assert_eq!(privada.titulo_visible(Idioma::Es), "Navegación privada");
+        assert_eq!(privada.titulo_visible(Idioma::En), "Private browsing");
+        let web = Tab::restored("https://a.es/", "Nueva pestaña");
+        assert_eq!(web.titulo_visible(Idioma::En), "Nueva pestaña");
+        let sin_titulo = Tab::restored("https://a.es/", " ");
+        assert_eq!(sin_titulo.titulo_visible(Idioma::En), "https://a.es/");
+        assert_eq!(Tab::restored("", "").titulo_visible(Idioma::En), "New tab");
     }
 
     #[test]

@@ -2,6 +2,7 @@ use eframe::egui;
 
 use crate::app::{Action, AscuaApp};
 use crate::engine;
+use crate::i18n::{self, Texto, t};
 use crate::storage;
 use crate::ui::palette::ANCHO_PALETA;
 use crate::ui::theme::{
@@ -74,7 +75,7 @@ impl AscuaApp {
 
     /// Panel de información del sitio (candado): seguridad + permisos + cookies.
     fn overlay_site_info(&mut self, ui: &mut egui::Ui, _pending: &mut [Action]) {
-        if Self::overlay_header(ui, "Información del sitio") {
+        if Self::overlay_header(ui, t(Texto::InformacionDelSitio)) {
             self.show_site_info = false;
         }
         let (url, is_private) = self
@@ -89,30 +90,30 @@ impl AscuaApp {
         // Estado de seguridad.
         if is_private {
             ui.label(
-                egui::RichText::new("🕶  Navegación privada")
+                egui::RichText::new(format!("🕶  {}", t(Texto::NavegacionPrivada)))
                     .color(TEXT_PRIVATE)
                     .size(14.0),
             );
         } else if url.starts_with("https://") {
             ui.label(
-                egui::RichText::new("🔒  La conexión es segura (HTTPS)")
+                egui::RichText::new(format!("🔒  {}", t(Texto::ConexionSegura)))
                     .color(egui::Color32::from_rgb(0x9e, 0xce, 0x6a))
                     .size(14.0),
             );
         } else if url.starts_with("http://") {
             ui.label(
-                egui::RichText::new("⚠  La conexión NO es segura (HTTP)")
+                egui::RichText::new(format!("⚠  {}", t(Texto::ConexionNoSegura)))
                     .color(BRAND_HOT)
                     .size(14.0),
             );
             ui.label(
-                egui::RichText::new("No introduzcas contraseñas ni datos de pago en este sitio.")
+                egui::RichText::new(t(Texto::AvisoNoSegura))
                     .weak()
                     .size(12.5),
             );
         } else {
             ui.label(
-                egui::RichText::new("Página interna de Ascua")
+                egui::RichText::new(t(Texto::PaginaInterna))
                     .weak()
                     .size(14.0),
             );
@@ -123,16 +124,21 @@ impl AscuaApp {
         ui.add_space(10.0);
 
         // Permisos del sitio.
-        ui.label(egui::RichText::new("Permisos").strong().size(15.0));
+        ui.label(egui::RichText::new(t(Texto::Permisos)).strong().size(15.0));
         ui.add_space(4.0);
         let perms = engine::remembered_for(&host);
         if perms.is_empty() {
-            ui.weak("Este sitio no tiene permisos configurados. Se te preguntará cuando los pida.");
+            ui.weak(t(Texto::SinPermisos));
         } else {
             for (kind, allow) in &perms {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(engine::permission_short(*kind)).size(14.0));
-                    let state = if *allow { "Permitido" } else { "Bloqueado" };
+                    let nombre = t(engine::permiso_de(*kind).nombre());
+                    ui.label(egui::RichText::new(nombre).size(14.0));
+                    let state = t(if *allow {
+                        Texto::Permitido
+                    } else {
+                        Texto::Bloqueado
+                    });
                     let col = if *allow {
                         egui::Color32::from_rgb(0x9e, 0xce, 0x6a)
                     } else {
@@ -140,13 +146,13 @@ impl AscuaApp {
                     };
                     ui.label(egui::RichText::new(state).color(col).size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Restablecer").clicked() {
+                        if ui.small_button(t(Texto::Restablecer)).clicked() {
                             engine::forget_permission(&host, *kind);
                         }
                         let (lbl, to) = if *allow {
-                            ("Bloquear", false)
+                            (t(Texto::Bloquear), false)
                         } else {
-                            ("Permitir", true)
+                            (t(Texto::Permitir), true)
                         };
                         if ui.small_button(lbl).clicked() {
                             engine::set_remembered(&host, *kind, to);
@@ -162,14 +168,14 @@ impl AscuaApp {
 
         // Cookies y datos.
         ui.label(
-            egui::RichText::new("Cookies y datos del sitio")
+            egui::RichText::new(t(Texto::CookiesYDatos))
                 .strong()
                 .size(15.0),
         );
         ui.add_space(4.0);
         if url.starts_with("http") {
             if ui
-                .button("🗑  Borrar cookies y datos de este sitio")
+                .button(format!("🗑  {}", t(Texto::BorrarCookies)))
                 .clicked()
                 && let Some(core) = self
                     .tabs
@@ -180,9 +186,9 @@ impl AscuaApp {
                 engine::clear_site_cookies(&core, &url);
             }
             ui.add_space(4.0);
-            ui.weak("Se eliminarán las cookies y el estado de sesión de este sitio.");
+            ui.weak(t(Texto::SeEliminaranCookies));
         } else {
-            ui.weak("Sin datos para esta página.");
+            ui.weak(t(Texto::SinDatos));
         }
     }
 
@@ -207,53 +213,55 @@ impl AscuaApp {
     }
 
     fn overlay_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if Self::overlay_header(ui, "Menú") {
+        if Self::overlay_header(ui, t(Texto::Menu)) {
             self.show_menu = false;
         }
-        let item = |ui: &mut egui::Ui, label: &str| -> bool {
+        let item = |ui: &mut egui::Ui, icon: &str, texto: Texto| -> bool {
+            let label = format!("{icon}   {}", t(texto));
             ui.add_sized(
                 [ui.available_width(), 40.0],
                 egui::Button::new(egui::RichText::new(label).size(15.0)).fill(SURFACE_RAISED),
             )
             .clicked()
         };
-        if item(ui, "⌨   Comandos") {
+        if item(ui, "⌨", Texto::Comandos) {
             self.open_palette();
         }
         ui.add_space(8.0);
-        if item(ui, "+   Nueva pestaña") {
+        if item(ui, "+", Texto::NuevaPestana) {
             pending.push(Action::NewTab);
             self.show_menu = false;
         }
-        if item(ui, "🕶   Nueva pestaña de incógnito") {
+        if item(ui, "🕶", Texto::NuevaPrivada) {
             pending.push(Action::NewPrivateTab);
             self.show_menu = false;
         }
         ui.add_space(8.0);
-        if item(ui, "☆   Marcadores") {
+        if item(ui, "☆", Texto::Marcadores) {
             self.show_menu = false;
             self.show_bookmarks = true;
         }
-        if item(ui, "🕘   Historial") {
+        if item(ui, "🕘", Texto::Historial) {
             self.show_menu = false;
             self.show_history = true;
         }
-        if item(ui, "⬇   Descargas") {
+        if item(ui, "⬇", Texto::Descargas) {
             self.toggle_downloads();
             self.show_downloads = true;
         }
-        if item(ui, "⚙   Ajustes") {
+        if item(ui, "⚙", Texto::Ajustes) {
             self.toggle_settings();
         }
         if self.navegador_externo {
             ui.add_space(8.0);
-            if item(ui, "↗   Abrir en el navegador predeterminado") {
+            if item(ui, "↗", Texto::AbrirEnPredeterminado) {
                 pending.push(Action::OpenInDefaultBrowser);
                 self.show_menu = false;
             }
         }
         ui.add_space(12.0);
-        let (tabs, ram) = suspended_summary(self.inactive_tab_count(), self.mem_load);
+        let (tabs, ram) =
+            suspended_summary(i18n::idioma(), self.inactive_tab_count(), self.mem_load);
         let soft = ui.visuals().weak_text_color();
         let font = egui::TextStyle::Body.resolve(ui.style());
         let mut line = egui::text::LayoutJob::default();
@@ -264,13 +272,13 @@ impl AscuaApp {
     }
 
     fn overlay_history(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        if Self::overlay_header(ui, "Historial") {
+        if Self::overlay_header(ui, t(Texto::Historial)) {
             self.show_history = false;
         }
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.history_query)
                 .desired_width(ui.available_width())
-                .hint_text("Buscar en el historial…"),
+                .hint_text(t(Texto::BuscarEnHistorial)),
         );
         field_outline(ui, &search);
         ui.add_space(12.0);
@@ -285,7 +293,7 @@ impl AscuaApp {
             .show(ui, |ui| {
                 if rows.is_empty() {
                     ui.add_space(20.0);
-                    ui.weak("No hay páginas en el historial.");
+                    ui.weak(t(Texto::HistorialVacio));
                 }
                 for (url, title) in &rows {
                     ui.horizontal(|ui| {
@@ -315,7 +323,7 @@ impl AscuaApp {
     }
 
     fn overlay_bookmarks(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let close = Self::overlay_header(ui, "Marcadores");
+        let close = Self::overlay_header(ui, t(Texto::Marcadores));
         let folders = self
             .storage
             .as_ref()
@@ -328,7 +336,10 @@ impl AscuaApp {
             .unwrap_or_default();
 
         ui.horizontal(|ui| {
-            if ui.button("+  Nueva carpeta").clicked() {
+            if ui
+                .button(format!("+  {}", t(Texto::NuevaCarpeta)))
+                .clicked()
+            {
                 self.adding_folder = true;
                 self.folder_name_buf.clear();
             }
@@ -337,19 +348,19 @@ impl AscuaApp {
         if self.adding_folder {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label("Nombre:");
+                ui.label(t(Texto::Nombre));
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_buf).desired_width(220.0),
                 );
                 field_outline(ui, &resp);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Crear").clicked() || enter)
+                if (ui.button(t(Texto::Crear)).clicked() || enter)
                     && !self.folder_name_buf.trim().is_empty()
                 {
                     pending.push(Action::AddFolder(self.folder_name_buf.trim().to_owned()));
                     self.adding_folder = false;
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(t(Texto::Cancelar)).clicked() {
                     self.adding_folder = false;
                 }
             });
@@ -361,9 +372,7 @@ impl AscuaApp {
             .show(ui, |ui| {
                 if bookmarks.is_empty() {
                     ui.add_space(20.0);
-                    ui.weak(
-                        "Sin marcadores. Usa la estrella o Ctrl+D para guardar la página actual.",
-                    );
+                    ui.weak(t(Texto::SinMarcadores));
                 }
                 // Marcadores en la raíz (sin carpeta).
                 Self::draw_bookmark_rows(ui, &bookmarks, None, &folders, pending);
@@ -376,11 +385,11 @@ impl AscuaApp {
                                 .strong()
                                 .size(15.0),
                         );
-                        if ui.small_button("renombrar").clicked() {
+                        if ui.small_button(t(Texto::Renombrar)).clicked() {
                             self.editing_folder = Some(*fid);
                             self.folder_name_buf = fname.clone();
                         }
-                        if ui.small_button("borrar").clicked() {
+                        if ui.small_button(t(Texto::Borrar)).clicked() {
                             pending.push(Action::DeleteFolder(*fid));
                         }
                     });
@@ -394,7 +403,7 @@ impl AscuaApp {
                             field_outline(ui, &resp);
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.button("OK").clicked() || enter {
+                            if ui.button(t(Texto::Aceptar)).clicked() || enter {
                                 pending.push(Action::RenameFolder(
                                     *fid,
                                     self.folder_name_buf.trim().to_owned(),
@@ -430,8 +439,8 @@ impl AscuaApp {
                 if ui.selectable_label(false, label).clicked() {
                     pending.push(Action::NavigateTo(b.url.clone()));
                 }
-                ui.menu_button("mover", |ui| {
-                    if folder.is_some() && ui.button("↑ Raíz").clicked() {
+                ui.menu_button(t(Texto::Mover), |ui| {
+                    if folder.is_some() && ui.button(format!("↑ {}", t(Texto::Raiz))).clicked() {
                         pending.push(Action::MoveBookmark(b.id, None));
                         ui.close();
                     }

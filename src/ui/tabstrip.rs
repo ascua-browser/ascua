@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::app::{Action, AscuaApp};
+use crate::i18n::{self, Texto, t};
 use crate::tabs;
 use crate::ui::caption::BUTTONS_WIDTH;
 use crate::ui::theme::{
@@ -218,7 +219,9 @@ impl AscuaApp {
                     });
                 });
 
-            let add = ui.button(add_icon).on_hover_text("Nueva tab (Ctrl+T)");
+            let add = ui
+                .button(add_icon)
+                .on_hover_text(t(Texto::AyudaNuevaPestana));
             if add.clicked() {
                 pending.push(Action::NewTab);
             }
@@ -251,16 +254,16 @@ impl AscuaApp {
         if let Some(gid) = self.editing_group {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label("Nombre del grupo:");
+                ui.label(t(Texto::NombreDelGrupo));
                 let resp = ui
                     .add(egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0));
                 focus_ring(ui, &resp);
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("OK").clicked() || enter {
+                if ui.button(t(Texto::Aceptar)).clicked() || enter {
                     pending.push(Action::RenameGroup(gid, self.group_name_buf.clone()));
                     self.editing_group = None;
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(t(Texto::Cancelar)).clicked() {
                     self.editing_group = None;
                 }
             });
@@ -286,17 +289,23 @@ impl AscuaApp {
             .fill(SURFACE_MENU)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(format!("“{label}”")).weak());
+                    let titulo = i18n::entrecomillar(i18n::idioma(), &label);
+                    ui.label(egui::RichText::new(titulo).weak());
                     ui.separator();
-                    if !is_active && loaded && !suspended && ui.button("💤 Suspender").clicked() {
+                    if !is_active
+                        && loaded
+                        && !suspended
+                        && ui.button(format!("💤 {}", t(Texto::Suspender))).clicked()
+                    {
                         pending.push(Action::SuspendTab(idx));
                         close = true;
                     }
-                    if !is_active && loaded && suspended && ui.button("Reanudar").clicked() {
+                    if !is_active && loaded && suspended && ui.button(t(Texto::Reanudar)).clicked()
+                    {
                         pending.push(Action::ResumeTab(idx));
                         close = true;
                     }
-                    if ui.button("Nuevo grupo").clicked() {
+                    if ui.button(t(Texto::NuevoGrupo)).clicked() {
                         pending.push(Action::NewGroup(idx));
                         close = true;
                     }
@@ -307,16 +316,16 @@ impl AscuaApp {
                             close = true;
                         }
                     }
-                    if cur_group.is_some() && ui.button("Quitar del grupo").clicked() {
+                    if cur_group.is_some() && ui.button(t(Texto::QuitarDelGrupo)).clicked() {
                         pending.push(Action::UngroupTab(idx));
                         close = true;
                     }
-                    if ui.button("Cerrar pestaña").clicked() {
+                    if ui.button(t(Texto::CerrarPestana)).clicked() {
                         pending.push(Action::CloseTab(idx));
                         close = true;
                     }
                     ui.separator();
-                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                    if ui.button("✕").on_hover_text(t(Texto::CerrarMenu)).clicked() {
                         close = true;
                     }
                 });
@@ -339,13 +348,14 @@ impl AscuaApp {
             .fill(SURFACE_MENU)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(format!("Grupo “{name}”")).weak());
+                    let titulo = i18n::titulo_grupo(i18n::idioma(), &name);
+                    ui.label(egui::RichText::new(titulo).weak());
                     ui.separator();
-                    if ui.button("Renombrar").clicked() {
+                    if ui.button(t(Texto::Renombrar)).clicked() {
                         pending.push(Action::BeginRenameGroup(gid));
                         close = true;
                     }
-                    ui.label("Color:");
+                    ui.label(t(Texto::Color));
                     for c in tabs::GROUP_COLORS {
                         let swatch = egui::Color32::from_rgb(c[0], c[1], c[2]);
                         if ui
@@ -357,11 +367,11 @@ impl AscuaApp {
                         }
                     }
                     ui.separator();
-                    if ui.button("Deshacer grupo").clicked() {
+                    if ui.button(t(Texto::DeshacerGrupo)).clicked() {
                         pending.push(Action::DeleteGroup(gid));
                         close = true;
                     }
-                    if ui.button("✕").on_hover_text("Cerrar menú").clicked() {
+                    if ui.button("✕").on_hover_text(t(Texto::CerrarMenu)).clicked() {
                         close = true;
                     }
                 });

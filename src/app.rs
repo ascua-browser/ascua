@@ -10,8 +10,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock::Adblock;
-use crate::downloads::{self, Descargas};
+use crate::downloads::{self, Descargas, Motivo};
 use crate::engine::{self, Accel, Engine};
+use crate::i18n::{self, Texto, t};
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
@@ -315,12 +316,14 @@ impl AscuaApp {
         engine::log("arranque");
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
-            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            self.init_error = Some(t(Texto::SinHwnd).to_owned());
             return;
         };
         match Storage::new() {
             Ok(s) => self.storage = Some(s),
-            Err(e) => self.init_error = Some(format!("SQLite falló (sesión no persistirá): {e}")),
+            Err(e) => {
+                self.init_error = Some(i18n::fallo_sqlite(i18n::idioma(), &e.to_string()));
+            }
         }
         // Cada ajuste: variable de entorno si está definida, si no lo guardado,
         // si no el valor por defecto (ver settings.rs).
@@ -356,7 +359,7 @@ impl AscuaApp {
                 self.engine = Some(engine);
             }
             Err(e) => {
-                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                self.init_error = Some(i18n::fallo_webview(i18n::idioma(), &e.to_string()));
                 return;
             }
         }
@@ -447,6 +450,7 @@ impl AscuaApp {
 
     /// Aplica en caliente los ajustes vigentes.
     fn apply_settings(&mut self) {
+        i18n::fijar(self.env.idioma(&self.settings, &shell::idioma_windows()));
         self.suspend_after = Duration::from_secs(self.env.suspend_secs(&self.settings));
         self.adaptive = self.env.adaptive_suspend(&self.settings);
         self.adaptive_quality = self.env.adaptive_quality(&self.settings);
@@ -460,17 +464,21 @@ impl AscuaApp {
     /// Guarda los ajustes que han cambiado y los aplica.
     pub(crate) fn commit_settings(&mut self, new: Settings, changed: &[Key]) {
         let template_changed = new.search_template() != self.settings.search_template();
+        let idioma_anterior = i18n::idioma();
         self.settings = new;
         if let Some(storage) = &self.storage {
             let failed = changed
                 .iter()
                 .filter(|&&key| self.settings.save(storage, key).is_err())
                 .count();
+            self.apply_settings();
+            // El aviso, ya en el idioma que haya quedado.
             if failed > 0 {
-                self.set_notice("No se pudo guardar el ajuste");
+                self.set_notice(t(Texto::NoSeGuardoAjuste));
             }
+        } else {
+            self.apply_settings();
         }
-        self.apply_settings();
         if changed.contains(&Key::DownloadDir) {
             let carpeta = self.carpeta_descargas();
             if let Some(engine) = &self.engine {
@@ -484,7 +492,11 @@ impl AscuaApp {
             if let Some(engine) = &self.engine {
                 engine.set_search_template(template);
             }
-            self.tabs.update_internal_pages(template);
+        }
+        let idioma_cambiado = i18n::idioma() != idioma_anterior;
+        if template_changed || idioma_cambiado {
+            self.tabs
+                .update_internal_pages(self.settings.search_template(), i18n::idioma());
         }
     }
 
@@ -552,7 +564,7 @@ impl AscuaApp {
         }
         for evento in engine::take_download_events() {
             if let Some(aviso) = self.descargas.aplicar(evento, self.storage.as_ref()) {
-                self.set_notice(aviso);
+                self.set_notice(aviso.texto(i18n::idioma()));
             }
         }
         for tab in engine::take_download_only_tabs() {
@@ -664,7 +676,7 @@ impl AscuaApp {
                         && self.navegador_externo
                         && !shell::abrir_en_navegador(&url)
                     {
-                        self.set_notice("No se pudo abrir el navegador predeterminado");
+                        self.set_notice(t(Texto::NoSeAbrioNavegador));
                     }
                 }
                 Action::CloseTab(i) => {
@@ -829,7 +841,7 @@ impl AscuaApp {
                     ));
                     engine::resolve_new_window(req.id, core.as_ref());
                     if core.is_none() {
-                        self.set_notice("No se pudo abrir la ventana emergente");
+                        self.set_notice(t(Texto::NoSeAbrioEmergente));
                     }
                     self.scroll_to_active = true;
                     self.close_overlays();
@@ -840,9 +852,7 @@ impl AscuaApp {
                             if i == self.tabs.active {
                                 // La visible se recarga ya.
                                 self.tabs.reload_tab(i);
-                                self.set_notice(
-                                    "La pestaña se reinició tras un fallo del renderizador",
-                                );
+                                self.set_notice(t(Texto::PestanaReiniciada));
                             } else {
                                 // Una inactiva vuelve a lazy: se recrea al activarla
                                 // (recargarla ahora resucitaría su renderer sin que
@@ -852,7 +862,7 @@ impl AscuaApp {
                         }
                     }
                     engine::ProcessFailure::RendererUnresponsive => {
-                        self.set_notice("La página no responde (F5 para recargar)");
+                        self.set_notice(t(Texto::PaginaNoResponde));
                     }
                     engine::ProcessFailure::BrowserExited => {
                         self.recreate_engine(bounds);
@@ -871,11 +881,11 @@ impl AscuaApp {
         engine::cancel_all_downloads();
         self.tabs.invalidate_all();
         self.descargas
-            .interrumpir_activas("el motor web se reinició", self.storage.as_ref());
+            .interrumpir_activas(Motivo::MotorReiniciado.guardado(), self.storage.as_ref());
         self.engine = None;
         self.accel_rx = None;
         let Some(hwnd) = self.hwnd else {
-            self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
+            self.init_error = Some(t(Texto::SinHwnd).to_owned());
             return;
         };
         match self.new_engine(hwnd) {
@@ -884,14 +894,14 @@ impl AscuaApp {
                 self.engine = Some(engine);
             }
             Err(e) => {
-                self.init_error = Some(format!("WebView2 init falló: {e}"));
+                self.init_error = Some(i18n::fallo_webview(i18n::idioma(), &e.to_string()));
                 return;
             }
         }
         if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
             self.tabs.activate(self.tabs.active, engine, bounds, ab);
         }
-        self.set_notice("WebView2 se reinició; las pestañas se recargarán al activarlas");
+        self.set_notice(t(Texto::MotorReiniciado));
     }
 
     fn navigate_from_input(&self) {
@@ -908,8 +918,18 @@ impl AscuaApp {
     /// refleja la URL en la barra y el título en la ventana.
     fn sync_engine_state(&mut self, ctx: &egui::Context) {
         let outcome = self.tabs.sync_active();
-        let (url, title) = match self.tabs.active_tab() {
-            Some(t) => (t.url.clone(), t.title.clone()),
+        let (url, title, visible) = match self.tabs.active_tab() {
+            Some(tab) => {
+                // La ventana sin título de página se queda en "Ascua".
+                let interna =
+                    tab.url == engine::NEWTAB_URL || tab.url == engine::PRIVATE_NEWTAB_URL;
+                let visible = if interna {
+                    tab.titulo_visible(i18n::idioma())
+                } else {
+                    &tab.title
+                };
+                (tab.url.clone(), tab.title.clone(), visible.to_owned())
+            }
             None => return,
         };
 
@@ -919,7 +939,7 @@ impl AscuaApp {
                 tab.blocked.store(0, Ordering::Relaxed);
             }
         }
-        // Las pestañas de incógnito NO se registran en el historial.
+        // Las pestañas privadas NO se registran en el historial.
         let private = self.tabs.active_tab().map(|t| t.private).unwrap_or(false);
         if let Some(storage) = &self.storage {
             if !private && outcome.url_changed && url.starts_with("http") {
@@ -933,10 +953,10 @@ impl AscuaApp {
             self.url_input = display_url(&url);
         }
 
-        let window_title = if title.trim().is_empty() {
+        let window_title = if visible.trim().is_empty() {
             "Ascua".to_owned()
         } else {
-            format!("{title} — Ascua")
+            format!("{visible} — Ascua")
         };
         if window_title != self.last_window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title.clone()));
