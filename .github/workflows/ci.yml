@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+# Solo lectura: la CI no publica nada.
+permissions:
+  contents: read
+
+# Un push nuevo cancela la ejecución anterior de la misma rama o PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  comprobar:
+    name: Formato, clippy, tests y compilación
+    # El proyecto solo compila en Windows (WebView2 y el crate `windows`).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formato
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+
+      # En debug: el perfil release usa LTO y tarda demasiado para cada push.
+      - name: Compilación
+        run: cargo build
