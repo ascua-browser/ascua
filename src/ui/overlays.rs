@@ -3,7 +3,9 @@ use eframe::egui;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::storage;
-use crate::ui::theme::{BRAND_BG, BRAND_HOT, SURFACE_OVERLAY, TEXT_PRIVATE, TEXT_SOFT, focus_ring};
+use crate::ui::theme::{
+    BRAND_ACCENT, BRAND_BG, BRAND_HOT, SURFACE_OVERLAY, TEXT_PRIVATE, TEXT_SOFT, focus_ring,
+};
 use crate::util::{short_host, suspended_summary};
 
 impl AscuaApp {
@@ -214,7 +216,14 @@ impl AscuaApp {
             self.show_menu = false;
         }
         ui.add_space(12.0);
-        ui.weak(suspended_summary(self.inactive_tab_count(), self.mem_load));
+        let (tabs, ram) = suspended_summary(self.inactive_tab_count(), self.mem_load);
+        let soft = ui.visuals().weak_text_color();
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let mut line = egui::text::LayoutJob::default();
+        for (text, color) in [(tabs, soft), (ram, ram_color(self.mem_load, soft))] {
+            line.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
+        }
+        ui.label(line);
     }
 
     fn overlay_history(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
@@ -401,5 +410,28 @@ impl AscuaApp {
                 }
             });
         }
+    }
+}
+
+/// Color de alerta de la RAM del sistema: rojo desde el 85 %, ámbar desde el 70 %.
+fn ram_color(mem_load: u32, normal: egui::Color32) -> egui::Color32 {
+    match mem_load {
+        85.. => BRAND_HOT,
+        70.. => BRAND_ACCENT,
+        _ => normal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_de_ram_segun_umbrales() {
+        let normal = egui::Color32::GRAY;
+        assert_eq!(ram_color(69, normal), normal);
+        assert_eq!(ram_color(70, normal), BRAND_ACCENT);
+        assert_eq!(ram_color(84, normal), BRAND_ACCENT);
+        assert_eq!(ram_color(85, normal), BRAND_HOT);
     }
 }

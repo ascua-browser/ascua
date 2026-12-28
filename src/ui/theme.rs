@@ -126,8 +126,10 @@ pub(crate) const SURFACE_FIELD: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x
 pub(crate) const SURFACE_OVERLAY: egui::Color32 = egui::Color32::from_rgb(0x13, 0x10, 0x0e);
 /// Menús de pestaña y de grupo.
 pub(crate) const SURFACE_MENU: egui::Color32 = egui::Color32::from_rgb(0x20, 0x1b, 0x17);
-/// Pestaña activa, permisos y superficies elevadas.
+/// Permisos y superficies elevadas.
 pub(crate) const SURFACE_RAISED: egui::Color32 = egui::Color32::from_rgb(0x23, 0x1e, 0x1a);
+/// Fondo de la pestaña activa.
+pub(crate) const SURFACE_TAB_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0x2c, 0x25, 0x20);
 pub(crate) const BORDER: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x32, 0x2b);
 
 // Estados de controles.

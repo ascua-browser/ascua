@@ -8,16 +8,16 @@ use crate::adblock;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::ui::theme::{
-    BRAND_ACCENT, BRAND_HOT, ICON_BACK, ICON_FOLDER, ICON_FORWARD, ICON_GLOBE, ICON_HISTORY,
-    ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE, ICON_REFRESH, ICON_SHIELD, ICON_STAR,
-    ICON_STAR_FILLED, SURFACE_RAISED, TEXT_SOFT, focus_ring, toolbar_logo_rgba,
+    BORDER, BRAND_ACCENT, BRAND_HOT, ICON_BACK, ICON_FOLDER, ICON_FORWARD, ICON_GLOBE,
+    ICON_HISTORY, ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE, ICON_REFRESH, ICON_SHIELD,
+    ICON_STAR, ICON_STAR_FILLED, SURFACE_RAISED, TEXT_SOFT, focus_ring, toolbar_logo_rgba,
 };
 use crate::util::quality_factor;
 
 const MAX_SUGGESTIONS: usize = 8;
 /// Alto común de los controles de la barra, para que queden centrados.
 const ROW_HEIGHT: f32 = 28.0;
-/// Ancho mínimo libre en la fila de pestañas para mostrar la ayuda.
+/// Ancho mínimo libre en la fila de pestañas para escribir dentro del hueco.
 const MIN_HINT_WIDTH: f32 = 140.0;
 
 impl AscuaApp {
@@ -52,9 +52,10 @@ impl AscuaApp {
         ui.ctx().request_repaint();
     }
 
-    /// Ayuda del control bajo el ratón, alineada a la derecha en el hueco libre
-    /// de la fila de pestañas. Reemplaza los tooltips flotantes, que el WebView
-    /// nativo taparía.
+    /// Ayuda del control bajo el ratón y avisos transitorios, alineados a la
+    /// derecha en el hueco libre de la fila de pestañas. Reemplaza los tooltips
+    /// flotantes, que el WebView nativo taparía. Sin hueco, la ayuda se omite y
+    /// el aviso se pinta en un recuadro sobre las pestañas.
     pub(crate) fn draw_hint(&mut self, ui: &mut egui::Ui) {
         // El aviso transitorio (popup bloqueado, crash recuperado…) pisa el
         // hover_hint normal durante unos segundos y luego se borra solo.
@@ -63,24 +64,47 @@ impl AscuaApp {
         {
             self.notice = None;
         }
-        let Some(rect) = self.hint_rect.filter(|r| r.width() >= MIN_HINT_WIDTH) else {
+        let Some(rect) = self.hint_rect else {
             return;
         };
+        let fits = rect.width() >= MIN_HINT_WIDTH;
         let (text, color) = match &self.notice {
             Some((msg, _)) => (msg.clone(), BRAND_ACCENT),
-            None => (self.hover_hint.clone(), TEXT_SOFT),
+            None if fits => (self.hover_hint.clone(), TEXT_SOFT),
+            None => return,
         };
         if text.is_empty() {
             return;
         }
+        let padding = egui::vec2(8.0, 4.0);
+        let max_width = if fits {
+            rect.width()
+        } else {
+            ui.max_rect().width() * 0.4 - 2.0 * padding.x
+        };
         let font = egui::FontId::proportional(11.5);
         let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
+        // En el recuadro, el texto deja sitio al margen derecho de este.
+        let right = if fits {
+            rect.right()
+        } else {
+            rect.right() - padding.x
+        };
         let pos = egui::pos2(
-            rect.right() - galley.size().x,
+            right - galley.size().x,
             rect.center().y - galley.size().y / 2.0,
         );
+        if !fits {
+            ui.painter().rect(
+                egui::Rect::from_min_size(pos, galley.size()).expand2(padding),
+                7.0,
+                SURFACE_RAISED,
+                egui::Stroke::new(1.0, BORDER),
+                egui::StrokeKind::Inside,
+            );
+        }
         ui.painter().galley(pos, galley, color);
     }
 

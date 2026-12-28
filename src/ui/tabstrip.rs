@@ -3,7 +3,8 @@ use eframe::egui;
 use crate::app::{Action, AscuaApp};
 use crate::tabs;
 use crate::ui::theme::{
-    BRAND_CARBON, ICON_ADD, SURFACE_MENU, SURFACE_RAISED, TEXT_DORMANT, TEXT_PRIVATE, focus_ring,
+    BRAND_CARBON, BRAND_PRIMARY, ICON_ADD, SURFACE_MENU, SURFACE_TAB_ACTIVE, TEXT_DORMANT,
+    TEXT_PRIVATE, focus_ring,
 };
 
 /// Datos de render de una pestaña:
@@ -120,13 +121,20 @@ impl AscuaApp {
                             };
                             // Pill: fondo elevado en la activa; los demás transparentes.
                             let fill = if *selected {
-                                SURFACE_RAISED
+                                SURFACE_TAB_ACTIVE
                             } else {
                                 egui::Color32::TRANSPARENT
                             };
+                            // La activa va recta por abajo para apoyar su línea.
+                            let bottom_radius = if *selected { 0 } else { 7 };
                             let inner = egui::Frame::new()
                                 .fill(fill)
-                                .corner_radius(7.0)
+                                .corner_radius(egui::CornerRadius {
+                                    nw: 7,
+                                    ne: 7,
+                                    sw: bottom_radius,
+                                    se: bottom_radius,
+                                })
                                 .inner_margin(egui::Margin {
                                     left: 9,
                                     right: 5,
@@ -164,6 +172,12 @@ impl AscuaApp {
                                     );
                                     (lbl, x)
                                 });
+                            if *selected {
+                                // Dentro del rectángulo: no cambia el alto de la fila.
+                                let mut line = inner.response.rect;
+                                line.min.y = line.max.y - 2.0;
+                                ui.painter().rect_filled(line, 0.0, BRAND_PRIMARY);
+                            }
                             let (lbl, x) = inner.inner;
                             if (lbl.clicked() || inner.response.clicked()) && !*selected {
                                 pending.push(Action::ActivateTab(*i));
