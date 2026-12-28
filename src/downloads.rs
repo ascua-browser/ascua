@@ -430,7 +430,7 @@ impl Descargas {
         let (recibidos, total) = activas()
             .filter_map(|d| d.total.map(|t| (d.recibidos.min(t), t)))
             .fold((0u64, 0u64), |(r, t), (dr, dt)| (r + dr, t + dt));
-        Some((total > 0).then(|| recibidos as f32 / total as f32))
+        Some((total > 0).then_some(recibidos as f32 / total as f32))
     }
 }
 
