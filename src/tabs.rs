@@ -162,8 +162,14 @@ impl TabManager {
         self.tabs.insert(idx, tab);
         let counter = Arc::clone(&self.tabs[idx].blocked);
         let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-        match engine.create_popup_webview(bounds, Arc::clone(adblock), counter, favicon, private, tab_id)
-        {
+        match engine.create_popup_webview(
+            bounds,
+            Arc::clone(adblock),
+            counter,
+            favicon,
+            private,
+            tab_id,
+        ) {
             Ok(wv) => {
                 let core = wv.core.clone();
                 self.tabs[idx].live = Some(wv);
@@ -240,7 +246,6 @@ impl TabManager {
             self.tabs.iter().filter_map(|t| t.group).collect();
         self.groups.retain(|g| used.contains(&g.id));
     }
-
 
     /// Activa la tab `idx`: crea su controller si hace falta (lazy) y ajusta visibilidades.
     pub fn activate(&mut self, idx: usize, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
@@ -397,7 +402,8 @@ impl TabManager {
             return;
         }
         let new_active = if idx <= self.active {
-            self.active.saturating_sub(if idx < self.active { 1 } else { 0 })
+            self.active
+                .saturating_sub(if idx < self.active { 1 } else { 0 })
         } else {
             self.active
         };
@@ -501,7 +507,11 @@ impl TabManager {
         if self.active_tab().map(|t| t.private).unwrap_or(false) {
             return 0;
         }
-        self.tabs.iter().take(self.active).filter(|t| !t.private).count()
+        self.tabs
+            .iter()
+            .take(self.active)
+            .filter(|t| !t.private)
+            .count()
     }
 
     pub fn groups_snapshot(&self) -> Vec<TabGroup> {

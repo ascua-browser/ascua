@@ -1,7 +1,7 @@
 //! Único módulo que toca SQLite (regla de Arquitectura.md).
 //! Por ahora: sesión (session_tabs). Historial y bookmarks vienen después.
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use crate::tabs::TabGroup;
 
@@ -58,7 +58,11 @@ fn migrate_in(base: &std::path::Path) -> std::io::Result<Migration> {
             changed = true;
         }
     }
-    Ok(if changed { Migration::Migrated } else { Migration::Nothing })
+    Ok(if changed {
+        Migration::Migrated
+    } else {
+        Migration::Nothing
+    })
 }
 
 /// Migra los datos de la versión anterior (%APPDATA%\kaze) a %APPDATA%\ascua.
@@ -159,13 +163,20 @@ impl Storage {
 
     pub fn bookmark_id(&self, url: &str) -> Option<i64> {
         self.conn
-            .query_row("SELECT id FROM bookmarks WHERE url = ?1", params![url], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT id FROM bookmarks WHERE url = ?1",
+                params![url],
+                |r| r.get(0),
+            )
             .ok()
     }
 
-    pub fn add_bookmark(&self, url: &str, title: &str, folder: Option<i64>) -> rusqlite::Result<()> {
+    pub fn add_bookmark(
+        &self,
+        url: &str,
+        title: &str,
+        folder: Option<i64>,
+    ) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO bookmarks (url, title, folder_id, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![url, title, folder, now_epoch()],
@@ -195,9 +206,10 @@ impl Storage {
 
     /// (id, url, título, folder_id) de todos los marcadores, recientes primero.
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {
-        let Ok(mut stmt) = self.conn.prepare(
-            "SELECT id, url, title, folder_id FROM bookmarks ORDER BY created_at DESC",
-        ) else {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT id, url, title, folder_id FROM bookmarks ORDER BY created_at DESC")
+        else {
             return Vec::new();
         };
         let rows = stmt.query_map([], |r| {
@@ -213,8 +225,10 @@ impl Storage {
     }
 
     pub fn add_folder(&self, name: &str) -> rusqlite::Result<i64> {
-        self.conn
-            .execute("INSERT INTO bookmark_folders (name) VALUES (?1)", params![name])?;
+        self.conn.execute(
+            "INSERT INTO bookmark_folders (name) VALUES (?1)",
+            params![name],
+        )?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -506,8 +520,14 @@ mod tests {
 
     #[test]
     fn normaliza_urls_antiguas() {
-        assert_eq!(normalize_legacy_url("kaze://newtab".into()), "ascua://newtab");
-        assert_eq!(normalize_legacy_url("kaze://private".into()), "ascua://private");
+        assert_eq!(
+            normalize_legacy_url("kaze://newtab".into()),
+            "ascua://newtab"
+        );
+        assert_eq!(
+            normalize_legacy_url("kaze://private".into()),
+            "ascua://private"
+        );
         assert_eq!(
             normalize_legacy_url("https://example.com/kaze://newtab".into()),
             "https://example.com/kaze://newtab"

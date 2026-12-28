@@ -8,17 +8,17 @@ mod engine;
 mod storage;
 mod tabs;
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::core::{HSTRING, w};
 
 use adblock::Adblock;
 use engine::{Accel, Engine};
@@ -71,16 +71,14 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
             .with_title("Ascua")
-            .with_icon(std::sync::Arc::new(
-                {
-                    let (rgba, width, height) = window_icon_rgba(128);
-                    egui::IconData {
-                        rgba,
-                        width,
-                        height,
-                    }
-                },
-            )),
+            .with_icon(std::sync::Arc::new({
+                let (rgba, width, height) = window_icon_rgba(128);
+                egui::IconData {
+                    rgba,
+                    width,
+                    height,
+                }
+            })),
         ..Default::default()
     };
     eframe::run_native(
@@ -128,7 +126,11 @@ fn load_fonts(ctx: &egui::Context) -> bool {
     let segoe = load(&mut fonts, "segoe-ui", &["C:\\Windows\\Fonts\\segoeui.ttf"]);
     // Segoe UI Symbol: monocromo, cubre flechas, dingbats, símbolos misceláneos
     // y muchos emoji como contorno — lo que Space Grotesk y Segoe UI no traen.
-    let symbol = load(&mut fonts, "segoe-symbol", &["C:\\Windows\\Fonts\\seguisym.ttf"]);
+    let symbol = load(
+        &mut fonts,
+        "segoe-symbol",
+        &["C:\\Windows\\Fonts\\seguisym.ttf"],
+    );
     let cjk = load(
         &mut fonts,
         "cjk",
@@ -180,9 +182,7 @@ fn load_fonts(ctx: &egui::Context) -> bool {
         chain.push("emoji".to_owned());
     }
     chain.extend(existing);
-    fonts
-        .families
-        .insert(egui::FontFamily::Proportional, chain);
+    fonts.families.insert(egui::FontFamily::Proportional, chain);
 
     ctx.set_fonts(fonts);
     icons_loaded
@@ -471,12 +471,15 @@ impl AscuaApp {
         self.suspend_after = Duration::from_secs(secs.max(2));
         // Adaptivo por defecto: el umbral se aprieta cuando la RAM del sistema
         // está baja y se relaja cuando sobra. ASCUA_ADAPTIVE=0 lo desactiva.
-        self.adaptive = std::env::var("ASCUA_ADAPTIVE").map(|v| v != "0").unwrap_or(true);
+        self.adaptive = std::env::var("ASCUA_ADAPTIVE")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         // Calidad adaptativa: baja la escala de rasterización bajo presión de RAM.
         // Palanca menor (memoria de GPU), off por defecto para no perder nitidez;
         // ASCUA_ADAPTIVE_QUALITY=1 la activa.
-        self.adaptive_quality =
-            std::env::var("ASCUA_ADAPTIVE_QUALITY").map(|v| v != "0").unwrap_or(false);
+        self.adaptive_quality = std::env::var("ASCUA_ADAPTIVE_QUALITY")
+            .map(|v| v != "0")
+            .unwrap_or(false);
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some("No se pudo obtener el HWND de la ventana".to_owned());
@@ -679,35 +682,46 @@ impl AscuaApp {
         if private {
             pending.push(Action::NewPrivateTab);
         }
-        let (new_tab, close_tab, prev_tab, next_tab, focus_bar, history, reload_r, reload, back, forward, goto_n) =
-            ui.input_mut(|i| {
-                let goto_n: Option<usize> = [
-                    egui::Key::Num1,
-                    egui::Key::Num2,
-                    egui::Key::Num3,
-                    egui::Key::Num4,
-                    egui::Key::Num5,
-                    egui::Key::Num6,
-                    egui::Key::Num7,
-                    egui::Key::Num8,
-                    egui::Key::Num9,
-                ]
-                .iter()
-                .position(|k| i.consume_key(egui::Modifiers::CTRL, *k));
-                (
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
-                    i.consume_key(ctrl_shift, egui::Key::Tab),
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::H),
-                    i.consume_key(egui::Modifiers::CTRL, egui::Key::R),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
-                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
-                    i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
-                    goto_n,
-                )
-            });
+        let (
+            new_tab,
+            close_tab,
+            prev_tab,
+            next_tab,
+            focus_bar,
+            history,
+            reload_r,
+            reload,
+            back,
+            forward,
+            goto_n,
+        ) = ui.input_mut(|i| {
+            let goto_n: Option<usize> = [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+                egui::Key::Num9,
+            ]
+            .iter()
+            .position(|k| i.consume_key(egui::Modifiers::CTRL, *k));
+            (
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::T),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
+                i.consume_key(ctrl_shift, egui::Key::Tab),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::L),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::H),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::R),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
+                i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+                goto_n,
+            )
+        });
         if new_tab {
             pending.push(Action::NewTab);
         }
@@ -715,7 +729,9 @@ impl AscuaApp {
             pending.push(Action::CloseTab(self.tabs.active));
         }
         if prev_tab && n_tabs > 0 {
-            pending.push(Action::ActivateTab((self.tabs.active + n_tabs - 1) % n_tabs));
+            pending.push(Action::ActivateTab(
+                (self.tabs.active + n_tabs - 1) % n_tabs,
+            ));
         }
         if next_tab && n_tabs > 0 {
             pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
@@ -873,8 +889,7 @@ impl AscuaApp {
                                     .italics()
                                     .color(egui::Color32::from_rgb(0x6a, 0x63, 0x82))
                             } else if *private {
-                                egui::RichText::new(label)
-                                    .color(BRAND_ACCENT.linear_multiply(0.85))
+                                egui::RichText::new(label).color(BRAND_ACCENT.linear_multiply(0.85))
                             } else {
                                 egui::RichText::new(label)
                             };
@@ -956,9 +971,8 @@ impl AscuaApp {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 ui.label("Nombre del grupo:");
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0),
-                );
+                let resp = ui
+                    .add(egui::TextEdit::singleline(&mut self.group_name_buf).desired_width(200.0));
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("OK").clicked() || enter {
                     pending.push(Action::RenameGroup(gid, self.group_name_buf.clone()));
@@ -1005,8 +1019,7 @@ impl AscuaApp {
                         close = true;
                     }
                     for g in &groups {
-                        if Some(g.id) != cur_group
-                            && ui.button(format!("→ {}", g.name)).clicked()
+                        if Some(g.id) != cur_group && ui.button(format!("→ {}", g.name)).clicked()
                         {
                             pending.push(Action::AddToGroup(idx, g.id));
                             close = true;
@@ -1149,14 +1162,16 @@ impl AscuaApp {
                     .size(14.0),
             );
             ui.label(
-                egui::RichText::new(
-                    "No introduzcas contraseñas ni datos de pago en este sitio.",
-                )
-                .weak()
-                .size(12.5),
+                egui::RichText::new("No introduzcas contraseñas ni datos de pago en este sitio.")
+                    .weak()
+                    .size(12.5),
             );
         } else {
-            ui.label(egui::RichText::new("Página interna de Ascua").weak().size(14.0));
+            ui.label(
+                egui::RichText::new("Página interna de Ascua")
+                    .weak()
+                    .size(14.0),
+            );
         }
 
         ui.add_space(16.0);
@@ -1202,10 +1217,17 @@ impl AscuaApp {
         ui.add_space(10.0);
 
         // Cookies y datos.
-        ui.label(egui::RichText::new("Cookies y datos del sitio").strong().size(15.0));
+        ui.label(
+            egui::RichText::new("Cookies y datos del sitio")
+                .strong()
+                .size(15.0),
+        );
         ui.add_space(4.0);
         if url.starts_with("http") {
-            if ui.button("🗑  Borrar cookies y datos de este sitio").clicked() {
+            if ui
+                .button("🗑  Borrar cookies y datos de este sitio")
+                .clicked()
+            {
                 if let Some(core) = self
                     .tabs
                     .active_tab()
@@ -1325,15 +1347,17 @@ impl AscuaApp {
         }
         let (text, color) = match &self.notice {
             Some((msg, _)) => (msg.clone(), egui::Color32::from_rgb(0xe0, 0xaf, 0x68)),
-            None => (self.hover_hint.clone(), egui::Color32::from_rgb(0x8b, 0x84, 0xa3)),
+            None => (
+                self.hover_hint.clone(),
+                egui::Color32::from_rgb(0x8b, 0x84, 0xa3),
+            ),
         };
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 16.0;
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&text).size(11.5).color(color))
-                        .truncate(),
+                    egui::Label::new(egui::RichText::new(&text).size(11.5).color(color)).truncate(),
                 );
             });
         });
@@ -1344,8 +1368,11 @@ impl AscuaApp {
         if self.bolt_texture.is_none() {
             let (rgba, w, h) = toolbar_logo_rgba(48);
             let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-            self.bolt_texture =
-                Some(ui.ctx().load_texture("ascua-logo", img, egui::TextureOptions::LINEAR));
+            self.bolt_texture = Some(ui.ctx().load_texture(
+                "ascua-logo",
+                img,
+                egui::TextureOptions::LINEAR,
+            ));
         }
         let bolt_tex = self.bolt_texture.clone();
         // Inactivas = suspendidas O nunca cargadas (lazy); ninguna gasta RAM.
@@ -1747,7 +1774,9 @@ impl AscuaApp {
             .show(ui, |ui| {
                 if bookmarks.is_empty() {
                     ui.add_space(20.0);
-                    ui.weak("Sin marcadores. Usa la estrella o Ctrl+D para guardar la página actual.");
+                    ui.weak(
+                        "Sin marcadores. Usa la estrella o Ctrl+D para guardar la página actual.",
+                    );
                 }
                 // Marcadores en la raíz (sin carpeta).
                 Self::draw_bookmark_rows(ui, &bookmarks, None, &folders, pending);
@@ -1755,7 +1784,11 @@ impl AscuaApp {
                 for (fid, fname) in &folders {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("📁  {fname}")).strong().size(15.0));
+                        ui.label(
+                            egui::RichText::new(format!("📁  {fname}"))
+                                .strong()
+                                .size(15.0),
+                        );
                         if ui.small_button("renombrar").clicked() {
                             self.editing_folder = Some(*fid);
                             self.folder_name_buf = fname.clone();
@@ -1982,7 +2015,11 @@ impl AscuaApp {
                 Action::SuspendTab(i) => self.tabs.suspend_tab(i),
                 Action::ResumeTab(i) => self.tabs.resume_tab(i),
                 Action::OpenTabMenu(i) => {
-                    self.tab_menu = if self.tab_menu == Some(i) { None } else { Some(i) };
+                    self.tab_menu = if self.tab_menu == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    };
                     self.group_menu = None;
                 }
                 Action::OpenGroupMenu(gid) => {
@@ -1996,12 +2033,22 @@ impl AscuaApp {
                 Action::OpenPopup(req) => {
                     engine::log(&format!("OpenPopup id={} creando tab...", req.id));
                     let core = if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-                        self.tabs
-                            .new_popup_tab(engine, bounds, &req.uri, ab, req.private, req.opener)
+                        self.tabs.new_popup_tab(
+                            engine,
+                            bounds,
+                            &req.uri,
+                            ab,
+                            req.private,
+                            req.opener,
+                        )
                     } else {
                         None
                     };
-                    engine::log(&format!("OpenPopup id={} tab creada={}", req.id, core.is_some()));
+                    engine::log(&format!(
+                        "OpenPopup id={} tab creada={}",
+                        req.id,
+                        core.is_some()
+                    ));
                     engine::resolve_new_window(req.id, core.as_ref());
                     if core.is_none() {
                         self.set_notice("No se pudo abrir la ventana emergente");
@@ -2268,7 +2315,7 @@ fn quality_factor(load: u32) -> f64 {
 fn adaptive_threshold(base: Duration, load: u32) -> Duration {
     let base = base.as_secs().max(2);
     let secs = match load {
-        0..=59 => base,               // RAM de sobra: no molestar
+        0..=59 => base,                // RAM de sobra: no molestar
         60..=74 => (base / 3).max(60), // empieza a apretar
         75..=84 => 45,                 // presión media
         85..=91 => 15,                 // presión alta

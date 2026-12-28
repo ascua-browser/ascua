@@ -10,39 +10,39 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, ICoreWebView2,
-    ICoreWebView2Controller, ICoreWebView2Controller3, ICoreWebView2Environment,
-    ICoreWebView2Environment10, ICoreWebView2Deferral, ICoreWebView2EnvironmentOptions,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
+    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_15, ICoreWebView2Controller,
+    ICoreWebView2Controller3, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
-    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    GetCookiesCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetCookiesCompletedHandler,
+    GetFaviconCompletedHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
     WebResourceRequestedEventHandler,
 };
-use windows::core::{w, Error as WinError, Interface, HSTRING, PCWSTR, PWSTR, BOOL};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::core::{BOOL, Error as WinError, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 /// Ranura compartida con el manejador de favicon: bytes PNG del favicon actual.
 pub type FaviconSlot = Arc<Mutex<Option<Vec<u8>>>>;
@@ -398,7 +398,9 @@ fn hook_new_window(
             args.Uri(&mut uri_pw)?;
             let uri = webview2_com::take_pwstr(uri_pw);
             if !is_user_initiated.as_bool() {
-                log(&format!("NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={uri}"));
+                log(&format!(
+                    "NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={uri}"
+                ));
                 args.SetHandled(true)?;
                 return Ok(());
             }
@@ -408,7 +410,9 @@ fn hook_new_window(
                 c.set(v + 1);
                 v
             });
-            log(&format!("NewWindowRequested id={id} opener={tab_id} private={private} uri={uri}"));
+            log(&format!(
+                "NewWindowRequested id={id} opener={tab_id} private={private} uri={uri}"
+            ));
             NEWWIN_PENDING.with(|p| {
                 p.borrow_mut().push(PendingNewWindow {
                     id,
@@ -448,7 +452,10 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
                 ProcessFailure::Other
             };
             PROC_FAILED.with(|p| {
-                p.borrow_mut().push(ProcessFailedEvent { tab: tab_id, kind: mapped });
+                p.borrow_mut().push(ProcessFailedEvent {
+                    tab: tab_id,
+                    kind: mapped,
+                });
             });
         }
         Ok(())
@@ -460,7 +467,7 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
     Ok(())
 }
 
-use crate::adblock::{host_of, Adblock};
+use crate::adblock::{Adblock, host_of};
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
 /// con NavigateToString desde HTML embebido).
@@ -475,7 +482,10 @@ pub fn newtab_html() -> &'static str {
     HTML.get_or_init(|| {
         include_str!("../assets/newtab.html")
             .replace("__LOGO__", include_str!("../assets/logo.b64").trim())
-            .replace("__FONT__", include_str!("../assets/spacegrotesk.b64").trim())
+            .replace(
+                "__FONT__",
+                include_str!("../assets/spacegrotesk.b64").trim(),
+            )
     })
 }
 
@@ -483,8 +493,10 @@ pub fn newtab_html() -> &'static str {
 pub fn private_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
     HTML.get_or_init(|| {
-        include_str!("../assets/private.html")
-            .replace("__FONT__", include_str!("../assets/spacegrotesk.b64").trim())
+        include_str!("../assets/private.html").replace(
+            "__FONT__",
+            include_str!("../assets/spacegrotesk.b64").trim(),
+        )
     })
 }
 
@@ -606,7 +618,15 @@ impl Engine {
         private: bool,
         tab_id: u64,
     ) -> Result<WebView, webview2_com::Error> {
-        self.create_webview_inner(bounds, adblock, blocked_counter, favicon_slot, private, tab_id, None)
+        self.create_webview_inner(
+            bounds,
+            adblock,
+            blocked_counter,
+            favicon_slot,
+            private,
+            tab_id,
+            None,
+        )
     }
 
     fn create_webview_inner(
@@ -628,9 +648,8 @@ impl Engine {
                 if private {
                     // Incógnito real: controller en modo InPrivate (WebView2 no
                     // persiste cookies/historial/caché). Requiere Environment10.
-                    let env10: ICoreWebView2Environment10 = env
-                        .cast()
-                        .map_err(webview2_com::Error::WindowsError)?;
+                    let env10: ICoreWebView2Environment10 =
+                        env.cast().map_err(webview2_com::Error::WindowsError)?;
                     let options = env10.CreateCoreWebView2ControllerOptions()?;
                     options.SetIsInPrivateModeEnabled(true)?;
                     env10
@@ -704,7 +723,8 @@ impl Engine {
 
                     if let Some(prev) = script_id.borrow_mut().take() {
                         let prev = HSTRING::from(prev);
-                        let _ = webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(prev.as_ptr()));
+                        let _ =
+                            webview.RemoveScriptToExecuteOnDocumentCreated(PCWSTR(prev.as_ptr()));
                     }
                     let js = adblock.scriptlets_for(&uri);
                     if !js.is_empty() {
@@ -729,11 +749,11 @@ impl Engine {
             }
         }
 
-        let core2: ICoreWebView2_2 = core
-            .cast()
-            .map_err(webview2_com::Error::WindowsError)?;
+        let core2: ICoreWebView2_2 = core.cast().map_err(webview2_com::Error::WindowsError)?;
         let handler = DOMContentLoadedEventHandler::create(Box::new(move |webview, _args| {
-            let Some(webview) = webview else { return Ok(()) };
+            let Some(webview) = webview else {
+                return Ok(());
+            };
             unsafe {
                 let src = source_url(&webview);
                 let css = adblock.cosmetic_css_for(&src);
@@ -815,7 +835,7 @@ impl Engine {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
 
                 let accel = match (ctrl, alt, vk) {
-                    (true, false, 0x4E) if shift => Some(Accel::NewPrivate),  // Ctrl+Shift+N
+                    (true, false, 0x4E) if shift => Some(Accel::NewPrivate), // Ctrl+Shift+N
                     (true, false, 0x54) => Some(Accel::NewTab),              // Ctrl+T
                     (true, false, 0x57) => Some(Accel::CloseTab),            // Ctrl+W
                     (true, false, 0x09) if shift => Some(Accel::PrevTab),    // Ctrl+Shift+Tab
@@ -829,7 +849,7 @@ impl Engine {
                     (false, true, 0x25) => Some(Accel::Back),                // Alt+←
                     (false, true, 0x27) => Some(Accel::Forward),             // Alt+→
                     (true, false, n @ 0x31..=0x39) => {
-                        Some(Accel::GotoTab((n - 0x31) as usize))            // Ctrl+1..9
+                        Some(Accel::GotoTab((n - 0x31) as usize)) // Ctrl+1..9
                     }
                     _ => None,
                 };
@@ -866,29 +886,29 @@ fn context_type(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
 /// Favicon vía la API nativa de WebView2 (sin llamadas a terceros): al cambiar,
 /// se pide el PNG y se deja en la ranura para que la UI lo decodifique.
 fn hook_favicon(core: &ICoreWebView2, slot: FaviconSlot) -> Result<(), webview2_com::Error> {
-        let wv15: ICoreWebView2_15 = core.cast().map_err(webview2_com::Error::WindowsError)?;
-        let wv_for_get = wv15.clone();
-        let handler = FaviconChangedEventHandler::create(Box::new(move |_sender, _args| {
-            let slot = Arc::clone(&slot);
-            let completed = GetFaviconCompletedHandler::create(Box::new(move |_hr, stream| {
-                if let Some(stream) = stream {
-                    let bytes = read_stream(&stream);
-                    if !bytes.is_empty() {
-                        *slot.lock().unwrap() = Some(bytes);
-                    }
+    let wv15: ICoreWebView2_15 = core.cast().map_err(webview2_com::Error::WindowsError)?;
+    let wv_for_get = wv15.clone();
+    let handler = FaviconChangedEventHandler::create(Box::new(move |_sender, _args| {
+        let slot = Arc::clone(&slot);
+        let completed = GetFaviconCompletedHandler::create(Box::new(move |_hr, stream| {
+            if let Some(stream) = stream {
+                let bytes = read_stream(&stream);
+                if !bytes.is_empty() {
+                    *slot.lock().unwrap() = Some(bytes);
                 }
-                Ok(())
-            }));
-            unsafe {
-                let _ = wv_for_get.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &completed);
             }
             Ok(())
         }));
-        let mut token: i64 = 0;
         unsafe {
-            wv15.add_FaviconChanged(&handler, &mut token)?;
+            let _ = wv_for_get.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &completed);
         }
         Ok(())
+    }));
+    let mut token: i64 = 0;
+    unsafe {
+        wv15.add_FaviconChanged(&handler, &mut token)?;
+    }
+    Ok(())
 }
 
 /// Lee un IStream COM completo a un vector de bytes.

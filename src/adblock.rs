@@ -8,14 +8,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
+use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::resources::Resource;
-use adblock::Engine;
 
 const LISTS: &[(&str, &str)] = &[
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
-    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+    (
+        "easyprivacy.txt",
+        "https://easylist.to/easylist/easyprivacy.txt",
+    ),
     // Lista de uBlock Origin: scriptlets y reglas que EasyList no cubre
     // (YouTube y anti-adblock dependen de esta).
     (
@@ -85,9 +88,8 @@ impl Adblock {
                 Err(_) => true,
             }
         };
-        let read_cache = |name: &str| -> Option<String> {
-            std::fs::read_to_string(dir.join(name)).ok()
-        };
+        let read_cache =
+            |name: &str| -> Option<String> { std::fs::read_to_string(dir.join(name)).ok() };
 
         let mut cached = Vec::new();
         let mut needs_fetch = is_stale(RESOURCES_FILE);
@@ -127,7 +129,10 @@ impl Adblock {
             }
             let resources = match download(RESOURCES_URL) {
                 Ok(text) => {
-                    log_line(&format!("download {RESOURCES_FILE}: OK, {} bytes", text.len()));
+                    log_line(&format!(
+                        "download {RESOURCES_FILE}: OK, {} bytes",
+                        text.len()
+                    ));
                     let _ = std::fs::write(dir.join(RESOURCES_FILE), &text);
                     Some(text)
                 }
@@ -152,7 +157,10 @@ impl Adblock {
         if let Some(json) = resources_json {
             match serde_json::from_str::<Vec<Resource>>(&json) {
                 Ok(resources) => {
-                    log_line(&format!("resources: {} scriptlets cargados", resources.len()));
+                    log_line(&format!(
+                        "resources: {} scriptlets cargados",
+                        resources.len()
+                    ));
                     engine.use_resources(resources);
                 }
                 Err(e) => log_line(&format!("resources: error de parseo: {e}")),
@@ -210,7 +218,9 @@ impl Adblock {
     }
 
     fn host_whitelisted(&self, url: &str) -> bool {
-        host_of(url).map(|h| self.is_whitelisted(h)).unwrap_or(false)
+        host_of(url)
+            .map(|h| self.is_whitelisted(h))
+            .unwrap_or(false)
     }
 
     pub fn is_ready(&self) -> bool {
