@@ -2,10 +2,15 @@ use eframe::egui;
 
 use crate::app::{Action, AscuaApp};
 use crate::tabs;
+use crate::ui::caption::BUTTONS_WIDTH;
 use crate::ui::theme::{
     BRAND_CARBON, BRAND_PRIMARY, ICON_ADD, SURFACE_MENU, SURFACE_TAB_ACTIVE, TEXT_DORMANT,
     TEXT_PRIVATE, focus_ring,
 };
+use crate::ventana::{self, Area};
+
+/// Zona arrastrable mínima entre el "+" y los botones de ventana.
+const MIN_DRAG_WIDTH: f32 = 120.0;
 
 /// Datos de render de una pestaña:
 /// (idx, label, group, selected, favicon, suspended, loaded, private).
@@ -42,6 +47,17 @@ impl AscuaApp {
     }
 
     pub(crate) fn draw_tabstrip(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+        // Con barra de título propia la franja es el borde superior de la
+        // ventana: a la derecha van los botones y queda sitio para arrastrar.
+        let top = ui.max_rect().top();
+        let right = ui.max_rect().right();
+        let (buttons_w, drag_w) = if self.custom_titlebar {
+            (BUTTONS_WIDTH, MIN_DRAG_WIDTH)
+        } else {
+            (0.0, 0.0)
+        };
+        let content_right = right - buttons_w;
+
         // Mismo margen que entre las dos filas y bajo la barra (item_spacing.y).
         ui.add_space(6.0);
 
@@ -71,10 +87,16 @@ impl AscuaApp {
         let groups = self.tabs.groups_snapshot();
         let add_icon = self.icon(ICON_ADD, "+");
 
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             let plus_w = 40.0;
             egui::ScrollArea::horizontal()
-                .max_width(ui.available_width() - plus_w)
+                .max_width(ventana::ancho_pestanas(
+                    ui.available_width(),
+                    buttons_w,
+                    drag_w,
+                    plus_w,
+                ))
+                .min_scrolled_width(0.0)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -202,10 +224,28 @@ impl AscuaApp {
             }
             // Lo que sobra a la derecha del "+" es la zona de ayuda y avisos.
             self.hint_rect = Some(egui::Rect::from_x_y_ranges(
-                add.rect.right() + 12.0..=ui.max_rect().right() - 10.0,
+                add.rect.right() + 12.0..=content_right - 10.0,
                 add.rect.y_range(),
             ));
+            add.rect.right()
         });
+
+        if self.custom_titlebar {
+            let bottom = row.response.rect.bottom();
+            self.draw_window_buttons(
+                ui,
+                egui::Rect::from_min_max(egui::pos2(content_right, top), egui::pos2(right, bottom)),
+            );
+            // Zona libre entre el "+" y los botones, en píxeles físicos.
+            let ppp = ui.ctx().pixels_per_point();
+            let px = |v: f32| (v * ppp).round() as i32;
+            ventana::fijar_arrastre(Area {
+                izquierda: px(row.inner + 4.0),
+                arriba: px(top),
+                derecha: px(content_right),
+                abajo: px(bottom),
+            });
+        }
 
         // Editor de nombre de grupo (fuera del tabstrip para evitar conflictos de borrow).
         if let Some(gid) = self.editing_group {

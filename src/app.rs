@@ -25,6 +25,8 @@ const HOME_URL: &str = engine::NEWTAB_URL;
 pub(crate) struct AscuaApp {
     pub(crate) initialized: bool,
     pub(crate) icons_loaded: bool,
+    /// Pestañas en la barra de título, con botones de ventana propios.
+    pub(crate) custom_titlebar: bool,
     pub(crate) engine: Option<Engine>,
     pub(crate) storage: Option<Storage>,
     pub(crate) adblock: Option<Arc<Adblock>>,
@@ -121,6 +123,13 @@ impl AscuaApp {
         engine::phase(1);
         if !self.initialized {
             self.init(frame);
+            // Depuración: ASCUA_DEBUG_MAXIMIZED=1 maximiza al arrancar, por la
+            // misma vía que el botón (pedirlo al crear la ventana la deja con el
+            // tamaño inicial).
+            if std::env::var("ASCUA_DEBUG_MAXIMIZED").is_ok_and(|v| v == "1") {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
         }
 
         engine::phase(2);
@@ -867,8 +876,8 @@ impl AscuaApp {
     }
 }
 
-fn hwnd_from(frame: &eframe::Frame) -> Option<HWND> {
-    match frame.window_handle().ok()?.as_raw() {
+pub(crate) fn hwnd_from(window: &impl HasWindowHandle) -> Option<HWND> {
+    match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut core::ffi::c_void)),
         _ => None,
     }

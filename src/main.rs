@@ -12,12 +12,13 @@ mod storage;
 mod tabs;
 mod ui;
 mod util;
+mod ventana;
 
 use eframe::egui;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, w};
 
-use app::AscuaApp;
+use app::{AscuaApp, hwnd_from};
 use ui::theme::{apply_style, load_fonts, window_icon_rgba};
 
 fn main() -> eframe::Result {
@@ -34,28 +35,40 @@ fn main() -> eframe::Result {
         }
         std::process::exit(1);
     }
+    // ASCUA_NATIVE_TITLEBAR=1: salida de emergencia, con la barra de título de
+    // Windows y la disposición anterior (ver ventana.rs).
+    let native_titlebar = std::env::var("ASCUA_NATIVE_TITLEBAR").is_ok_and(|v| v == "1");
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1200.0, 800.0])
+        .with_title("Ascua")
+        .with_icon(std::sync::Arc::new({
+            let (rgba, width, height) = window_icon_rgba(128);
+            egui::IconData {
+                rgba,
+                width,
+                height,
+            }
+        }));
+    if !native_titlebar {
+        // Que siempre quepan los botones de ventana, la zona de arrastre y algo
+        // de fila de pestañas.
+        viewport = viewport.with_min_inner_size([480.0, 240.0]);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 800.0])
-            .with_title("Ascua")
-            .with_icon(std::sync::Arc::new({
-                let (rgba, width, height) = window_icon_rgba(128);
-                egui::IconData {
-                    rgba,
-                    width,
-                    height,
-                }
-            })),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "ascua",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let icons_loaded = load_fonts(&cc.egui_ctx);
             apply_style(&cc.egui_ctx);
+            // Aquí, antes del primer cuadro: el cambio de marco no reentra en él.
+            let custom_titlebar = !native_titlebar && hwnd_from(cc).is_some_and(ventana::instalar);
             Ok(Box::new(AscuaApp {
                 icons_loaded,
+                custom_titlebar,
                 ..Default::default()
             }))
         }),
