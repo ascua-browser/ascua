@@ -2,7 +2,7 @@
 
 *[Leer en español](PRIVACY.es.md)*
 
-This document describes Ascua 0.1.2, the Windows browser published at <https://github.com/ascua-browser/ascua>.
+This document describes Ascua 0.1.3, the Windows browser published at <https://github.com/ascua-browser/ascua>.
 
 Ascua has **no telemetry, no analytics and no crash reporting of its own**, has no user accounts and does not sync your data anywhere. The project runs no servers. Like any browser it uses the network for the pages you visit, and it also makes a few connections on its own, listed below.
 
@@ -28,9 +28,11 @@ With the setting off nothing is checked, but a version that had already been dow
 |---|---|
 | Destinations | `https://easylist.to/easylist/easylist.txt`<br>`https://easylist.to/easylist/easyprivacy.txt`<br>`https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt`<br>`https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json` |
 | Purpose | Keep the built-in blocker's rules and scripts up to date |
-| When | At startup, if any of these files is missing or more than 7 days old |
+| When | At startup, if any of these files is missing or more than 7 days old; also right after you turn the setting back on |
 | What is sent | An ordinary HTTPS download, through the Windows system proxy if one is configured. Ascua adds no identifier and nothing about your browsing. The server sees your IP address and the standard request headers |
-| How to turn it off | **There is currently no setting to turn this off.** Turning off blocking for a site does not stop the download |
+| How to turn it off | Settings → Ad blocking → turn off "Update blocking lists", or set the environment variable `ASCUA_NO_FILTER_UPDATE=1`. Turning off blocking for a site does not stop the download |
+
+With it off, no request is made and the lists already downloaded are still used, however old. If none has been downloaded, network requests are not filtered and the app says so.
 
 ### 3. Searches
 
@@ -49,7 +51,9 @@ Everything is kept in `%APPDATA%\ascua` (or in the folder named by `ASCUA_DATA_D
 | `ascua.db` | Open tabs and tab groups, history, bookmarks, settings, sites where you turned blocking off, and the download list |
 | `webview2-data\` | The WebView2 profile: cookies, cache, site storage and the other data the runtime keeps |
 | `filters\` | The downloaded blocking lists |
-| `logs\` | Diagnostic logs. **They contain web addresses**: addresses of blocked requests (shortened) and of pages that try to open new windows, **including those from private tabs**. They are not sent anywhere and are not rotated or deleted automatically |
+| `logs\` | Diagnostic logs. For normal tabs they record **at most the host name**, not full addresses, for example of blocked requests and of pages that open new windows. **Nothing from private tabs records an address, host or title.** Each file is limited to 1 MB; when it is full it becomes `<name>.1`, replacing the previous one. They are not sent anywhere. Logs left by earlier versions, which could contain full addresses, are emptied once when 0.1.3 first starts |
+
+If you set the environment variable `ASCUA_DEBUG_LOG_URLS=1`, meant only for debugging, the logs record full addresses for normal tabs (never for private ones).
 
 Outside that folder:
 
@@ -57,7 +61,7 @@ Outside that folder:
 - The installed program, and the update packages it downloads, live in `%LocalAppData%\AscuaBrowser`.
 - The installer and updater (Velopack) writes its log under `%LocalAppData%\velopack`.
 
-**Private tabs** use WebView2's InPrivate mode: they are not added to history, the saved session or the download list, and their cookies and cache are not kept. They are **not** excluded from the diagnostic logs described above. Bookmarks you add and files you download from a private tab are kept. Private browsing does not hide you from your network, your internet provider or the sites you visit.
+**Private tabs** use WebView2's InPrivate mode: they are not added to history, the saved session or the download list, their cookies and cache are not kept, and the diagnostic logs do not record their addresses, hosts or titles. If you turn blocking off for a site from a private tab, the change lasts until you close Ascua and is not saved. Bookmarks you add and files you download from a private tab are kept. Private browsing does not hide you from your network, your internet provider or the sites you visit.
 
 ### Deleting your data
 

@@ -367,7 +367,10 @@ impl AscuaApp {
             .as_ref()
             .map(|s| s.load_adblock_whitelist())
             .unwrap_or_default();
-        self.adblock = Some(Adblock::new(whitelist));
+        self.adblock = Some(Adblock::new(
+            whitelist,
+            self.env.update_filter_lists(&self.settings),
+        ));
         self.apply_settings();
         if let Some(storage) = &self.storage {
             self.descargas = Descargas::cargar(storage);
@@ -409,12 +412,20 @@ impl AscuaApp {
             self.tabs.tabs.push(tab);
         }
         // Depuración: ASCUA_DEBUG_URL es la dirección que abre al arrancar la
-        // pestaña que quedaría activa (para probar sin teclado).
+        // pestaña que quedaría activa (para probar sin teclado). Con
+        // ASCUA_DEBUG_PRIVATE=1 se abre en una pestaña privada nueva.
+        let mut inicial = active.min(restored.len() - 1);
         if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
             && !url.is_empty()
-            && let Some(tab) = self.tabs.tabs.get_mut(active.min(restored.len() - 1))
         {
-            tab.url = url;
+            if std::env::var("ASCUA_DEBUG_PRIVATE").is_ok_and(|v| v == "1") {
+                let mut tab = tabs::Tab::restored(&url, "");
+                tab.private = true;
+                inicial = self.tabs.tabs.len();
+                self.tabs.tabs.push(tab);
+            } else if let Some(tab) = self.tabs.tabs.get_mut(inicial) {
+                tab.url = url;
+            }
         }
         let bounds = RECT {
             left: 0,
@@ -423,8 +434,7 @@ impl AscuaApp {
             bottom: 800,
         };
         if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-            self.tabs
-                .activate(active.min(restored.len() - 1), engine, bounds, ab);
+            self.tabs.activate(inicial, engine, bounds, ab);
             // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
             if std::env::var("ASCUA_LOAD_ALL").is_ok() {
                 self.tabs.load_all(engine, bounds, ab);
@@ -486,6 +496,7 @@ impl AscuaApp {
         self.last_mem_check = None;
         if let Some(ab) = &self.adblock {
             ab.set_youtube_adblock(self.settings.youtube_adblock);
+            ab.set_update_lists(self.env.update_filter_lists(&self.settings));
         }
         self.actualizador
             .activar(self.env.auto_update(&self.settings));
@@ -1011,7 +1022,7 @@ impl AscuaApp {
     fn persist_session_if_changed(&mut self) {
         let snapshot_tabs = self.tabs.snapshot();
         let active_idx = self.tabs.active_snapshot_index();
-        let groups = self.tabs.groups_snapshot();
+        let groups = self.tabs.groups_de_sesion();
         // La clave incluye urls, grupo por tab, y estado de grupos: cualquier
         // cambio (mover a grupo, colapsar, renombrar) dispara el guardado.
         let key = format!(

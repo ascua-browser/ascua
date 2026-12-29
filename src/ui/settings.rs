@@ -6,9 +6,9 @@ use crate::app::AscuaApp;
 use crate::downloads::{ENV_DEBUG_DOWNLOAD_DIR, carpeta_valida};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::settings::{
-    AjusteIdioma, ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_LANG, ENV_NO_UPDATE, ENV_RENDERER_LIMIT,
-    ENV_SUSPEND_SECS, Key, MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS, MIN_RENDERER_LIMIT,
-    MIN_SUSPEND_SECS, SearchEngine, is_valid_template,
+    AjusteIdioma, ENV_ADAPTIVE, ENV_ADAPTIVE_QUALITY, ENV_LANG, ENV_NO_FILTER_UPDATE,
+    ENV_NO_UPDATE, ENV_RENDERER_LIMIT, ENV_SUSPEND_SECS, Key, MAX_RENDERER_LIMIT, MAX_SUSPEND_SECS,
+    MIN_RENDERER_LIMIT, MIN_SUSPEND_SECS, SearchEngine, is_valid_template,
 };
 use crate::storage;
 use crate::ui::theme::{BRAND_HOT, SURFACE_FIELD, TEXT_DORMANT, field_outline};
@@ -29,6 +29,10 @@ impl AscuaApp {
         let usuario = self.carpeta_usuario.to_string_lossy().into_owned();
         let depuracion = self.carpeta_depuracion.clone();
         let estado = self.actualizador.estado();
+        let sin_listas = self
+            .adblock
+            .as_ref()
+            .is_some_and(|ab| ab.without_any_list());
         let mut buscar = false;
         let mut reiniciar = false;
 
@@ -204,6 +208,17 @@ impl AscuaApp {
                         t(Texto::BloquearYoutube),
                     );
                     ui.weak(t(Texto::NotaYoutube));
+
+                    let fixed = env.update_filter_lists.is_some();
+                    let mut on = env.update_filter_lists(&draft);
+                    if checkbox(ui, !fixed, &mut on, t(Texto::ActualizarListas)) {
+                        draft.update_filter_lists = on;
+                    }
+                    env_note(ui, fixed, ENV_NO_FILTER_UPDATE);
+                    ui.weak(t(Texto::NotaListas));
+                    if sin_listas {
+                        ui.colored_label(BRAND_HOT, t(Texto::SinListas));
+                    }
 
                     section(ui, t(Texto::SeccionActualizaciones));
                     let fixed = env.auto_update.is_some();

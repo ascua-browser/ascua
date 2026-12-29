@@ -571,6 +571,20 @@ impl TabManager {
         self.groups.clone()
     }
 
+    /// Grupos que se guardan con la sesión: los que solo tienen pestañas de
+    /// incógnito no dejan rastro.
+    pub fn groups_de_sesion(&self) -> Vec<TabGroup> {
+        self.groups
+            .iter()
+            .filter(|g| {
+                self.tabs
+                    .iter()
+                    .any(|t| !t.private && t.group == Some(g.id))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Restaura los grupos guardados y ajusta el contador de ids.
     pub fn restore_groups(&mut self, groups: Vec<TabGroup>) {
         self.next_group_id = groups.iter().map(|g| g.id + 1).max().unwrap_or(0);
@@ -750,6 +764,18 @@ mod tests {
                 ("https://2.com".to_owned(), "T2".to_owned(), Some(g)),
             ]
         );
+    }
+
+    #[test]
+    fn un_grupo_solo_de_incognito_no_se_guarda() {
+        let mut m = gestor(3);
+        m.tabs[0].private = true;
+        m.create_group(0);
+        let mixto = m.create_group(1);
+        m.tabs[2].private = true;
+        m.assign_group(2, mixto);
+        let ids: Vec<u32> = m.groups_de_sesion().iter().map(|g| g.id).collect();
+        assert_eq!(ids, [mixto]);
     }
 
     #[test]

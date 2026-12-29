@@ -28,6 +28,8 @@ pub const ENV_RENDERER_LIMIT: &str = "ASCUA_RENDERER_LIMIT";
 pub const ENV_LANG: &str = "ASCUA_LANG";
 /// Con valor `1` apaga las actualizaciones, diga lo que diga el ajuste.
 pub const ENV_NO_UPDATE: &str = "ASCUA_NO_UPDATE";
+/// Con valor `1` no se descargan las listas de bloqueo, diga lo que diga el ajuste.
+pub const ENV_NO_FILTER_UPDATE: &str = "ASCUA_NO_FILTER_UPDATE";
 
 /// Ajuste de idioma de la interfaz.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -147,10 +149,11 @@ pub enum Key {
     DownloadDir,
     Language,
     AutoUpdate,
+    UpdateFilterLists,
 }
 
 impl Key {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -161,6 +164,7 @@ impl Key {
         Self::DownloadDir,
         Self::Language,
         Self::AutoUpdate,
+        Self::UpdateFilterLists,
     ];
 
     pub fn name(self) -> &'static str {
@@ -175,6 +179,7 @@ impl Key {
             Self::DownloadDir => "download_dir",
             Self::Language => "language",
             Self::AutoUpdate => "auto_update",
+            Self::UpdateFilterLists => "update_filter_lists",
         }
     }
 }
@@ -195,6 +200,8 @@ pub struct Settings {
     pub language: AjusteIdioma,
     /// Buscar, descargar e instalar versiones nuevas (ver update.rs).
     pub auto_update: bool,
+    /// Descargar las listas de bloqueo cuando faltan o caducan (ver adblock.rs).
+    pub update_filter_lists: bool,
 }
 
 impl Default for Settings {
@@ -210,6 +217,7 @@ impl Default for Settings {
             download_dir: String::new(),
             language: AjusteIdioma::Auto,
             auto_update: true,
+            update_filter_lists: true,
         }
     }
 }
@@ -248,6 +256,7 @@ impl Settings {
                 .and_then(|v| AjusteIdioma::from_id(&v))
                 .unwrap_or(d.language),
             auto_update: flag(Key::AutoUpdate, d.auto_update),
+            update_filter_lists: flag(Key::UpdateFilterLists, d.update_filter_lists),
         }
     }
 
@@ -268,6 +277,7 @@ impl Settings {
             Key::DownloadDir => self.download_dir.clone(),
             Key::Language => self.language.id().to_owned(),
             Key::AutoUpdate => self.auto_update.to_string(),
+            Key::UpdateFilterLists => self.update_filter_lists.to_string(),
         }
     }
 
@@ -306,6 +316,8 @@ pub struct EnvOverrides {
     pub language: Option<Idioma>,
     /// Solo `ASCUA_NO_UPDATE=1`, y solo para apagar.
     pub auto_update: Option<bool>,
+    /// Solo `ASCUA_NO_FILTER_UPDATE=1`, y solo para apagar.
+    pub update_filter_lists: Option<bool>,
 }
 
 impl EnvOverrides {
@@ -322,6 +334,9 @@ impl EnvOverrides {
             renderer_limit: lookup(ENV_RENDERER_LIMIT),
             language: lookup(ENV_LANG).and_then(|v| Idioma::desde_codigo(&v)),
             auto_update: lookup(ENV_NO_UPDATE).filter(|v| v == "1").map(|_| false),
+            update_filter_lists: lookup(ENV_NO_FILTER_UPDATE)
+                .filter(|v| v == "1")
+                .map(|_| false),
         }
     }
 
@@ -361,6 +376,14 @@ impl EnvOverrides {
         precedence(self.auto_update, Some(settings.auto_update), true)
     }
 
+    pub fn update_filter_lists(&self, settings: &Settings) -> bool {
+        precedence(
+            self.update_filter_lists,
+            Some(settings.update_filter_lists),
+            true,
+        )
+    }
+
     /// El entorno apaga las actualizaciones.
     pub fn sin_actualizaciones(&self) -> bool {
         self.auto_update == Some(false)
@@ -398,6 +421,7 @@ mod tests {
         assert_eq!(s.renderer_limit, 4);
         assert!(s.youtube_adblock);
         assert!(s.auto_update);
+        assert!(s.update_filter_lists);
         assert_eq!(s.search_template(), DUCKDUCKGO_TEMPLATE);
     }
 
@@ -420,6 +444,7 @@ mod tests {
             ("language", "fr"),
             ("language", "EN"),
             ("auto_update", "0"),
+            ("update_filter_lists", "0"),
         ] {
             assert_eq!(desde(&[(key, value)]), Settings::default(), "{key}={value}");
         }
@@ -547,6 +572,24 @@ mod tests {
     }
 
     #[test]
+    fn las_listas_solo_se_apagan_por_entorno_con_un_uno() {
+        let entorno = |v: &str| {
+            EnvOverrides::from_lookup(|n| (n == ENV_NO_FILTER_UPDATE).then(|| v.to_owned()))
+        };
+        let encendido = Settings::default();
+        let apagado = desde(&[("update_filter_lists", "false")]);
+        assert!(!apagado.update_filter_lists);
+        for valor in ["", "0", "true"] {
+            let env = entorno(valor);
+            assert!(env.update_filter_lists(&encendido), "{valor:?}");
+            assert!(!env.update_filter_lists(&apagado), "{valor:?}");
+        }
+        assert!(!entorno("1").update_filter_lists(&encendido));
+        // No arrastra a las actualizaciones de la aplicación.
+        assert!(entorno("1").auto_update(&encendido));
+    }
+
+    #[test]
     fn ida_y_vuelta_por_la_base_de_datos() {
         let storage = Storage::in_memory().unwrap();
         assert_eq!(Settings::load(&storage), Settings::default());
@@ -561,6 +604,7 @@ mod tests {
             download_dir: "D:\\descargas".to_owned(),
             language: AjusteIdioma::En,
             auto_update: false,
+            update_filter_lists: false,
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();

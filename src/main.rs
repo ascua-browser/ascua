@@ -10,6 +10,7 @@ mod engine;
 mod fuzzy;
 mod i18n;
 mod memoria;
+mod registro;
 mod settings;
 mod shell;
 mod storage;
@@ -46,6 +47,10 @@ fn main() -> eframe::Result {
             MessageBoxW(None, &text, w!("Ascua"), MB_OK | MB_ICONERROR);
         }
         std::process::exit(1);
+    }
+    // Antes de escribir ningún log.
+    if let Ok(storage) = storage::Storage::new() {
+        registro::purgar_logs_antiguos(&storage);
     }
     // ASCUA_NATIVE_TITLEBAR=1: salida de emergencia, con la barra de título de
     // Windows y la disposición anterior (ver ventana.rs).

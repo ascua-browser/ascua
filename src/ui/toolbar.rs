@@ -399,7 +399,9 @@ impl AscuaApp {
             self.icon(ICON_SHIELD, "S").color(BRAND_ACCENT)
         };
         let idioma = i18n::idioma();
-        let hover = if !ready {
+        let hover = if ab.without_any_list() {
+            t(Texto::SinListas).to_owned()
+        } else if !ready {
             t(Texto::CargandoFiltros).to_owned()
         } else if off {
             i18n::bloqueo_desactivado(idioma, &host)
@@ -438,7 +440,12 @@ impl AscuaApp {
         let host = adblock::normalize_host(host);
         let now_off = !ab.is_whitelisted(&host);
         ab.set_whitelisted(&host, now_off);
-        if let Some(storage) = &self.storage {
+        // Desde una pestaña de incógnito el cambio vale hasta cerrar Ascua: no
+        // se guarda el host.
+        let privada = self.tabs.active_tab().is_some_and(|t| t.private);
+        if let Some(storage) = &self.storage
+            && !privada
+        {
             let _ = storage.set_site_adblock_off(&host, now_off);
         }
         pending.push(Action::Reload);

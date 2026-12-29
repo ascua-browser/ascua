@@ -225,7 +225,7 @@ struct PendingNewWindow {
 
 /// Log de diagnóstico del engine (%APPDATA%/ascua/logs/engine.log).
 pub fn log(msg: &str) {
-    crate::adblock::log_to("engine.log", msg);
+    crate::registro::log_to("engine.log", msg);
 }
 
 // ---- Watchdog de frames (diagnóstico de congelamientos) ----
@@ -386,7 +386,8 @@ fn hook_new_window(
             let uri = webview2_com::take_pwstr(uri_pw);
             if !is_user_initiated.as_bool() {
                 log(&format!(
-                    "NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={uri}"
+                    "NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={}",
+                    registro::direccion(&uri, private)
                 ));
                 args.SetHandled(true)?;
                 return Ok(());
@@ -398,7 +399,8 @@ fn hook_new_window(
                 v
             });
             log(&format!(
-                "NewWindowRequested id={id} opener={tab_id} private={private} uri={uri}"
+                "NewWindowRequested id={id} opener={tab_id} private={private} uri={}",
+                registro::direccion(&uri, private)
             ));
             NEWWIN_PENDING.with(|p| {
                 p.borrow_mut().push(PendingNewWindow {
@@ -457,6 +459,7 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
 use crate::adblock::{Adblock, host_of};
 use crate::downloads::{self, Estado, EventoDescarga, Motivo};
 use crate::i18n::{self, Idioma, Permiso, Texto};
+use crate::registro;
 
 // ---- Descargas ----
 // Mismo patrón que permisos y popups: las COM son !Send y sus eventos llegan al
@@ -1309,7 +1312,7 @@ impl Engine {
             controller.SetIsVisible(true)?;
             controller.CoreWebView2()?
         };
-        self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter)?;
+        self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter, private)?;
         self.hook_cosmetics(&core, adblock)?;
         let _ = hook_favicon(&core, favicon_slot);
         let _ = hook_permissions(&core);
@@ -1419,6 +1422,7 @@ impl Engine {
         core: &ICoreWebView2,
         adblock: Arc<Adblock>,
         counter: Arc<AtomicU32>,
+        private: bool,
     ) -> Result<(), webview2_com::Error> {
         unsafe {
             core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
@@ -1436,7 +1440,7 @@ impl Engine {
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                 args.ResourceContext(&mut ctx)?;
                 let source = source_url(&webview);
-                if adblock.should_block(&uri, &source, context_type(ctx)) {
+                if adblock.should_block(&uri, &source, context_type(ctx), private) {
                     let response =
                         env.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
                     args.SetResponse(&response)?;

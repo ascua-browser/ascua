@@ -14,6 +14,8 @@ use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::resources::Resource;
 
+use crate::registro;
+
 const LISTS: &[(&str, &str)] = &[
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
     (
@@ -69,17 +71,48 @@ pub struct Adblock {
     ready: AtomicBool,
     /// Si se inyectan scriptlets en YouTube (ajuste `youtube_adblock`).
     youtube: AtomicBool,
+    /// Si se pueden descargar las listas (ajuste `update_filter_lists`).
+    update: AtomicBool,
+    /// Hay una carga de listas en marcha.
+    loading: AtomicBool,
 }
 
 impl Adblock {
     /// Crea el estado compartido y lanza la carga de listas en un thread:
     /// primero construye con la cache local (si hay), después refresca de red
-    /// si las listas faltan o tienen más de 7 días. Nunca bloquea el arranque.
-    pub fn new(whitelist: HashSet<String>) -> Arc<Self> {
+    /// si las listas faltan o tienen más de 7 días y `update` lo permite. Nunca
+    /// bloquea el arranque.
+    pub fn new(whitelist: HashSet<String>, update: bool) -> Arc<Self> {
         let this = Arc::new(Self::without_lists(whitelist));
-        let bg = Arc::clone(&this);
-        std::thread::spawn(move || bg.load_lists());
+        this.update.store(update, Ordering::Relaxed);
+        this.start_loading();
         this
+    }
+
+    fn start_loading(self: &Arc<Self>) {
+        if !self.loading.swap(true, Ordering::AcqRel) {
+            let bg = Arc::clone(self);
+            std::thread::spawn(move || {
+                bg.load_lists();
+                bg.loading.store(false, Ordering::Release);
+            });
+        }
+    }
+
+    /// Permite o impide descargar las listas. Al permitirlo se comprueban ya.
+    pub fn set_update_lists(self: &Arc<Self>, on: bool) {
+        if !self.update.swap(on, Ordering::Relaxed) && on {
+            self.start_loading();
+        }
+    }
+
+    fn may_download(&self) -> bool {
+        self.update.load(Ordering::Relaxed)
+    }
+
+    /// Ya se ha intentado cargar y no hay ninguna lista con la que bloquear.
+    pub fn without_any_list(&self) -> bool {
+        !self.loading.load(Ordering::Acquire) && !self.is_ready()
     }
 
     /// Estado inicial sin engine: no toca disco ni red.
@@ -93,6 +126,8 @@ impl Adblock {
             whitelist: RwLock::new(whitelist),
             ready: AtomicBool::new(false),
             youtube: AtomicBool::new(true),
+            update: AtomicBool::new(true),
+            loading: AtomicBool::new(false),
         }
     }
 
@@ -135,9 +170,16 @@ impl Adblock {
             self.build_engine(cached, read_cache(RESOURCES_FILE));
         }
 
-        if needs_fetch {
+        if needs_fetch && !self.may_download() {
+            log_line("load_lists: descarga desactivada");
+        } else if needs_fetch {
             let mut fresh = Vec::new();
             for (name, url) in LISTS {
+                // El ajuste se puede apagar a mitad de la carga.
+                if !self.may_download() {
+                    fresh.extend(read_cache(name));
+                    continue;
+                }
                 match download(url) {
                     Ok(text) => {
                         log_line(&format!("download {name}: OK, {} bytes", text.len()));
@@ -153,8 +195,10 @@ impl Adblock {
                     }
                 }
             }
-            let resources = match download(RESOURCES_URL) {
-                Ok(text) => {
+            let downloaded = self.may_download().then(|| download(RESOURCES_URL));
+            let resources = match downloaded {
+                None => read_cache(RESOURCES_FILE),
+                Some(Ok(text)) => {
                     log_line(&format!(
                         "download {RESOURCES_FILE}: OK, {} bytes",
                         text.len()
@@ -162,7 +206,7 @@ impl Adblock {
                     let _ = std::fs::write(dir.join(RESOURCES_FILE), &text);
                     Some(text)
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     log_line(&format!("download {RESOURCES_FILE}: ERROR: {e}"));
                     read_cache(RESOURCES_FILE)
                 }
@@ -279,7 +323,14 @@ impl Adblock {
 
     /// Camino caliente: corre por CADA request de red. Whitelist primero,
     /// después el engine. Sin engine todavía (listas cargando) no bloquea nada.
-    pub fn should_block(&self, url: &str, source_url: &str, request_type: &str) -> bool {
+    /// Con `private` no se anota nada en el log.
+    pub fn should_block(
+        &self,
+        url: &str,
+        source_url: &str,
+        request_type: &str,
+        private: bool,
+    ) -> bool {
         if let Some(host) = host_of(source_url)
             && self.is_whitelisted(host)
         {
@@ -293,10 +344,10 @@ impl Adblock {
             Ok(req) => engine.check_network_request(&req).should_block(),
             Err(_) => false,
         };
-        if verdict {
+        if verdict && !private {
             log_line(&format!(
                 "BLOCK [{request_type}] {}",
-                &url[..url.len().min(120)]
+                registro::direccion(url, private)
             ));
         }
         verdict
@@ -304,25 +355,7 @@ impl Adblock {
 }
 
 fn log_line(msg: &str) {
-    log_to("adblock.log", msg);
-}
-
-/// Añade una línea con timestamp a %APPDATA%/ascua/logs/<file>.
-pub fn log_to(file: &str, msg: &str) {
-    use std::io::Write;
-    let dir = format!("{}\\logs", crate::storage::data_dir());
-    let _ = std::fs::create_dir_all(&dir);
-    let ts = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{dir}\\{file}"))
-    {
-        let _ = f.write_all(format!("[{ts}] {msg}\n").as_bytes());
-    }
+    registro::log_to("adblock.log", msg);
 }
 
 fn download(url: &str) -> Result<String, Box<dyn std::error::Error>> {

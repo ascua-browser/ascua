@@ -2,7 +2,7 @@
 
 *[Read in English](PRIVACY.md)*
 
-Este documento describe Ascua 0.1.2, el navegador para Windows publicado en <https://github.com/ascua-browser/ascua>.
+Este documento describe Ascua 0.1.3, el navegador para Windows publicado en <https://github.com/ascua-browser/ascua>.
 
 Ascua **no tiene telemetría, analítica ni informes de fallos propios**, no tiene cuentas de usuario y no sincroniza tus datos con ningún sitio. El proyecto no tiene servidores. Como cualquier navegador, usa la red para las páginas que visitas, y además hace algunas conexiones por su cuenta, que se detallan abajo.
 
@@ -28,9 +28,11 @@ Con el ajuste apagado no se consulta nada, pero una versión que ya estuviera de
 |---|---|
 | Destinos | `https://easylist.to/easylist/easylist.txt`<br>`https://easylist.to/easylist/easyprivacy.txt`<br>`https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt`<br>`https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json` |
 | Motivo | Mantener al día las reglas y los scripts del bloqueador integrado |
-| Cuándo | Al arrancar, si falta alguno de estos archivos o tiene más de 7 días |
+| Cuándo | Al arrancar, si falta alguno de estos archivos o tiene más de 7 días; también justo después de volver a activar el ajuste |
 | Qué se envía | Una descarga HTTPS corriente, a través del proxy del sistema de Windows si hay uno. Ascua no añade ningún identificador ni nada sobre tu navegación. El servidor ve tu dirección IP y las cabeceras habituales |
-| Cómo desactivarlo | **Por ahora no hay ningún ajuste para desactivarlo.** Desactivar el bloqueo en un sitio no detiene la descarga |
+| Cómo desactivarlo | Ajustes → Bloqueo de anuncios → desactiva "Actualizar las listas de bloqueo", o define la variable de entorno `ASCUA_NO_FILTER_UPDATE=1`. Desactivar el bloqueo en un sitio no detiene la descarga |
+
+Apagado no se hace ninguna petición y se siguen usando las listas ya descargadas, por antiguas que sean. Si no hay ninguna descargada, las peticiones de red no se filtran y la aplicación lo dice.
 
 ### 3. Búsquedas
 
@@ -49,7 +51,9 @@ Todo está en `%APPDATA%\ascua` (o en la carpeta que indique `ASCUA_DATA_DIR`, s
 | `ascua.db` | Pestañas abiertas y grupos, historial, marcadores, ajustes, sitios donde desactivaste el bloqueo y la lista de descargas |
 | `webview2-data\` | El perfil de WebView2: cookies, caché, almacenamiento de los sitios y los demás datos que guarda el runtime |
 | `filters\` | Las listas de bloqueo descargadas |
-| `logs\` | Registros de diagnóstico. **Contienen direcciones web**: las de las peticiones bloqueadas (recortadas) y las de las páginas que intentan abrir ventanas nuevas, **también las de pestañas privadas**. No se envían a ningún sitio y no se rotan ni se borran solos |
+| `logs\` | Registros de diagnóstico. De las pestañas normales guardan **como mucho el nombre del host**, no direcciones completas, por ejemplo de las peticiones bloqueadas y de las páginas que abren ventanas nuevas. **De las pestañas privadas no se registra ninguna dirección, host ni título.** Cada archivo está limitado a 1 MB; al llenarse pasa a `<nombre>.1`, sustituyendo al anterior. No se envían a ningún sitio. Los registros que dejaron versiones anteriores, que podían contener direcciones completas, se vacían una vez al arrancar la 0.1.3 |
+
+Si defines la variable de entorno `ASCUA_DEBUG_LOG_URLS=1`, pensada solo para depurar, los registros guardan las direcciones completas de las pestañas normales (nunca las de las privadas).
 
 Fuera de esa carpeta:
 
@@ -57,7 +61,7 @@ Fuera de esa carpeta:
 - El programa instalado, y los paquetes de actualización que descarga, están en `%LocalAppData%\AscuaBrowser`.
 - El instalador y actualizador (Velopack) escribe su registro en `%LocalAppData%\velopack`.
 
-**Las pestañas privadas** usan el modo InPrivate de WebView2: no se añaden al historial, a la sesión guardada ni a la lista de descargas, y sus cookies y su caché no se conservan. **No** quedan fuera de los registros de diagnóstico descritos arriba. Los marcadores que añadas y los archivos que descargues desde una pestaña privada se conservan. La navegación privada no te oculta de tu red, tu proveedor de internet ni los sitios que visitas.
+**Las pestañas privadas** usan el modo InPrivate de WebView2: no se añaden al historial, a la sesión guardada ni a la lista de descargas, sus cookies y su caché no se conservan, y los registros de diagnóstico no anotan sus direcciones, hosts ni títulos. Si desactivas el bloqueo de un sitio desde una pestaña privada, el cambio dura hasta que cierras Ascua y no se guarda. Los marcadores que añadas y los archivos que descargues desde una pestaña privada se conservan. La navegación privada no te oculta de tu red, tu proveedor de internet ni los sitios que visitas.
 
 ### Borrar tus datos
 

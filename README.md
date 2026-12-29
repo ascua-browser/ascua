@@ -70,9 +70,24 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | `ASCUA_RENDERER_LIMIT` | 4 | Límite de procesos renderer (`--renderer-process-limit`) |
 | `ASCUA_LOAD_ALL` | — | Modo benchmark: carga todas las pestañas sin lazy |
 | `ASCUA_NO_UPDATE` | — | Con `1`, no busca ni instala actualizaciones |
+| `ASCUA_NO_FILTER_UPDATE` | — | Con `1`, no descarga las listas de bloqueo; usa las que ya haya |
 | `ASCUA_LANG` | — | Idioma de la interfaz: `es` o `en` |
 | `ASCUA_DATA_DIR` | `%APPDATA%\ascua` | Carpeta de datos alternativa (perfil de pruebas) |
 | `ASCUA_NATIVE_TITLEBAR` | — | Con `1`, usa la barra de título de Windows |
+
+Solo para depurar y hacer pruebas:
+
+| Variable | Qué hace |
+|---|---|
+| `ASCUA_DEBUG_LOG_URLS` | Con `1`, los registros guardan las direcciones completas de las pestañas normales (nunca las de las privadas). Sin ella guardan como mucho el host |
+| `ASCUA_DEBUG_URL` | Dirección que abre al arrancar la pestaña activa |
+| `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
+| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos` o `descargas` |
+| `ASCUA_DEBUG_QUERY` | Texto inicial de la paleta cuando `ASCUA_DEBUG_OPEN=comandos` |
+| `ASCUA_DEBUG_DOWNLOAD_DIR` | Carpeta de descargas, por encima del ajuste |
+| `ASCUA_DEBUG_MAXIMIZED` | Con `1`, arranca maximizado |
+
+Los registros están en `logs\` dentro de la carpeta de datos; cada archivo admite 1 MB y conserva un anterior (`.1`).
 
 ### Pendiente
 
@@ -104,7 +119,7 @@ Si usas la versión portable (`AscuaBrowser-win-Portable.zip`), no hay desinstal
 
 ## Privacidad
 
-Ascua no tiene telemetría ni analítica. Por su cuenta consulta GitHub para actualizarse (se puede desactivar) y descarga las listas de bloqueo (por ahora no se puede desactivar). WebView2, el componente de Microsoft que pinta las páginas, tiene además su propio comportamiento de red. Los detalles están en la [política de privacidad](PRIVACY.es.md) ([in English](PRIVACY.md)).
+Ascua no tiene telemetría ni analítica. Por su cuenta consulta GitHub para actualizarse y descarga las listas de bloqueo; las dos cosas se pueden desactivar en Ajustes. Los registros de diagnóstico no guardan direcciones completas y no anotan nada de las pestañas privadas. WebView2, el componente de Microsoft que pinta las páginas, tiene además su propio comportamiento de red. Los detalles están en la [política de privacidad](PRIVACY.es.md) ([in English](PRIVACY.md)).
 
 ## Code signing policy
 

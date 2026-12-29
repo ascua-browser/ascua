@@ -196,6 +196,9 @@ textos! {
     SeccionBloqueo,
     BloquearYoutube,
     NotaYoutube,
+    ActualizarListas,
+    NotaListas,
+    SinListas,
     // Actualizaciones.
     SeccionActualizaciones,
     ActualizarAutomaticamente,
@@ -379,6 +382,12 @@ fn espanol(texto: Texto) -> &'static str {
         T::NotaYoutube => {
             "Se aplica al recargar la página. El filtrado de red de las listas sigue activo."
         }
+        T::ActualizarListas => "Actualizar las listas de bloqueo",
+        T::NotaListas => {
+            "Se descargan de easylist.to y GitHub al arrancar si faltan o tienen más de 7 días. \
+             Apagado, se usan las que ya estén descargadas."
+        }
+        T::SinListas => "No hay listas de bloqueo: las peticiones de red no se filtran.",
         T::SeccionActualizaciones => "Actualizaciones",
         T::ActualizarAutomaticamente => "Buscar e instalar actualizaciones automáticamente",
         T::BuscarAhora => "Buscar ahora",
@@ -566,6 +575,12 @@ fn ingles(texto: Texto) -> &'static str {
         T::NotaYoutube => {
             "Takes effect when you reload the page. Network filtering from the lists stays on."
         }
+        T::ActualizarListas => "Update blocking lists",
+        T::NotaListas => {
+            "They are downloaded from easylist.to and GitHub at startup if missing or more than \
+             7 days old. When off, the lists already downloaded are used."
+        }
+        T::SinListas => "There are no blocking lists: network requests are not filtered.",
         T::SeccionActualizaciones => "Updates",
         T::ActualizarAutomaticamente => "Check for and install updates automatically",
         T::BuscarAhora => "Check now",
