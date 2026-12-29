@@ -1,0 +1,46 @@
+name: Proposal
+description: Something you miss, or that made you go back to your usual browser
+title: "[Proposal]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public: do not include personal data. English or Spanish are both fine.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What were you trying to do?
+      description: The situation matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you change?
+  - type: dropdown
+    id: blocker
+    attributes:
+      label: Did this make you go back to your usual browser?
+      options:
+        - "Yes"
+        - Sometimes
+        - "No"
+    validations:
+      required: true
+  - type: input
+    id: ascua-version
+    attributes:
+      label: Ascua version
+      description: Shown in Settings, in the Updates section.
+      placeholder: "0.1.3"
+    validations:
+      required: true
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Press Win+R and run `winver`.
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true

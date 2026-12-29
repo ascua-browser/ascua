@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#16130f">
+<title>Ascua Browser (beta) — a lightweight browser for Windows 11</title>
+<meta name="description" content="Ascua: a lightweight browser for Windows 11, in beta. Rust UI on top of WebView2, built-in blocker using Brave's engine, no telemetry, and inactive tabs are suspended.">
+<meta property="og:title" content="Ascua Browser (beta) — a lightweight browser for Windows 11">
+<meta property="og:description" content="Rust UI on WebView2, built-in blocker using Brave's engine and no telemetry.">
+<meta property="og:image" content="../assets/en/shot-newtab.png">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/png" href="../assets/logo.png">
+<link rel="alternate" hreflang="es" href="../">
+<link rel="alternate" hreflang="en" href="./">
+<noscript><style>.reveal,.bar{opacity:1!important;transform:none!important}.bar .bar__fill{width:var(--pct)!important}</style></noscript>
+<style>
+  @font-face{
+    font-family:"Space Grotesk";
+    src:url("../assets/fonts/SpaceGrotesk.ttf") format("truetype");
+    font-weight:300 700;
+    font-style:normal;
+    font-display:swap;
+  }
+
+  :root{
+    --brasa:#ff5a1f;
+    --ambar:#ffb020;
+    --rojo:#e5432d;
+    --surface:#1e1a16;
+    --carbon:#16130f;
+    --fog:#f3ede6;
+    --fog-70:rgba(243,237,230,.72);
+    --fog-50:rgba(243,237,230,.5);
+    --border:rgba(243,237,230,.12);
+    --border-soft:rgba(243,237,230,.07);
+    --radius-lg:20px;
+    --radius-md:14px;
+    --radius-sm:9px;
+    --maxw:1180px;
+    --ease:cubic-bezier(.16,.84,.44,1);
+    color-scheme:dark;
+  }
+
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+  body{
+    background:var(--carbon);
+    color:var(--fog);
+    font-family:"Space Grotesk",system-ui,-apple-system,sans-serif;
+    font-weight:400;
+    line-height:1.5;
+    overflow-x:hidden;
+    position:relative;
+  }
+  img{max-width:100%;display:block}
+  a{color:inherit;text-decoration:none}
+  ul{list-style:none}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  svg.icon{width:22px;height:22px;flex-shrink:0}
+
+  :focus-visible{outline:2px solid var(--ambar);outline-offset:3px;border-radius:4px}
+
+  .wrap{max-width:var(--maxw);margin-inline:auto;padding-inline:clamp(1rem,4vw,2rem)}
+
+  /* ambient grain, very subtle, no external requests */
+  body::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+    opacity:.035;
+    mix-blend-mode:overlay;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  body::after{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+    background:
+      radial-gradient(640px 420px at 88% -6%, rgba(255,90,31,.16), transparent 70%),
+      radial-gradient(520px 360px at -6% 70%, rgba(229,67,45,.08), transparent 70%);
+  }
+  header,main,footer{position:relative;z-index:1}
+
+  /* ---------- NAV ---------- */
+  .nav{
+    position:sticky;top:0;z-index:50;
+    background:rgba(22,19,15,.78);
+    backdrop-filter:blur(14px) saturate(140%);
+    -webkit-backdrop-filter:blur(14px) saturate(140%);
+    border-bottom:1px solid var(--border-soft);
+  }
+  .nav__row{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;font-size:1.05rem;letter-spacing:.04em}
+  .brand img{height:26px;width:auto}
+  .nav__links{display:flex;align-items:center;gap:2rem;font-size:.92rem;color:var(--fog-70)}
+  .nav__links a{transition:color .2s var(--ease)}
+  .nav__links a:hover{color:var(--fog)}
+  .nav__actions{display:flex;align-items:center;gap:.9rem}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
+    padding:.7rem 1.3rem;border-radius:999px;
+    font-weight:600;font-size:.92rem;letter-spacing:.01em;
+    transition:transform .25s var(--ease),box-shadow .25s var(--ease),background .25s var(--ease),border-color .25s var(--ease);
+    white-space:nowrap;
+  }
+  .btn--primary{background:var(--brasa);color:var(--carbon);box-shadow:0 8px 24px -8px rgba(255,90,31,.6)}
+  .btn--primary:hover{background:#ff7138;transform:translateY(-2px);box-shadow:0 14px 32px -10px rgba(255,90,31,.75)}
+  .btn--ghost{border:1px solid var(--border);color:var(--fog-70)}
+  .btn--ghost:hover{color:var(--fog);border-color:var(--ambar)}
+  .btn--sm{padding:.55rem 1.05rem;font-size:.85rem}
+  .nav .btn--ghost{display:flex}
+  @media (max-width:960px){
+    .nav__links{display:none}
+    .nav .btn--ghost{display:none}
+  }
+
+  /* ---------- HERO ---------- */
+  .hero{position:relative;overflow:hidden;padding-top:clamp(3rem,9vw,6rem)}
+  .hero__beams{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+  .hero__beams span{
+    position:absolute;width:170%;height:110px;left:-40%;
+    background:linear-gradient(90deg,transparent,var(--brasa) 35%,var(--rojo) 58%,transparent);
+    filter:blur(44px);opacity:.16;transform:rotate(-16deg);
+    animation:drift 30s linear infinite;
+  }
+  .hero__beams span:nth-child(1){top:-10%}
+  .hero__beams span:nth-child(2){top:34%;opacity:.1;animation-duration:40s;animation-direction:reverse}
+  .hero__beams span:nth-child(3){top:72%;opacity:.08;animation-duration:48s}
+  @keyframes drift{from{transform:translateX(0) rotate(-16deg)}to{transform:translateX(14%) rotate(-16deg)}}
+
+  .hero__inner{position:relative;z-index:1;text-align:center;padding-block:1rem clamp(2.5rem,6vw,4rem)}
+  .hero__logo{height:clamp(52px,8vw,76px);width:auto;margin-inline:auto;margin-bottom:1.1rem}
+  .hero__word{
+    display:flex;flex-direction:column;align-items:center;gap:.7rem;
+    font-size:clamp(2.2rem,8vw,3.6rem);font-weight:700;letter-spacing:.09em;
+    line-height:1;margin-bottom:1.6rem;
+  }
+  .hero h1{
+    font-size:clamp(2rem,5.6vw,3.4rem);font-weight:700;line-height:1.08;
+    letter-spacing:-.01em;max-width:18ch;margin-inline:auto;margin-bottom:1.1rem;
+  }
+  .hero__sub{
+    font-size:clamp(1rem,2vw,1.15rem);color:var(--fog-70);max-width:52ch;
+    margin-inline:auto;margin-bottom:2.3rem;
+  }
+  .hero__ctas{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:1rem;margin-bottom:.9rem}
+  .hero__ctas .btn{padding:1rem 1.8rem;font-size:1rem}
+  .hero__ctas .btn svg{width:18px;height:18px}
+  .hero__hint{font-size:.82rem;color:var(--fog-50);letter-spacing:.02em}
+
+  .shot-hero-wrap{max-width:980px;margin:clamp(2.5rem,6vw,4.2rem) auto 0;perspective:1600px;position:relative;z-index:1}
+  .shot{
+    aspect-ratio:16/10;border-radius:var(--radius-lg);overflow:hidden;
+    background:var(--surface);border:1px solid var(--border);
+    position:relative;
+  }
+  .shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top}
+  .shot-hero{
+    box-shadow:0 40px 90px -24px rgba(255,90,31,.4),0 14px 36px -10px rgba(0,0,0,.55);
+    transform:rotateX(5deg) rotateY(-7deg) scale(.97);
+    transition:transform .7s var(--ease);
+  }
+  .shot-hero-wrap:hover .shot-hero{transform:rotateX(0) rotateY(0) scale(1)}
+
+  /* ---------- STATS STRIP ---------- */
+  .stats{position:relative;z-index:2}
+  .stats__card{
+    max-width:1060px;margin-inline:auto;
+    margin-top:clamp(-2.2rem,-4vw,-1rem);
+    background:var(--surface);border:1px solid var(--border);
+    border-radius:var(--radius-lg);
+    display:grid;grid-template-columns:repeat(3,1fr);
+    box-shadow:0 20px 50px -24px rgba(0,0,0,.6);
+  }
+  .stat{padding:1.8rem 1.4rem;text-align:center;border-left:1px solid var(--border-soft)}
+  .stat:first-child{border-left:0}
+  .stat__num{font-size:clamp(1.6rem,3.6vw,2.3rem);font-weight:700;color:var(--fog)}
+  .stat__num em{font-style:normal;color:var(--ambar)}
+  .stat__label{font-size:.82rem;color:var(--fog-70);margin-top:.4rem;line-height:1.4}
+  @media (max-width:700px){
+    .stats__card{grid-template-columns:1fr;margin-top:1.6rem}
+    .stat{border-left:0;border-top:1px solid var(--border-soft)}
+    .stat:first-child{border-top:0}
+  }
+
+  /* ---------- SECTION SHELL ---------- */
+  section{padding-block:clamp(4rem,9vw,7rem)}
+  .section__head{max-width:640px;margin-bottom:clamp(2rem,5vw,3.2rem)}
+  .section__kicker{
+    display:block;font-size:.78rem;font-weight:700;letter-spacing:.22em;
+    text-transform:uppercase;color:var(--brasa);margin-bottom:.8rem;
+  }
+  .section__head h2{font-size:clamp(1.7rem,4vw,2.5rem);font-weight:700;letter-spacing:-.01em;margin-bottom:.8rem}
+  .section__head p{color:var(--fog-70);font-size:1.02rem;max-width:56ch}
+
+  .reveal{opacity:0;transform:translateY(18px);transition:opacity .7s var(--ease),transform .7s var(--ease)}
+  .reveal.is-visible{opacity:1;transform:none}
+
+  /* ---------- BETA, IDIOMA Y GALERÍA ---------- */
+  .lang{font-size:.82rem;font-weight:700;color:var(--fog-70);border:1px solid var(--border);border-radius:999px;padding:.4rem .7rem}
+  .lang:hover{color:var(--fog);border-color:var(--ambar)}
+  .beta{
+    display:inline-block;font-size:.8rem;color:var(--fog-70);border:1px solid rgba(255,176,32,.35);
+    background:rgba(255,176,32,.08);border-radius:999px;padding:.35rem .9rem;margin-bottom:1.6rem;
+  }
+  .beta b{color:var(--ambar);text-transform:uppercase;letter-spacing:.12em;margin-right:.4rem}
+  .gallery{display:grid;grid-template-columns:repeat(2,1fr);gap:1.6rem 1.1rem}
+  .gallery figcaption{font-size:.88rem;color:var(--fog-70);margin-top:.8rem;line-height:1.5}
+  .gallery .shot{border-radius:var(--radius-md)}
+  .gallery a{display:block}
+  .hero h1,.section__head h2{text-wrap:balance}
+  @media (max-width:760px){.gallery{grid-template-columns:1fr}}
+  p a,.site-footer__meta a{text-decoration:underline;text-underline-offset:3px}
+  code{overflow-wrap:anywhere}
+
+  /* ---------- FEATURES ---------- */
+  .features__grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1.1rem}
+  .feature{
+    background:var(--surface);border:1px solid var(--border-soft);
+    border-radius:var(--radius-md);padding:1.7rem;
+    transition:border-color .25s var(--ease),transform .25s var(--ease),background .25s var(--ease);
+  }
+  .feature:hover{border-color:rgba(255,176,32,.45);transform:translateY(-3px);background:#262019}
+  .feature--wide{grid-column:span 2}
+  .feature__icon{
+    width:46px;height:46px;border-radius:var(--radius-sm);
+    background:rgba(255,90,31,.14);border:1px solid rgba(255,176,32,.3);
+    display:flex;align-items:center;justify-content:center;color:var(--ambar);
+    flex-shrink:0;margin-bottom:1.1rem;
+  }
+  .feature h3{font-size:1.1rem;font-weight:600;margin-bottom:.5rem}
+  .feature p{color:var(--fog-70);font-size:.92rem;line-height:1.55}
+  .feature--closer{grid-column:span 3;display:flex;align-items:center;gap:1.4rem}
+  .feature--closer .feature__icon{margin-bottom:0}
+  .feature--closer .feature__closer-text{display:flex;align-items:baseline;flex-wrap:wrap;gap:.5rem 1.2rem}
+  .feature--closer h3{margin-bottom:0}
+  .feature--closer p{font-size:1.05rem}
+  @media (max-width:860px){
+    .features__grid{grid-template-columns:1fr 1fr}
+    .feature--wide{grid-column:span 2}
+    .feature--closer{grid-column:span 2}
+  }
+  @media (max-width:560px){
+    .features__grid{grid-template-columns:1fr}
+    .feature--wide{grid-column:span 1}
+    .feature--closer{grid-column:span 1;align-items:flex-start}
+    .feature--closer .feature__closer-text{flex-direction:column;align-items:flex-start;gap:.4rem}
+    .feature--closer p{font-size:.92rem}
+  }
+
+  /* ---------- PERFORMANCE ---------- */
+  .perf__grid{display:grid;grid-template-columns:1.25fr 1fr;gap:2.4rem;align-items:center}
+  .bars{display:flex;flex-direction:column;gap:1.25rem;margin-bottom:1.6rem}
+  .bar{display:grid;grid-template-columns:72px 1fr 78px;align-items:center;gap:.9rem}
+  .bar__name{font-size:.88rem;color:var(--fog-70);font-weight:600}
+  .bar__track{display:block;height:14px;border-radius:999px;background:rgba(243,237,230,.06);overflow:hidden}
+  .bar__fill{display:block;height:100%;border-radius:999px;width:0;transition:width 1.1s var(--ease)}
+  .bar--ascua .bar__fill{background:linear-gradient(90deg,var(--brasa),var(--ambar))}
+  .bar--other .bar__fill{background:rgba(243,237,230,.3)}
+  .bar.is-visible .bar__fill{width:var(--pct)}
+  .bar__val{font-size:.88rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+  .perf__note{color:var(--fog-70);font-size:.92rem;border-left:2px solid var(--ambar);padding-left:1rem;max-width:52ch}
+  @media (max-width:860px){.perf__grid{grid-template-columns:1fr}}
+
+  /* ---------- HOW IT WORKS ---------- */
+  .how__grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1.6rem;align-items:start}
+  .step__num{
+    font-size:.85rem;font-weight:700;color:var(--ambar);
+    border:1px solid rgba(255,176,32,.4);border-radius:999px;
+    width:34px;height:34px;display:flex;align-items:center;justify-content:center;
+    margin-bottom:1rem;
+  }
+  .step h3{font-size:1.05rem;font-weight:600;margin-bottom:.5rem}
+  .step p{color:var(--fog-70);font-size:.92rem;line-height:1.55}
+  .how__shot{margin-top:2.4rem;max-width:320px}
+  .how__shot .shot{aspect-ratio:16/10;border-radius:var(--radius-md);box-shadow:0 18px 40px -18px rgba(255,90,31,.3)}
+  @media (max-width:760px){.how__grid{grid-template-columns:1fr}}
+
+  /* ---------- DOWNLOAD ---------- */
+  .download__card{
+    background:linear-gradient(165deg,#2a2119,var(--surface) 60%);
+    border:1px solid rgba(255,176,32,.3);
+    border-radius:var(--radius-lg);
+    padding:clamp(2rem,5vw,3.2rem);
+    display:grid;grid-template-columns:1.1fr 1fr;gap:2.4rem;
+  }
+  .download__card h2{font-size:clamp(1.5rem,3.4vw,2rem);font-weight:700;margin-bottom:.7rem}
+  .download__card > div:first-child > p{color:var(--fog-70);margin-bottom:1.6rem;max-width:44ch}
+  .download__meta{display:flex;flex-wrap:wrap;gap:1.2rem;margin-top:1.4rem;font-size:.84rem;color:var(--fog-50)}
+  .smartscreen{
+    display:flex;gap:.8rem;background:rgba(243,237,230,.05);border:1px solid var(--border);
+    border-radius:var(--radius-sm);padding:1rem 1.1rem;margin-top:1.6rem;font-size:.85rem;color:var(--fog-70);
+  }
+  .smartscreen svg{flex-shrink:0;color:var(--rojo);margin-top:.1rem}
+  .shortcuts{width:100%;border-collapse:collapse;font-size:.86rem}
+  .shortcuts caption{text-align:left;color:var(--fog-70);font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;margin-bottom:.8rem}
+  .shortcuts td{padding:.55rem .2rem;border-top:1px solid var(--border-soft)}
+  .shortcuts tr:first-child td{border-top:0}
+  .shortcuts td:first-child{font-weight:700;white-space:nowrap;padding-right:1rem}
+  kbd{
+    background:rgba(243,237,230,.08);border:1px solid var(--border);
+    border-radius:5px;padding:.15rem .45rem;font-family:inherit;font-size:.82em;
+  }
+  @media (max-width:760px){.download__card{grid-template-columns:1fr}}
+
+  /* ---------- FAQ ---------- */
+  .faq{max-width:780px}
+  .faq details{border-bottom:1px solid var(--border-soft);padding-block:1.1rem}
+  .faq summary{
+    display:flex;align-items:center;justify-content:space-between;gap:1rem;
+    cursor:pointer;font-weight:600;font-size:1rem;list-style:none;
+  }
+  .faq summary::-webkit-details-marker{display:none}
+  .faq summary .plus{
+    width:22px;height:22px;flex-shrink:0;position:relative;
+  }
+  .faq summary .plus::before,.faq summary .plus::after{
+    content:"";position:absolute;background:var(--ambar);border-radius:2px;
+    top:50%;left:50%;transform:translate(-50%,-50%);transition:transform .3s var(--ease);
+  }
+  .faq summary .plus::before{width:14px;height:2px}
+  .faq summary .plus::after{width:2px;height:14px}
+  .faq details[open] summary .plus::after{transform:translate(-50%,-50%) rotate(90deg);opacity:0}
+  .faq p{color:var(--fog-70);font-size:.94rem;line-height:1.6;margin-top:.8rem;max-width:62ch}
+
+  /* ---------- FOOTER ---------- */
+  .site-footer{border-top:1px solid var(--border-soft);padding-block:2.6rem}
+  .site-footer__row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1.2rem}
+  .site-footer__brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.04em}
+  .site-footer__brand img{height:20px}
+  .site-footer__meta{font-size:.82rem;color:var(--fog-50)}
+  .site-footer__links{display:flex;flex-wrap:wrap;gap:1.4rem;font-size:.85rem;color:var(--fog-70)}
+  .site-footer__links a:hover{color:var(--ambar)}
+  .site-footer__links span{color:var(--fog-50);cursor:default}
+
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{
+      animation-duration:.001ms!important;animation-iteration-count:1!important;
+      transition-duration:.001ms!important;scroll-behavior:auto!important;
+    }
+  }
+</style>
+</head>
+<body>
+<script>
+  var REPO = "https://github.com/ascua-browser/ascua";
+  var DOWNLOAD = REPO + "/releases/latest/download/AscuaBrowser-win-Setup.exe";
+  var LICENSE = REPO + "/blob/main/LICENSE";
+  var RELEASES = REPO + "/releases";
+  var ASCUA_LINKS = {
+    download: DOWNLOAD,
+    repo: REPO,
+    license: LICENSE,
+    releases: RELEASES
+  };
+  document.querySelectorAll('[data-link]').forEach(function(el){
+    var key = el.getAttribute('data-link');
+    if (ASCUA_LINKS[key]) el.setAttribute('href', ASCUA_LINKS[key]);
+  });
+</script>
+
+<header class="nav">
+  <div class="wrap nav__row">
+    <a class="brand" href="#top">
+      <img src="../assets/logo.png" alt="" width="26" height="26">
+      ASCUA
+    </a>
+    <nav class="nav__links" aria-label="Sections">
+      <a href="#caracteristicas">Features</a>
+      <a href="#capturas">Screenshots</a>
+      <a href="#rendimiento">Performance</a>
+      <a href="#descargar">Download</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav__actions">
+      <a class="lang" href="../" hreflang="es" lang="es" title="Versión en español">ES</a>
+      <a class="btn btn--ghost btn--sm" data-link="releases" href="https://github.com/ascua-browser/ascua/releases" target="_blank" rel="noopener">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3h6a2 2 0 0 1 2 2v6l-9.5 9.5a1.5 1.5 0 0 1-2.1 0L3 15.1a1.5 1.5 0 0 1 0-2.1L12 3z"/><circle cx="16.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+        Releases
+      </a>
+      <a class="btn btn--primary btn--sm" data-link="download" href="https://github.com/ascua-browser/ascua/releases/latest/download/AscuaBrowser-win-Setup.exe">Download</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="hero__beams" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="wrap hero__inner">
+      <img class="hero__logo" src="../assets/logo.png" alt="Ascua">
+      <div class="hero__word">ASCUA</div>
+      <p class="beta"><b>Beta</b> version 0.1 · installer not signed yet</p>
+      <h1>A no-bloat browser for Windows 11</h1>
+      <p class="hero__sub">A Rust UI on the WebView2 your Windows already ships with, a built-in blocker using Brave's engine, and no telemetry. Tabs you are not looking at are suspended on their own.</p>
+      <div class="hero__ctas">
+        <a class="btn btn--primary" data-link="download" download href="https://github.com/ascua-browser/ascua/releases/latest/download/AscuaBrowser-win-Setup.exe">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
+          Download for Windows 11
+        </a>
+        <a class="btn btn--ghost" data-link="releases" href="https://github.com/ascua-browser/ascua/releases" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3h6a2 2 0 0 1 2 2v6l-9.5 9.5a1.5 1.5 0 0 1-2.1 0L3 15.1a1.5 1.5 0 0 1 0-2.1L12 3z"/><circle cx="16.5" cy="7.5" r="1.3" fill="currentColor" stroke="none"/></svg>
+          Release notes
+        </a>
+      </div>
+      <p class="hero__hint">AscuaBrowser-win-Setup.exe · installer · ~20 MB · open source (MPL-2.0)</p>
+    </div>
+    <div class="wrap">
+      <div class="shot-hero-wrap">
+        <div class="shot shot-hero">
+          <img src="../assets/en/shot-newtab.png" alt="Ascua new tab page: charcoal background, orange logo and centered search box" width="1920" height="1200" onerror="this.style.display='none'">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats" aria-label="Performance figures">
+    <div class="wrap">
+      <div class="stats__card reveal">
+        <div class="stat">
+          <div class="stat__num"><em>−24%</em></div>
+          <div class="stat__label">RAM vs. Brave · 8 tabs, 7 suspended · measured by the author</div>
+        </div>
+        <div class="stat">
+          <div class="stat__num">0</div>
+          <div class="stat__label">telemetry, analytics or accounts</div>
+        </div>
+        <div class="stat">
+          <div class="stat__num"><em>Built in</em></div>
+          <div class="stat__label">ad blocker · Brave's engine (adblock-rust)</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="caracteristicas">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Features</span>
+        <h2>The essentials, done well</h2>
+        <p>Nothing you don't use every day. Every feature has to justify what it costs in RAM.</p>
+      </div>
+      <div class="features__grid">
+        <article class="feature feature--wide reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M8.6 12.4l2.3 2.3 4.6-4.7"/></svg>
+          </div>
+          <h3>Built-in blocker</h3>
+          <p>Network and cosmetic filtering plus scriptlets with the EasyList, EasyPrivacy and uBO lists. Block counter and per-site exceptions, no extension to install.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.8 4.3A8 8 0 1 0 20 17a6.5 6.5 0 0 1-3.2-12.7z"/></svg>
+          </div>
+          <h3>Adaptive suspension</h3>
+          <p>What you are not looking at stops using RAM. The threshold tightens on its own when the system is low on memory.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="12" height="4" rx="1.6"/><rect x="3" y="13" width="18" height="4" rx="1.6"/><circle cx="19" cy="8" r="1.4" fill="currentColor" stroke="none"/></svg>
+          </div>
+          <h3>Tab groups</h3>
+          <p>Color, collapse, rename. Keep twenty tabs organized without losing the thread.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.6c1.6-1.9 3.7-2.6 5.6-1.9 1.3.5 2 1.6 3.4 1.6s2.1-1.1 3.4-1.6c1.9-.7 4-.1 5.6 1.9"/><circle cx="7" cy="12.6" r="2.2"/><circle cx="17" cy="12.6" r="2.2"/><path d="M9.2 12.6h5.6"/></svg>
+          </div>
+          <h3>Private tabs</h3>
+          <p>WebView2 InPrivate mode: they never enter history or the saved session. Whatever you deliberately download or bookmark does stay.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.2"/><path d="M8 11V7.6a4 4 0 0 1 8 0V11"/><circle cx="12" cy="15.3" r="1.2" fill="currentColor" stroke="none"/></svg>
+          </div>
+          <h3>Permissions in plain sight</h3>
+          <p>Clear prompts when a site asks for location, camera or microphone, and a per-site panel behind the padlock. Your data stays on your machine.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l4 4-4 4M12 17h7"/></svg>
+          </div>
+          <h3>Command palette</h3>
+          <p><kbd>Ctrl</kbd>+<kbd>K</kbd> and type: commands, open tabs, bookmarks and history in a single list.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
+          </div>
+          <h3>Downloads and bookmarks</h3>
+          <p>Downloads panel with pause and resume, bookmarks with folders and searchable history.</p>
+        </article>
+        <article class="feature reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5C9.6 18.2 8.4 15.3 8.4 12S9.6 5.800 12 3.500z"/></svg>
+          </div>
+          <h3>English and Spanish</h3>
+          <p>UI in both languages and your choice of search engine: DuckDuckGo by default, Google, Bing, Brave, Startpage or your own URL.</p>
+        </article>
+        <article class="feature feature--closer reveal">
+          <div class="feature__icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12h8"/></svg>
+          </div>
+          <div class="feature__closer-text">
+            <h3>No bloat</h3>
+            <p>No rewards, no wallet, no accounts, no telemetry. Just browsing.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="capturas">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Screenshots</span>
+        <h2>What it looks like today</h2>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="../assets/en/shot-tabs.png"><div class="shot"><img src="../assets/en/shot-tabs.png" alt="Several grouped tabs in the Ascua title bar with the Rust website loaded" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Tabs in the title bar, with color groups.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="../assets/en/shot-palette.png"><div class="shot"><img src="../assets/en/shot-palette.png" alt="Ascua command palette searching for "rust" among open tabs" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Command palette with <kbd>Ctrl</kbd>+<kbd>K</kbd>.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="../assets/en/shot-downloads.png"><div class="shot"><img src="../assets/en/shot-downloads.png" alt="Ascua downloads panel with three completed downloads and one canceled" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Downloads panel with <kbd>Ctrl</kbd>+<kbd>J</kbd>.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="../assets/en/shot-menu.png"><div class="shot"><img src="../assets/en/shot-menu.png" alt="Ascua menu showing the number of suspended tabs and the memory in use" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>The menu tells you how much memory Ascua is using.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="rendimiento">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Performance</span>
+        <h2>Less RAM, no tricks</h2>
+        <p>Measured by the author on their own machine, with 8 tabs open and 7 of them suspended for inactivity. Your numbers will differ.</p>
+      </div>
+      <div class="perf__grid">
+        <div class="reveal">
+          <div class="bars" id="bars">
+            <div class="bar bar--ascua" style="--pct:67%">
+              <span class="bar__name">Ascua</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1298 MB</span>
+            </div>
+            <div class="bar bar--other" style="--pct:89%">
+              <span class="bar__name">Brave</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1714 MB</span>
+            </div>
+            <div class="bar bar--other" style="--pct:100%">
+              <span class="bar__name">Chrome</span>
+              <span class="bar__track"><span class="bar__fill"></span></span>
+              <span class="bar__val">1929 MB</span>
+            </div>
+          </div>
+          <p class="perf__note">Without tab suspension, Ascua goes up to 2103 MB, above Brave: per active tab, WebView2 is stock Chromium. The savings come from suspending what you are not looking at.</p>
+        </div>
+        <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
+          <img src="../assets/en/shot-newtab.png" alt="Ascua with one active tab and one suspended tab shown in italics" loading="lazy">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="como-funciona">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">How it works</span>
+        <h2>Three pieces, each where it belongs</h2>
+      </div>
+      <div class="how__grid">
+        <div class="step reveal">
+          <div class="step__num">1</div>
+          <h3>Rust UI</h3>
+          <p>Window, tabs, address bar and panels are native Rust (egui), with no heavy runtime on top.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step__num">2</div>
+          <h3>Engine: your system's WebView2</h3>
+          <p>The same Chromium that Edge uses, already installed on Windows 11. Sites behave as they do in Edge, and Microsoft patches it for you.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step__num">3</div>
+          <h3>Blocking on the way</h3>
+          <p>Page requests go through adblock-rust before reaching the network. No extension, no setup.</p>
+        </div>
+      </div>
+      <div class="how__shot reveal">
+        <div class="shot">
+          <img src="../assets/en/shot-history.png" alt="Ascua history panel with search" loading="lazy" onerror="this.closest('.how__shot').style.display='none'">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="descargar">
+    <div class="wrap">
+      <div class="download__card reveal">
+        <div>
+          <h2>Download the beta</h2>
+          <p>A per-user installer, no accounts and no admin rights. It updates itself from GitHub releases, and you can turn that off. If something breaks or sends you back to your usual browser,  <a href="https://github.com/ascua-browser/ascua/issues/new/choose">tell us in an issue</a>.</p>
+          <a class="btn btn--primary" data-link="download" download href="https://github.com/ascua-browser/ascua/releases/latest/download/AscuaBrowser-win-Setup.exe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19h14"/></svg>
+            Download for Windows 11
+          </a>
+          <div class="download__meta">
+            <span>Windows 11</span>
+            <span>WebView2 runtime already included</span>
+            <span>~20 MB installer</span>
+          </div>
+          <div class="smartscreen">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3.5v5c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10v-5L12 3z"/><path d="M12 8v5.5M12 16.3v.1"/></svg>
+            <p>The installer is not signed yet, so Windows SmartScreen may warn you: click "More info" → "Run anyway". Only do that if you downloaded it from this link or from GitHub releases.</p>
+          </div>
+        </div>
+        <div>
+          <table class="shortcuts">
+            <caption>Main shortcuts</caption>
+            <tbody>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>New tab</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Command palette</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Downloads</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Settings</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Focus the address bar</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>History</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Add bookmark</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd></td><td>Bookmarks panel</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd></td><td>New private tab</td></tr>
+              <tr><td><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Back / forward</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">FAQ</span>
+        <h2>Frequently asked questions</h2>
+      </div>
+      <div class="faq reveal">
+        <details>
+          <summary>Why WebView2 and not your own engine?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Compatibility with the sites you already use, an engine that already ships with Windows, and security patches provided by Microsoft.</p>
+        </details>
+        <details>
+          <summary>What does Ascua NOT do?<span class="plus" aria-hidden="true"></span></summary>
+          <p>No extensions, no sync across devices, no password manager of its own, no PWAs and no multiple profiles. No per-site zoom, light theme or custom error pages either. DRM sites such as Netflix are not guaranteed to work.</p>
+        </details>
+        <details>
+          <summary>Where is my data?<span class="plus" aria-hidden="true"></span></summary>
+          <p>In <code>%APPDATA%\ascua</code>: history, bookmarks, settings, cookies and logs. Uninstalling does not delete that folder; deleting it leaves Ascua as freshly installed. Details are in the  <a href="https://github.com/ascua-browser/ascua/blob/main/PRIVACY.md">privacy policy</a>.</p>
+        </details>
+        <details>
+          <summary>Is it free?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Yes. It is open source under the Mozilla Public License 2.0 (MPL-2.0): free for any use, with the code available in the repository.</p>
+        </details>
+        <details>
+          <summary>Is it safe?<span class="plus" aria-hidden="true"></span></summary>
+          <p>The engine is the Chromium that Microsoft maintains and updates. Ascua is a beta from a small project with no external audit: it sends no telemetry; on its own it only checks GitHub for updates and downloads the blocking lists. WebView2 also has its own network behavior. The installer is not signed yet and the code is public.</p>
+        </details>
+        <details>
+          <summary>Is there a Linux or Mac version?<span class="plus" aria-hidden="true"></span></summary>
+          <p>No. WebView2 only exists on Windows, so Ascua is for Windows 11 only.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="site-footer__row">
+      <div class="site-footer__brand">
+        <img src="../assets/logo.png" alt="Ascua" width="20" height="20">
+        ASCUA
+      </div>
+      <p class="site-footer__meta">Made in Rust · MPL-2.0</p>
+      <div class="site-footer__links">
+        <a data-link="releases" href="https://github.com/ascua-browser/ascua/releases" target="_blank" rel="noopener">Releases</a>
+        <a data-link="license" href="https://github.com/ascua-browser/ascua/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+        <a href="https://github.com/ascua-browser/ascua/blob/main/PRIVACY.md">Privacy</a>
+        <a href="https://github.com/ascua-browser/ascua/issues">Issues</a>
+        <a href="https://github.com/ascua-browser/ascua">Source</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script>
+  (function(){
+    var io = window.IntersectionObserver ? new IntersectionObserver(function(entries){
+      entries.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('is-visible'); io.unobserve(e.target); } });
+    }, {threshold:.15, rootMargin:'0px 0px -40px 0px'}) : null;
+    var targets = document.querySelectorAll('.reveal, .bar');
+    if(io){ targets.forEach(function(t){ io.observe(t); }); }
+    else { targets.forEach(function(t){ t.classList.add('is-visible'); }); }
+  })();
+</script>
+</body>
+</html>

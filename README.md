@@ -1,5 +1,7 @@
 # Ascua
 
+**Estado: beta** · [Descargar para Windows 11](https://github.com/ascua-browser/ascua/releases/latest/download/AscuaBrowser-win-Setup.exe) (instalador aún sin firmar) · [Reportar un fallo o proponer algo](https://github.com/ascua-browser/ascua/issues/new/choose)
+
 Browser personal ligero para Windows 11: shell en Rust sobre el runtime **WebView2** del sistema (el Chromium de Edge, sin bundlear engine), con adblock nativo ([adblock-rust](https://github.com/brave/adblock-rust), el engine de Brave) y cero servicios de fondo.
 
 **Objetivo medible:** 20-30% menos RAM que Brave con las mismas tabs, compatibilidad total.
