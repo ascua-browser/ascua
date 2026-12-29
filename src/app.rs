@@ -13,6 +13,7 @@ use crate::adblock::Adblock;
 use crate::downloads::{self, Descargas, Motivo};
 use crate::engine::{self, Accel, Engine};
 use crate::i18n::{self, Texto, t};
+use crate::memoria;
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
@@ -85,6 +86,8 @@ pub(crate) struct AscuaApp {
     pub(crate) adaptive_quality: bool,
     pub(crate) last_mem_check: Option<Instant>,
     pub(crate) mem_load: u32,
+    /// Última medida de la memoria de Ascua y cuándo se hizo (memoria.rs).
+    pub(crate) muestra_memoria: Option<(Instant, Option<u64>)>,
     pub(crate) current_threshold: Duration,
     pub(crate) current_scale: f64,
     pub(crate) last_session_snapshot: String,
@@ -316,6 +319,23 @@ impl AscuaApp {
         } else {
             egui::RichText::new(fallback.to_owned())
         }
+    }
+
+    /// Memoria que usa Ascua, en bytes. Se mide solo cuando alguien la pide
+    /// (menú abierto o ayuda del logo) y como mucho cada 2 s.
+    pub(crate) fn memoria_usada(&mut self) -> Option<u64> {
+        let caducada = self
+            .muestra_memoria
+            .is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(2));
+        if caducada {
+            let bytes = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.process_ids().ok())
+                .and_then(|ids| memoria::usada(&ids));
+            self.muestra_memoria = Some((Instant::now(), bytes));
+        }
+        self.muestra_memoria.and_then(|(_, bytes)| bytes)
     }
 
     fn init(&mut self, frame: &eframe::Frame) {

@@ -8,6 +8,7 @@ use crate::adblock;
 use crate::app::{Action, AscuaApp};
 use crate::engine;
 use crate::i18n::{self, Texto, t};
+use crate::memoria;
 use crate::ui::theme::{
     BORDER, BRAND_ACCENT, BRAND_HOT, BRAND_PRIMARY, ICON_BACK, ICON_DOWNLOAD, ICON_FOLDER,
     ICON_FORWARD, ICON_GLOBE, ICON_HISTORY, ICON_INFO, ICON_LOCK, ICON_MENU, ICON_PRIVATE,
@@ -114,6 +115,25 @@ impl AscuaApp {
         ui.painter().galley(pos, galley, color);
     }
 
+    fn ayuda_del_logo(&mut self) -> String {
+        let idioma = i18n::idioma();
+        let usada = self
+            .memoria_usada()
+            .map(|bytes| memoria::formatear(idioma, bytes));
+        let calidad = self
+            .adaptive_quality
+            .then(|| (quality_factor(self.mem_load) * 100.0).round() as u64);
+        i18n::resumen_logo(
+            idioma,
+            usada.as_deref(),
+            memoria::aviso_equipo(self.mem_load),
+            self.current_threshold.as_secs(),
+            self.adaptive,
+            calidad,
+            self.inactive_tab_count() as u64,
+        )
+    }
+
     pub(crate) fn draw_toolbar(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         // Logo de la marca (assets/icon.png), cacheado como textura.
         if self.bolt_texture.is_none() {
@@ -126,18 +146,6 @@ impl AscuaApp {
             ));
         }
         let bolt_tex = self.bolt_texture.clone();
-        let quality = self
-            .adaptive_quality
-            .then(|| (quality_factor(self.mem_load) * 100.0).round() as u64);
-        let bolt_hover = i18n::resumen_logo(
-            i18n::idioma(),
-            self.mem_load,
-            self.current_threshold.as_secs(),
-            self.adaptive,
-            quality,
-            self.inactive_tab_count() as u64,
-        );
-
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = ROW_HEIGHT;
             ui.set_min_height(ROW_HEIGHT);
@@ -150,7 +158,7 @@ impl AscuaApp {
                         .sense(egui::Sense::click()),
                 );
                 if resp.hovered() {
-                    self.hover_hint = bolt_hover.replace('\n', "  ·  ");
+                    self.hover_hint = self.ayuda_del_logo().replace('\n', "  ·  ");
                 }
                 if resp.clicked() {
                     pending.push(Action::NewTab);

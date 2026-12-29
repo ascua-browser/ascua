@@ -444,7 +444,7 @@ fn espanol(texto: Texto) -> &'static str {
         T::PaginaIr => "Ir",
         T::PrivadaPista => "Busca en privado o escribe una URL",
         T::PrivadaIntro => {
-            "Esta ventana **no guarda** tu historial, cookies ni datos de sitios. Al cerrarla, \
+            "Esta pestaña **no guarda** tu historial, cookies ni datos de sitios. Al cerrarla, \
              no queda rastro en Ascua."
         }
         T::PrivadaTitulo => "En privado, Ascua:",
@@ -629,7 +629,7 @@ fn ingles(texto: Texto) -> &'static str {
         T::PaginaIr => "Go",
         T::PrivadaPista => "Search privately or enter a URL",
         T::PrivadaIntro => {
-            "This window **doesn't save** your history, cookies or site data. Once you close \
+            "This tab **doesn't save** your history, cookies or site data. Once you close \
              it, no trace is left in Ascua."
         }
         T::PrivadaTitulo => "In private browsing, Ascua:",
@@ -819,11 +819,20 @@ pub fn pestanas_inactivas(idioma: Idioma, n: u64) -> String {
     format!("{n} {palabras}")
 }
 
-pub fn ram_sistema(idioma: Idioma, carga: u32) -> String {
+/// Memoria que usa el navegador; la cifra llega ya formateada.
+pub fn memoria_ascua(idioma: Idioma, memoria: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("Ascua usa {memoria}"),
+        Idioma::En => format!("Ascua uses {memoria}"),
+    }
+}
+
+/// Memoria en uso de todo el equipo, no solo del navegador.
+pub fn memoria_equipo(idioma: Idioma, carga: u32) -> String {
     let carga = porcentaje(idioma, carga.into());
     match idioma {
-        Idioma::Es => format!("RAM del sistema {carga}"),
-        Idioma::En => format!("System RAM {carga}"),
+        Idioma::Es => format!("Memoria del equipo al {carga}"),
+        Idioma::En => format!("Computer memory at {carga}"),
     }
 }
 
@@ -835,24 +844,33 @@ pub fn sufijo_segundos(idioma: Idioma, n: u64) -> &'static str {
     }
 }
 
-/// Ayuda del logo de la barra, en tres líneas.
+/// Ayuda del logo de la barra, en tres líneas. `usada` es la memoria de Ascua
+/// ya formateada y `equipo`, la carga del equipo cuando hay que avisar de ella.
 pub fn resumen_logo(
     idioma: Idioma,
-    carga: u32,
+    usada: Option<&str>,
+    equipo: Option<u32>,
     suspender_tras: u64,
     adaptativo: bool,
     calidad: Option<u64>,
     inactivas: u64,
 ) -> String {
     let inactivas = pestanas_inactivas(idioma, inactivas);
-    let carga = porcentaje(idioma, carga.into());
+    let memoria: String = [
+        usada.map(|m| memoria_ascua(idioma, m)),
+        equipo.map(|c| memoria_equipo(idioma, c)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|fragmento| fragmento + "  ·  ")
+    .collect();
     let calidad = calidad.map(|c| porcentaje(idioma, c));
     match idioma {
         Idioma::Es => {
             let adaptativo = if adaptativo { " (adaptativo)" } else { "" };
             let calidad = calidad.map_or_else(String::new, |c| format!("  ·  Calidad {c}"));
             format!(
-                "Ascua — nueva pestaña\nRAM del sistema: {carga}  ·  suspender tras \
+                "Ascua — nueva pestaña\n{memoria}suspender tras \
                  {suspender_tras} s{adaptativo}{calidad}\n{inactivas}"
             )
         }
@@ -860,7 +878,7 @@ pub fn resumen_logo(
             let adaptativo = if adaptativo { " (adaptive)" } else { "" };
             let calidad = calidad.map_or_else(String::new, |c| format!("  ·  Quality {c}"));
             format!(
-                "Ascua — new tab\nSystem RAM: {carga}  ·  sleep after \
+                "Ascua — new tab\n{memoria}sleep after \
                  {suspender_tras} s{adaptativo}{calidad}\n{inactivas}"
             )
         }
@@ -1082,15 +1100,15 @@ mod tests {
             "a.es wants to use your camera"
         );
         assert_eq!(
-            resumen_logo(Idioma::Es, 40, 300, true, Some(85), 1),
-            "Ascua — nueva pestaña\nRAM del sistema: 40 %  ·  suspender tras 300 s \
-             (adaptativo)  ·  Calidad 85 %\n1 pestaña inactiva"
+            resumen_logo(Idioma::Es, Some("550 MB"), Some(92), 300, true, Some(85), 1),
+            "Ascua — nueva pestaña\nAscua usa 550 MB  ·  Memoria del equipo al 92 %  ·  \
+             suspender tras 300 s (adaptativo)  ·  Calidad 85 %\n1 pestaña inactiva"
         );
         assert_eq!(
-            resumen_logo(Idioma::En, 40, 300, false, None, 0),
-            "Ascua — new tab\nSystem RAM: 40%  ·  sleep after 300 s\n0 inactive tabs"
+            resumen_logo(Idioma::En, None, None, 300, false, None, 0),
+            "Ascua — new tab\nsleep after 300 s\n0 inactive tabs"
         );
-        assert_eq!(ram_sistema(Idioma::En, 87), "System RAM 87%");
+        assert_eq!(memoria_equipo(Idioma::En, 87), "Computer memory at 87%");
         for idioma in AMBOS {
             for texto in [
                 descarga_completada(idioma, "x.zip"),

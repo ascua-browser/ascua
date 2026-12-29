@@ -1,6 +1,7 @@
 //! Funciones libres sin estado de interfaz.
 
 use crate::i18n::{self, Idioma};
+use crate::memoria;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
@@ -187,20 +188,24 @@ pub(crate) fn adaptive_threshold(base: Duration, load: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Línea de estado del menú (pestañas sin WebView y uso de RAM del sistema), en
-/// dos tramos para poder colorear el de la RAM.
+/// Línea de estado del menú: pestañas sin WebView y memoria que usa Ascua (si
+/// se pudo medir) y, aparte para colorearlo, el aviso de memoria del equipo.
 pub(crate) fn suspended_summary(
     idioma: Idioma,
     suspended: usize,
+    usada: Option<u64>,
     mem_load: u32,
-) -> (String, String) {
-    (
-        format!(
-            "{} · ",
-            i18n::pestanas_suspendidas(idioma, suspended as u64)
-        ),
-        i18n::ram_sistema(idioma, mem_load),
-    )
+) -> (String, Option<String>) {
+    let mut linea = i18n::pestanas_suspendidas(idioma, suspended as u64);
+    if let Some(bytes) = usada {
+        let memoria = memoria::formatear(idioma, bytes);
+        linea = format!("{linea} · {}", i18n::memoria_ascua(idioma, &memoria));
+    }
+    let aviso = memoria::aviso_equipo(mem_load).map(|carga| i18n::memoria_equipo(idioma, carga));
+    if aviso.is_some() {
+        linea.push_str(" · ");
+    }
+    (linea, aviso)
 }
 
 /// Host corto de una URL para mostrar (sin esquema ni www).
@@ -257,18 +262,22 @@ mod tests {
 
     #[test]
     fn resumen_de_suspendidas_concuerda_en_numero() {
-        let (tabs, ram) = suspended_summary(Idioma::Es, 1, 87);
-        assert_eq!(tabs, "1 pestaña suspendida · ");
-        assert_eq!(ram, "RAM del sistema 87 %");
-        assert!(
-            suspended_summary(Idioma::Es, 0, 5)
-                .0
-                .starts_with("0 pestañas suspendidas")
+        let medida = Some(550 * 1024 * 1024);
+        assert_eq!(
+            suspended_summary(Idioma::Es, 1, medida, 89),
+            ("1 pestaña suspendida · Ascua usa 550 MB".to_owned(), None)
         );
-        assert!(
-            suspended_summary(Idioma::Es, 2, 5)
-                .0
-                .starts_with("2 pestañas suspendidas")
+        assert_eq!(
+            suspended_summary(Idioma::Es, 0, medida, 92),
+            (
+                "0 pestañas suspendidas · Ascua usa 550 MB · ".to_owned(),
+                Some("Memoria del equipo al 92 %".to_owned())
+            )
+        );
+        // Sin medida no se inventa una cifra.
+        assert_eq!(
+            suspended_summary(Idioma::En, 2, None, 5),
+            ("2 sleeping tabs".to_owned(), None)
         );
     }
 

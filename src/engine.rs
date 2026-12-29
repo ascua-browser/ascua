@@ -31,7 +31,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_9,
     ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2Controller, ICoreWebView2Controller3,
     ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2Environment,
-    ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2Environment8, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
 };
 use webview2_com::{
@@ -1186,6 +1186,29 @@ impl Engine {
 
     pub fn set_download_dir(&self, carpeta: PathBuf) {
         *self.download_dir.borrow_mut() = carpeta;
+    }
+
+    /// Ids de los procesos de WebView2 de este entorno (navegador, render,
+    /// GPU y utilidades; no el de informes de fallos).
+    pub fn process_ids(&self) -> Result<Vec<u32>, webview2_com::Error> {
+        // SAFETY: llamadas COM sobre el entorno desde su hilo (el de la UI);
+        // los punteros de salida son variables locales.
+        unsafe {
+            let env8: ICoreWebView2Environment8 = self
+                .environment
+                .cast()
+                .map_err(webview2_com::Error::WindowsError)?;
+            let procesos = env8.GetProcessInfos()?;
+            let mut total = 0u32;
+            procesos.Count(&mut total)?;
+            let mut ids = Vec::with_capacity(total as usize);
+            for i in 0..total {
+                let mut id = 0i32;
+                procesos.GetValueAtIndex(i)?.ProcessId(&mut id)?;
+                ids.push(id as u32);
+            }
+            Ok(ids)
+        }
     }
 
     /// El app se lleva el receptor una sola vez y lo drena cada frame.

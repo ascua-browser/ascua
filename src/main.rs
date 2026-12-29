@@ -9,6 +9,7 @@ mod downloads;
 mod engine;
 mod fuzzy;
 mod i18n;
+mod memoria;
 mod settings;
 mod shell;
 mod storage;
