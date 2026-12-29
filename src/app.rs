@@ -1,19 +1,22 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock::Adblock;
+use crate::diagnostico;
 use crate::downloads::{self, Descargas, Motivo};
-use crate::engine::{self, Accel, Engine};
 use crate::i18n::{self, Texto, t};
 use crate::memoria;
+use crate::motor::{
+    self, Atajo, ErrorMotor, EventoMotor, FalloProceso, Motor, PeticionVentana, TipoFallo,
+    TipoMotor, Zona,
+};
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
@@ -23,7 +26,7 @@ use crate::ui::theme::BRAND_BG;
 use crate::update::Actualizador;
 use crate::util::{adaptive_threshold, display_url, memory_load, quality_factor, url_from_input};
 
-const HOME_URL: &str = engine::NEWTAB_URL;
+const HOME_URL: &str = motor::NEWTAB_URL;
 
 #[derive(Default)]
 pub(crate) struct AscuaApp {
@@ -31,10 +34,9 @@ pub(crate) struct AscuaApp {
     pub(crate) icons_loaded: bool,
     /// Pestañas en la barra de título, con botones de ventana propios.
     pub(crate) custom_titlebar: bool,
-    pub(crate) engine: Option<Engine>,
+    pub(crate) motor: Option<Box<dyn Motor>>,
     pub(crate) storage: Option<Storage>,
     pub(crate) adblock: Option<Arc<Adblock>>,
-    pub(crate) accel_rx: Option<Receiver<Accel>>,
     pub(crate) tabs: TabManager,
     pub(crate) url_input: String,
     pub(crate) bar_has_focus: bool,
@@ -115,22 +117,22 @@ impl eframe::App for AscuaApp {
         // El contenido de la página cambia sin producir eventos egui: refrescar solo.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
 
-        // Diagnóstico (watchdog en engine.rs): fases del frame.
+        // Diagnóstico (watchdog en diagnostico.rs): fases del frame.
         //  1 init · 2 favicons · 3 memoria · 4 tick_suspend · 5 drenar eventos
         //  6 atajos · 7 tabstrip · 8 menús · 9 toolbar · 10 hints/permisos/sugerencias
         //  11 overlay · 12 apply_actions · 13 bounds/visibilidad · 14 sync · 15 persistir
-        //  20-23 dentro de engine (crear controller, hooks, navegar, TrySuspend)
-        let depth = engine::FRAME_DEPTH.fetch_add(1, Ordering::Relaxed) + 1;
+        //  20-23 dentro del motor (crear controller, hooks, navegar, TrySuspend)
+        let depth = diagnostico::FRAME_DEPTH.fetch_add(1, Ordering::Relaxed) + 1;
         if depth > 1 {
-            engine::log(&format!(
+            diagnostico::log(&format!(
                 "REENTRADA de frame: profundidad={depth} fase_previa={}",
-                engine::FRAME_PHASE.load(Ordering::Relaxed)
+                diagnostico::FRAME_PHASE.load(Ordering::Relaxed)
             ));
         }
         self.ui_inner(ui, frame);
-        engine::FRAME_DEPTH.fetch_sub(1, Ordering::Relaxed);
+        diagnostico::FRAME_DEPTH.fetch_sub(1, Ordering::Relaxed);
         if depth == 1 {
-            engine::frame_done();
+            diagnostico::frame_done();
         }
     }
 
@@ -139,14 +141,21 @@ impl eframe::App for AscuaApp {
     /// no se pide confirmación al cerrar.
     fn on_exit(&mut self) {
         // Lo que se completó desde el último frame cuenta como completado.
-        for evento in engine::take_download_events() {
-            self.descargas.aplicar(evento, self.storage.as_ref());
+        let mut solo_descarga = Vec::new();
+        for evento in self.motor.as_ref().map(|m| m.eventos()).unwrap_or_default() {
+            match evento {
+                EventoMotor::Descarga(e) => {
+                    self.descargas.aplicar(e, self.storage.as_ref());
+                }
+                EventoMotor::PestanaSoloDescarga(id) => solo_descarga.push(id),
+                EventoMotor::VentanaNueva(_) | EventoMotor::FalloProceso(_) => {}
+            }
         }
         self.descargas
             .interrumpir_activas(downloads::MOTIVO_CIERRE, self.storage.as_ref());
         // Sin esperar a otro frame: que la sesión no guarde la URL de una
         // descarga como si fuera una pestaña.
-        for id in engine::take_download_only_tabs() {
+        for id in solo_descarga {
             if let Some(i) = self.tabs.prepare_download_tab_close(id) {
                 self.tabs.tabs.remove(i);
                 if i < self.tabs.active {
@@ -155,13 +164,15 @@ impl eframe::App for AscuaApp {
             }
         }
         self.persist_session_if_changed();
-        engine::cancel_all_downloads();
+        if let Some(motor) = &self.motor {
+            motor.cancelar_todas_las_descargas();
+        }
     }
 }
 
 impl AscuaApp {
     fn ui_inner(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        engine::phase(1);
+        diagnostico::phase(1);
         if !self.initialized {
             self.init(frame);
             self.actualizador = Actualizador::iniciar(
@@ -178,9 +189,9 @@ impl AscuaApp {
             }
         }
 
-        engine::phase(2);
+        diagnostico::phase(2);
         self.decode_favicons(ui.ctx());
-        engine::phase(3);
+        diagnostico::phase(3);
         // Umbral de suspensión adaptativo: se recalcula ~1/s desde la presión de RAM.
         let due = self
             .last_mem_check
@@ -208,26 +219,26 @@ impl AscuaApp {
                     .set_rasterization_scale(ui.ctx().pixels_per_point() as f64);
             }
         }
-        engine::phase(4);
+        diagnostico::phase(4);
         if self.current_threshold.as_secs() > 0 {
             self.tabs.tick_suspend(self.current_threshold);
         }
 
         let mut pending: Vec<Action> = Vec::new();
         self.hover_hint.clear();
-        engine::phase(5);
+        diagnostico::phase(5);
         self.drain_accels(&mut pending);
         self.drain_engine_events(&mut pending);
-        engine::phase(6);
+        diagnostico::phase(6);
         self.collect_shortcuts(ui, &mut pending);
-        engine::phase(7);
+        diagnostico::phase(7);
         self.draw_tabstrip(ui, &mut pending);
-        engine::phase(8);
+        diagnostico::phase(8);
         self.draw_tab_menu(ui, &mut pending);
         self.draw_group_menu(ui, &mut pending);
-        engine::phase(9);
+        diagnostico::phase(9);
         self.draw_toolbar(ui, &mut pending);
-        engine::phase(10);
+        diagnostico::phase(10);
         // Después de la toolbar, que es quien fija el hint de este frame.
         self.draw_hint(ui);
         self.draw_permission_prompt(ui);
@@ -247,30 +258,30 @@ impl AscuaApp {
             || self.show_downloads
             || self.paleta.abierta;
         if overlay_open {
-            engine::phase(11);
+            diagnostico::phase(11);
             self.draw_overlay(ui, &mut pending);
         }
 
-        // Área restante = child HWND del WebView2, en píxeles físicos.
+        // Área restante = ventana hija de la vista, en píxeles físicos.
         let content = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
-        let bounds = RECT {
-            left: (content.left() * ppp).round() as i32,
-            top: (content.top() * ppp).round() as i32,
-            right: (content.right() * ppp).round() as i32,
-            bottom: (content.bottom() * ppp).round() as i32,
+        let bounds = Zona {
+            izquierda: (content.left() * ppp).round() as i32,
+            arriba: (content.top() * ppp).round() as i32,
+            derecha: (content.right() * ppp).round() as i32,
+            abajo: (content.bottom() * ppp).round() as i32,
         };
 
-        engine::phase(12);
+        diagnostico::phase(12);
         self.apply_actions(pending, bounds);
 
-        engine::phase(13);
+        diagnostico::phase(13);
         self.tabs.set_bounds_active(bounds);
         self.tabs.set_active_visible(!overlay_open);
 
-        engine::phase(14);
+        diagnostico::phase(14);
         self.sync_engine_state(ui.ctx());
-        engine::phase(15);
+        diagnostico::phase(15);
         self.persist_session_if_changed();
     }
 }
@@ -304,8 +315,8 @@ pub(crate) enum Action {
     ResumeTab(usize),
     OpenTabMenu(usize),
     OpenGroupMenu(u32),
-    OpenPopup(engine::NewWindowRequest),
-    ProcessFailed(engine::ProcessFailedEvent),
+    OpenPopup(PeticionVentana),
+    ProcessFailed(FalloProceso),
     /// Pestaña (por id) que solo sirvió para iniciar una descarga.
     CloseDownloadTab(u64),
 }
@@ -329,9 +340,9 @@ impl AscuaApp {
             .is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(2));
         if caducada {
             let bytes = self
-                .engine
+                .motor
                 .as_ref()
-                .and_then(|e| e.process_ids().ok())
+                .and_then(|m| m.ids_de_procesos())
                 .and_then(|ids| memoria::usada(&ids));
             self.muestra_memoria = Some((Instant::now(), bytes));
         }
@@ -340,8 +351,8 @@ impl AscuaApp {
 
     fn init(&mut self, frame: &eframe::Frame) {
         self.initialized = true;
-        engine::start_watchdog();
-        engine::log("arranque");
+        diagnostico::start_watchdog();
+        diagnostico::log("arranque");
         self.hwnd = hwnd_from(frame);
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some(t(Texto::SinHwnd).to_owned());
@@ -384,11 +395,8 @@ impl AscuaApp {
         }
         self.navegador_externo = !shell::es_ascua_el_predeterminado();
 
-        match self.new_engine(hwnd) {
-            Ok(mut engine) => {
-                self.accel_rx = engine.take_accel_rx();
-                self.engine = Some(engine);
-            }
+        match self.new_motor(hwnd) {
+            Ok(motor) => self.motor = Some(motor),
             Err(e) => {
                 self.init_error = Some(i18n::fallo_webview(i18n::idioma(), &e.to_string()));
                 return;
@@ -427,17 +435,17 @@ impl AscuaApp {
                 tab.url = url;
             }
         }
-        let bounds = RECT {
-            left: 0,
-            top: 80,
-            right: 1200,
-            bottom: 800,
+        let bounds = Zona {
+            izquierda: 0,
+            arriba: 80,
+            derecha: 1200,
+            abajo: 800,
         };
-        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-            self.tabs.activate(inicial, engine, bounds, ab);
+        if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+            self.tabs.activate(inicial, motor.as_ref(), bounds, ab);
             // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
             if std::env::var("ASCUA_LOAD_ALL").is_ok() {
-                self.tabs.load_all(engine, bounds, ab);
+                self.tabs.load_all(motor.as_ref(), bounds, ab);
             }
         }
         if let Some(tab) = self.tabs.active_tab() {
@@ -469,12 +477,16 @@ impl AscuaApp {
         }
     }
 
-    fn new_engine(&self, hwnd: HWND) -> Result<Engine, webview2_com::Error> {
+    fn new_motor(&self, hwnd: HWND) -> Result<Box<dyn Motor>, ErrorMotor> {
         let template = self.settings.search_template();
-        engine::log(&format!("buscador: {template}"));
-        let engine = Engine::new(hwnd, &self.renderer_limit, template)?;
-        engine.set_download_dir(self.carpeta_descargas());
-        Ok(engine)
+        diagnostico::log(&format!("buscador: {template}"));
+        let opciones = motor::OpcionesMotor {
+            limite_renderizadores: &self.renderer_limit,
+            plantilla_busqueda: template,
+        };
+        let motor = motor::crear(TipoMotor::default(), hwnd, &opciones)?;
+        motor.poner_carpeta_descargas(self.carpeta_descargas());
+        Ok(motor)
     }
 
     /// Carpeta en la que se guarda lo que se descargue ahora.
@@ -522,16 +534,16 @@ impl AscuaApp {
         }
         if changed.contains(&Key::DownloadDir) {
             let carpeta = self.carpeta_descargas();
-            if let Some(engine) = &self.engine {
-                engine.set_download_dir(carpeta.clone());
+            if let Some(motor) = &self.motor {
+                motor.poner_carpeta_descargas(carpeta.clone());
             }
             self.tabs.update_download_dir(&carpeta);
         }
         if template_changed {
             let template = self.settings.search_template();
-            engine::log(&format!("buscador: {template}"));
-            if let Some(engine) = &self.engine {
-                engine.set_search_template(template);
+            diagnostico::log(&format!("buscador: {template}"));
+            if let Some(motor) = &self.motor {
+                motor.poner_plantilla_busqueda(template);
             }
         }
         let idioma_cambiado = i18n::idioma() != idioma_anterior;
@@ -560,41 +572,41 @@ impl AscuaApp {
         match self.actualizador.preparar_reinicio() {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
-                engine::log(&format!("actualizador: {e}"));
+                diagnostico::log(&format!("actualizador: {e}"));
                 self.set_notice(t(Texto::NoSeActualizo));
             }
         }
     }
 
-    /// Atajos que llegaron desde dentro del WebView (AcceleratorKeyPressed).
+    /// Atajos que llegaron desde dentro de la vista.
     fn drain_accels(&mut self, pending: &mut Vec<Action>) {
-        let Some(rx) = &self.accel_rx else { return };
-        let accels: Vec<Accel> = rx.try_iter().collect();
+        let Some(motor) = &self.motor else { return };
+        let accels = motor.atajos();
         let n_tabs = self.tabs.tabs.len();
         for accel in accels {
             match accel {
-                Accel::NewTab => pending.push(Action::NewTab),
-                Accel::NewPrivate => pending.push(Action::NewPrivateTab),
-                Accel::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
-                Accel::NextTab if n_tabs > 0 => {
+                Atajo::NewTab => pending.push(Action::NewTab),
+                Atajo::NewPrivate => pending.push(Action::NewPrivateTab),
+                Atajo::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
+                Atajo::NextTab if n_tabs > 0 => {
                     pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
                 }
-                Accel::PrevTab if n_tabs > 0 => {
+                Atajo::PrevTab if n_tabs > 0 => {
                     pending.push(Action::ActivateTab(
                         (self.tabs.active + n_tabs - 1) % n_tabs,
                     ));
                 }
-                Accel::FocusBar => self.request_bar_focus(),
-                Accel::History => self.toggle_history(),
-                Accel::Bookmark => pending.push(Action::ToggleBookmark),
-                Accel::Bookmarks => self.toggle_bookmarks(),
-                Accel::Settings => self.toggle_settings(),
-                Accel::Palette => self.toggle_palette(),
-                Accel::Downloads => self.toggle_downloads(),
-                Accel::Reload => pending.push(Action::Reload),
-                Accel::Back => pending.push(Action::Back),
-                Accel::Forward => pending.push(Action::Forward),
-                Accel::GotoTab(n) => {
+                Atajo::FocusBar => self.request_bar_focus(),
+                Atajo::History => self.toggle_history(),
+                Atajo::Bookmark => pending.push(Action::ToggleBookmark),
+                Atajo::Bookmarks => self.toggle_bookmarks(),
+                Atajo::Settings => self.toggle_settings(),
+                Atajo::Palette => self.toggle_palette(),
+                Atajo::Downloads => self.toggle_downloads(),
+                Atajo::Reload => pending.push(Action::Reload),
+                Atajo::Back => pending.push(Action::Back),
+                Atajo::Forward => pending.push(Action::Forward),
+                Atajo::GotoTab(n) => {
                     let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
                     if idx < n_tabs {
                         pending.push(Action::ActivateTab(idx));
@@ -605,37 +617,34 @@ impl AscuaApp {
         }
     }
 
-    /// Eventos del engine que no vienen del teclado: popups pendientes de abrir
-    /// como tab (NewWindowRequested) y fallos de proceso (ProcessFailed, RNF-05).
+    /// Eventos del motor que no vienen del teclado: popups pendientes de abrir
+    /// como tab, descargas y fallos de proceso (RNF-05).
     fn drain_engine_events(&mut self, pending: &mut Vec<Action>) {
-        for r in engine::take_new_windows() {
-            if self.engine.is_none() {
-                // Sin engine no hay dónde abrirlo: cerrar el deferral para no
-                // dejar al opener colgado en window.open.
-                engine::resolve_new_window(r.id, None);
-                continue;
-            }
-            pending.push(Action::OpenPopup(r));
-        }
-        for evento in engine::take_download_events() {
-            if let Some(aviso) = self.descargas.aplicar(evento, self.storage.as_ref()) {
-                self.set_notice(aviso.texto(i18n::idioma()));
-            }
-        }
-        for tab in engine::take_download_only_tabs() {
-            pending.push(Action::CloseDownloadTab(tab));
-        }
-        // Si muere el proceso browser, CADA WebView vivo dispara su propio
-        // ProcessFailed; con uno basta para recrear el Engine.
-        let mut browser_exited = false;
-        for e in engine::take_process_failures() {
-            if e.kind == engine::ProcessFailure::BrowserExited {
-                if browser_exited {
-                    continue;
+        let Some(motor) = &self.motor else { return };
+        // Si muere el motor entero, CADA vista viva avisa por su cuenta; con un
+        // aviso basta para recrearlo.
+        let mut motor_caido = false;
+        for evento in motor.eventos() {
+            match evento {
+                EventoMotor::VentanaNueva(r) => pending.push(Action::OpenPopup(r)),
+                EventoMotor::Descarga(e) => {
+                    if let Some(aviso) = self.descargas.aplicar(e, self.storage.as_ref()) {
+                        self.set_notice(aviso.texto(i18n::idioma()));
+                    }
                 }
-                browser_exited = true;
+                EventoMotor::PestanaSoloDescarga(tab) => {
+                    pending.push(Action::CloseDownloadTab(tab));
+                }
+                EventoMotor::FalloProceso(e) => {
+                    if e.tipo == TipoFallo::MotorCaido {
+                        if motor_caido {
+                            continue;
+                        }
+                        motor_caido = true;
+                    }
+                    pending.push(Action::ProcessFailed(e));
+                }
             }
-            pending.push(Action::ProcessFailed(e));
         }
     }
 
@@ -644,7 +653,7 @@ impl AscuaApp {
         self.notice = Some((msg.into(), Instant::now()));
     }
 
-    /// Devuelve el foco Win32 a nuestra ventana (el WebView lo retiene) y
+    /// Devuelve el foco Win32 a nuestra ventana (la vista lo retiene) y
     /// pide foco egui para la barra.
     pub(crate) fn request_bar_focus(&mut self) {
         self.focus_bar_next_frame = true;
@@ -691,7 +700,7 @@ impl AscuaApp {
             return;
         };
         let (url, title) = (tab.url.clone(), tab.title.clone());
-        if url == engine::NEWTAB_URL || !url.starts_with("http") {
+        if url == motor::NEWTAB_URL || !url.starts_with("http") {
             return;
         }
         if let Some(storage) = &self.storage {
@@ -703,23 +712,23 @@ impl AscuaApp {
         }
     }
 
-    fn apply_actions(&mut self, pending: Vec<Action>, bounds: RECT) {
-        if self.engine.is_none() {
+    fn apply_actions(&mut self, pending: Vec<Action>, bounds: Zona) {
+        if self.motor.is_none() {
             return;
         }
         for action in pending {
             match action {
                 Action::NewTab => {
-                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-                        self.tabs.new_tab(engine, bounds, HOME_URL, ab);
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+                        self.tabs.new_tab(motor.as_ref(), bounds, HOME_URL, ab);
                     }
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
                     self.close_overlays();
                 }
                 Action::NewPrivateTab => {
-                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-                        self.tabs.new_private_tab(engine, bounds, ab);
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+                        self.tabs.new_private_tab(motor.as_ref(), bounds, ab);
                     }
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
@@ -735,14 +744,14 @@ impl AscuaApp {
                     }
                 }
                 Action::CloseTab(i) => {
-                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-                        self.tabs.close(i, engine, bounds, HOME_URL, ab);
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+                        self.tabs.close(i, motor.as_ref(), bounds, HOME_URL, ab);
                     }
                     self.scroll_to_active = true;
                 }
                 Action::ActivateTab(i) => {
-                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-                        self.tabs.activate(i, engine, bounds, ab);
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+                        self.tabs.activate(i, motor.as_ref(), bounds, ab);
                     }
                     self.scroll_to_active = true;
                     self.close_overlays();
@@ -752,31 +761,25 @@ impl AscuaApp {
                     self.close_suggestions();
                 }
                 Action::NavigateTo(url) => {
-                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
-                        engine::navigate(&wv.core, &url);
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.navegar(&url);
                     }
                     self.url_input = url;
                     self.close_suggestions();
                 }
                 Action::Back => {
-                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
-                        unsafe {
-                            let _ = wv.core.GoBack();
-                        }
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.atras();
                     }
                 }
                 Action::Forward => {
-                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
-                        unsafe {
-                            let _ = wv.core.GoForward();
-                        }
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.adelante();
                     }
                 }
                 Action::Reload => {
-                    if let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
-                        unsafe {
-                            let _ = wv.core.Reload();
-                        }
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.recargar();
                     }
                 }
                 Action::NewGroup(i) => {
@@ -869,41 +872,42 @@ impl AscuaApp {
                     self.tab_menu = None;
                 }
                 Action::CloseDownloadTab(id) => {
-                    if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock)
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock)
                         && let Some(i) = self.tabs.prepare_download_tab_close(id)
                     {
-                        self.tabs.close(i, engine, bounds, HOME_URL, ab);
+                        self.tabs.close(i, motor.as_ref(), bounds, HOME_URL, ab);
                     }
                 }
                 Action::OpenPopup(req) => {
-                    engine::log(&format!("OpenPopup id={} creando tab...", req.id));
-                    let core = if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
+                    diagnostico::log(&format!("OpenPopup id={} creando tab...", req.id));
+                    let vista = if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.new_popup_tab(
-                            engine,
+                            motor.as_ref(),
                             bounds,
-                            &req.uri,
+                            &req.url,
                             ab,
-                            req.private,
-                            req.opener,
+                            req.privada,
+                            req.abridora,
                         )
                     } else {
                         None
                     };
-                    engine::log(&format!(
-                        "OpenPopup id={} tab creada={}",
-                        req.id,
-                        core.is_some()
-                    ));
-                    engine::resolve_new_window(req.id, core.as_ref());
-                    if core.is_none() {
+                    let creada = vista.is_some();
+                    diagnostico::log(&format!("OpenPopup id={} tab creada={creada}", req.id));
+                    if let Some(vista) = vista {
+                        vista.adoptar_ventana_nueva(req.id);
+                    } else if let Some(motor) = &self.motor {
+                        motor.rechazar_ventana_nueva(req.id);
+                    }
+                    if !creada {
                         self.set_notice(t(Texto::NoSeAbrioEmergente));
                     }
                     self.scroll_to_active = true;
                     self.close_overlays();
                 }
-                Action::ProcessFailed(ev) => match ev.kind {
-                    engine::ProcessFailure::RendererCrashed => {
-                        if let Some(i) = self.tabs.index_of(ev.tab) {
+                Action::ProcessFailed(ev) => match ev.tipo {
+                    TipoFallo::RenderizadorCaido => {
+                        if let Some(i) = self.tabs.index_of(ev.pestana) {
                             if i == self.tabs.active {
                                 // La visible se recarga ya.
                                 self.tabs.reload_tab(i);
@@ -916,68 +920,66 @@ impl AscuaApp {
                             }
                         }
                     }
-                    engine::ProcessFailure::RendererUnresponsive => {
+                    TipoFallo::RenderizadorColgado => {
                         self.set_notice(t(Texto::PaginaNoResponde));
                     }
-                    engine::ProcessFailure::BrowserExited => {
-                        self.recreate_engine(bounds);
+                    TipoFallo::MotorCaido => {
+                        self.recreate_motor(bounds);
                     }
-                    engine::ProcessFailure::Other => {}
+                    TipoFallo::Otro => {}
                 },
             }
         }
     }
 
-    /// RNF-05: el proceso browser de WebView2 murió. Invalida todos los
-    /// controllers y recrea el Engine entero; las pestañas recargan su
-    /// WebView de forma lazy la próxima vez que se activen.
-    fn recreate_engine(&mut self, bounds: RECT) {
-        // Antes de invalidar: así ningún WebView queda retenido.
-        engine::cancel_all_downloads();
+    /// RNF-05: el motor murió (el proceso browser de WebView2). Invalida todas
+    /// las vistas y lo recrea entero; las pestañas recargan la suya de forma
+    /// lazy la próxima vez que se activen.
+    fn recreate_motor(&mut self, bounds: Zona) {
+        // Antes de invalidar: así ninguna vista queda retenida.
+        if let Some(motor) = &self.motor {
+            motor.cancelar_todas_las_descargas();
+        }
         self.tabs.invalidate_all();
         self.descargas
             .interrumpir_activas(Motivo::MotorReiniciado.guardado(), self.storage.as_ref());
-        self.engine = None;
-        self.accel_rx = None;
+        self.motor = None;
         let Some(hwnd) = self.hwnd else {
             self.init_error = Some(t(Texto::SinHwnd).to_owned());
             return;
         };
-        match self.new_engine(hwnd) {
-            Ok(mut engine) => {
-                self.accel_rx = engine.take_accel_rx();
-                self.engine = Some(engine);
-            }
+        match self.new_motor(hwnd) {
+            Ok(motor) => self.motor = Some(motor),
             Err(e) => {
                 self.init_error = Some(i18n::fallo_webview(i18n::idioma(), &e.to_string()));
                 return;
             }
         }
-        if let (Some(engine), Some(ab)) = (&self.engine, &self.adblock) {
-            self.tabs.activate(self.tabs.active, engine, bounds, ab);
+        if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+            self.tabs
+                .activate(self.tabs.active, motor.as_ref(), bounds, ab);
         }
         self.set_notice(t(Texto::MotorReiniciado));
     }
 
     fn navigate_from_input(&self) {
-        let Some(wv) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) else {
+        let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) else {
             return;
         };
         let Some(url) = url_from_input(&self.url_input, self.settings.search_template()) else {
             return;
         };
-        engine::navigate(&wv.core, &url);
+        vista.navegar(&url);
     }
 
-    /// Post-frame: sincroniza url/título desde el engine, registra historial,
+    /// Post-frame: sincroniza url/título desde la vista, registra historial,
     /// refleja la URL en la barra y el título en la ventana.
     fn sync_engine_state(&mut self, ctx: &egui::Context) {
         let outcome = self.tabs.sync_active();
         let (url, title, visible) = match self.tabs.active_tab() {
             Some(tab) => {
                 // La ventana sin título de página se queda en "Ascua".
-                let interna =
-                    tab.url == engine::NEWTAB_URL || tab.url == engine::PRIVATE_NEWTAB_URL;
+                let interna = tab.url == motor::NEWTAB_URL || tab.url == motor::PRIVATE_NEWTAB_URL;
                 let visible = if interna {
                     tab.titulo_visible(i18n::idioma())
                 } else {

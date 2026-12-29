@@ -129,8 +129,8 @@ pub fn migrate_legacy_data_dir() -> std::io::Result<Migration> {
 /// las actuales. Cualquier otra URL se devuelve igual.
 pub fn normalize_legacy_url(url: String) -> String {
     match url.as_str() {
-        "kaze://newtab" => crate::engine::NEWTAB_URL.to_owned(),
-        "kaze://private" => crate::engine::PRIVATE_NEWTAB_URL.to_owned(),
+        "kaze://newtab" => crate::motor::NEWTAB_URL.to_owned(),
+        "kaze://private" => crate::motor::PRIVATE_NEWTAB_URL.to_owned(),
         _ => url,
     }
 }

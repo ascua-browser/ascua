@@ -1,14 +1,16 @@
-//! Única frontera con webview2-com/windows (regla de Arquitectura.md):
+//! Motor WebView2: única frontera con webview2-com (regla de Arquitectura.md):
 //! creación de environment/controllers, helpers COM y captura de atajos
 //! de teclado dentro del WebView (AcceleratorKeyPressed). Nada de egui ni SQLite.
+//!
+//! La aplicación lo usa solo a través de `Motor` y `Vista` (mod.rs).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
@@ -49,8 +51,17 @@ use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::core::{BOOL, Error as WinError, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-/// Ranura compartida con el manejador de favicon: bytes PNG del favicon actual.
-pub type FaviconSlot = Arc<Mutex<Option<Vec<u8>>>>;
+use super::paginas::{self, NEWTAB_URL, PRIVATE_NEWTAB_URL, newtab_html, private_html};
+use super::{
+    Atajo, AvisoSeguridad, Capacidades, ClavePermiso, ErrorMotor, EventoMotor, FalloProceso,
+    FaviconSlot, Motor, NuevaVista, PermisoPendiente, PermisoRecordado, PeticionVentana, TipoFallo,
+    TipoMotor, Vista, Zona,
+};
+use crate::adblock::{Adblock, host_of};
+use crate::diagnostico::{log, now_ms, phase};
+use crate::downloads::{self, Estado, EventoDescarga, Motivo};
+use crate::i18n::{self, Idioma, Permiso};
+use crate::registro;
 
 // ---- Permisos (geolocalización, cámara, micro, notificaciones…) ----
 // Los eventos de WebView2 corren en el hilo UI; las COM son !Send, así que la
@@ -70,15 +81,8 @@ thread_local! {
     static PERM_REMEMBER: RefCell<HashMap<(String, i32), bool>> = RefCell::new(HashMap::new());
 }
 
-/// Info de un permiso pendiente para mostrar el prompt en la UI.
-pub struct PermissionRequestInfo {
-    pub id: u64,
-    pub permiso: Permiso,
-    pub origin: String,
-}
-
 /// Tipo de permiso de WebView2 como lo entiende la interfaz.
-pub fn permiso_de(kind: i32) -> Permiso {
+fn permiso_de(kind: i32) -> Permiso {
     let k = COREWEBVIEW2_PERMISSION_KIND(kind);
     if k == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
         Permiso::Ubicacion
@@ -95,47 +99,51 @@ pub fn permiso_de(kind: i32) -> Permiso {
     }
 }
 
-/// Permisos recordados para un sitio: (kind, permitido).
-pub fn remembered_for(origin: &str) -> Vec<(i32, bool)> {
+/// Permisos recordados para un sitio.
+fn remembered_for(origin: &str) -> Vec<PermisoRecordado> {
     PERM_REMEMBER.with(|m| {
         m.borrow()
             .iter()
             .filter(|((o, _), _)| o == origin)
-            .map(|((_, k), v)| (*k, *v))
+            .map(|((_, k), v)| PermisoRecordado {
+                clave: ClavePermiso(*k),
+                permiso: permiso_de(*k),
+                permitido: *v,
+            })
             .collect()
     })
 }
 
 /// Olvida un permiso recordado (el sitio volverá a preguntar).
-pub fn forget_permission(origin: &str, kind: i32) {
+fn forget_permission(origin: &str, kind: i32) {
     PERM_REMEMBER.with(|m| {
         m.borrow_mut().remove(&(origin.to_owned(), kind));
     });
 }
 
 /// Registra una decisión de permiso recordada (para cargar desde storage o UI).
-pub fn set_remembered(origin: &str, kind: i32, allow: bool) {
+fn set_remembered(origin: &str, kind: i32, allow: bool) {
     PERM_REMEMBER.with(|m| {
         m.borrow_mut().insert((origin.to_owned(), kind), allow);
     });
 }
 
 /// Permisos pendientes de resolver (para la UI).
-pub fn pending_permissions() -> Vec<PermissionRequestInfo> {
+fn pending_permissions() -> Vec<PermisoPendiente> {
     PERM_PENDING.with(|p| {
         p.borrow()
             .iter()
-            .map(|x| PermissionRequestInfo {
+            .map(|x| PermisoPendiente {
                 id: x.id,
                 permiso: permiso_de(x.kind),
-                origin: x.origin.clone(),
+                origen: x.origin.clone(),
             })
             .collect()
     })
 }
 
 /// Resuelve un permiso (Allow/Deny) y opcionalmente lo recuerda para ese sitio+tipo.
-pub fn resolve_permission(id: u64, allow: bool, remember: bool) {
+fn resolve_permission(id: u64, allow: bool, remember: bool) {
     PERM_PENDING.with(|p| {
         let mut v = p.borrow_mut();
         if let Some(pos) = v.iter().position(|x| x.id == id) {
@@ -223,93 +231,10 @@ struct PendingNewWindow {
     deferral: ICoreWebView2Deferral,
 }
 
-/// Log de diagnóstico del engine (%APPDATA%/ascua/logs/engine.log).
-pub fn log(msg: &str) {
-    crate::registro::log_to("engine.log", msg);
-}
-
-// ---- Watchdog de frames (diagnóstico de congelamientos) ----
-// La UI marca en qué fase del frame está; un hilo aparte avisa en el log si
-// el frame lleva >5 s sin terminar, con la fase y la profundidad de reentrada.
-
-/// Fase actual del frame de la UI (0 = entre frames). Tabla en main.rs.
-pub static FRAME_PHASE: AtomicUsize = AtomicUsize::new(0);
-/// Frames anidados en curso (>1 = reentrada desde un bombeo de mensajes).
-pub static FRAME_DEPTH: AtomicUsize = AtomicUsize::new(0);
-static LAST_FRAME_END_MS: AtomicU64 = AtomicU64::new(0);
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-pub fn phase(p: usize) {
-    FRAME_PHASE.store(p, Ordering::Relaxed);
-}
-
-/// Marca el fin de un frame completo.
-pub fn frame_done() {
-    LAST_FRAME_END_MS.store(now_ms(), Ordering::Relaxed);
-    FRAME_PHASE.store(0, Ordering::Relaxed);
-}
-
-/// Arranca el hilo watchdog (una vez). Loguea un STALL como mucho cada 10 s.
-pub fn start_watchdog() {
-    std::thread::Builder::new()
-        .name("ascua-watchdog".into())
-        .spawn(|| {
-            let mut last_report = 0u64;
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let last = LAST_FRAME_END_MS.load(Ordering::Relaxed);
-                let phase = FRAME_PHASE.load(Ordering::Relaxed);
-                if last == 0 || phase == 0 {
-                    continue;
-                }
-                let stalled = now_ms().saturating_sub(last);
-                if stalled > 5000 && now_ms().saturating_sub(last_report) > 10_000 {
-                    last_report = now_ms();
-                    log(&format!(
-                        "STALL: frame sin terminar desde hace {stalled} ms, fase={phase}, profundidad={}",
-                        FRAME_DEPTH.load(Ordering::Relaxed)
-                    ));
-                }
-            }
-        })
-        .ok();
-}
-
 thread_local! {
     static NEWWIN_PENDING: RefCell<Vec<PendingNewWindow>> = const { RefCell::new(Vec::new()) };
     static NEWWIN_NEXT_ID: Cell<u64> = const { Cell::new(1) };
-    static PROC_FAILED: RefCell<Vec<ProcessFailedEvent>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Datos de una ventana nueva pendiente de resolver (para que la UI la abra
-/// como pestaña propia en vez de dejar que WebView2 cree una ventana suelta).
-pub struct NewWindowRequest {
-    pub id: u64,
-    pub uri: String,
-    pub private: bool,
-    pub opener: u64,
-}
-
-/// Motivo de un ProcessFailed (RNF-05): distingue un crash recuperable del
-/// renderer (recarga la pestaña) de la muerte del proceso browser completo
-/// (hay que recrear el Engine entero).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ProcessFailure {
-    RendererCrashed,
-    RendererUnresponsive,
-    BrowserExited,
-    Other,
-}
-
-pub struct ProcessFailedEvent {
-    pub tab: u64,
-    pub kind: ProcessFailure,
+    static PROC_FAILED: RefCell<Vec<FalloProceso>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Ventanas nuevas pendientes de resolver (para la UI). Cada pedido sale UNA
@@ -317,18 +242,18 @@ pub struct ProcessFailedEvent {
 /// controller del popup bombea mensajes y puede reentrar un frame; sin esta
 /// marca se abriría el mismo popup en bucle. El pedido sigue en la cola hasta
 /// `resolve_new_window` para no perder su deferral.
-pub fn take_new_windows() -> Vec<NewWindowRequest> {
+fn take_new_windows() -> Vec<PeticionVentana> {
     NEWWIN_PENDING.with(|p| {
         p.borrow_mut()
             .iter_mut()
             .filter(|x| !x.delivered)
             .map(|x| {
                 x.delivered = true;
-                NewWindowRequest {
+                PeticionVentana {
                     id: x.id,
-                    uri: x.uri.clone(),
-                    private: x.private,
-                    opener: x.opener,
+                    url: x.uri.clone(),
+                    privada: x.private,
+                    abridora: x.opener,
                 }
             })
             .collect()
@@ -339,7 +264,7 @@ pub fn take_new_windows() -> Vec<NewWindowRequest> {
 /// el WebView2 destino del popup (SetNewWindow) para que la relación opener
 /// siga viva (necesario para popups de OAuth). Con `None` el popup queda
 /// bloqueado silenciosamente — preferible a una ventana suelta.
-pub fn resolve_new_window(id: u64, core: Option<&ICoreWebView2>) {
+fn resolve_new_window(id: u64, core: Option<&ICoreWebView2>) {
     NEWWIN_PENDING.with(|p| {
         let mut v = p.borrow_mut();
         if let Some(pos) = v.iter().position(|x| x.id == id) {
@@ -364,7 +289,7 @@ pub fn resolve_new_window(id: u64, core: Option<&ICoreWebView2>) {
 }
 
 /// Drena la cola de fallos de proceso (ProcessFailed) para que la UI reaccione.
-pub fn take_process_failures() -> Vec<ProcessFailedEvent> {
+fn take_process_failures() -> Vec<FalloProceso> {
     PROC_FAILED.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
@@ -424,7 +349,7 @@ fn hook_new_window(
 }
 
 /// Registra ProcessFailed (RNF-05): mapea el tipo de WebView2 al enum propio
-/// y lo encola para que la UI recargue la pestaña o recree el Engine.
+/// y lo encola para que la UI recargue la pestaña o recree el motor.
 fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Error> {
     let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else { return Ok(()) };
@@ -432,18 +357,18 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             args.ProcessFailedKind(&mut kind)?;
             let mapped = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-                ProcessFailure::BrowserExited
+                TipoFallo::MotorCaido
             } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                ProcessFailure::RendererCrashed
+                TipoFallo::RenderizadorCaido
             } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
-                ProcessFailure::RendererUnresponsive
+                TipoFallo::RenderizadorColgado
             } else {
-                ProcessFailure::Other
+                TipoFallo::Otro
             };
             PROC_FAILED.with(|p| {
-                p.borrow_mut().push(ProcessFailedEvent {
-                    tab: tab_id,
-                    kind: mapped,
+                p.borrow_mut().push(FalloProceso {
+                    pestana: tab_id,
+                    tipo: mapped,
                 });
             });
         }
@@ -455,11 +380,6 @@ fn hook_process_failed(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2
     }
     Ok(())
 }
-
-use crate::adblock::{Adblock, host_of};
-use crate::downloads::{self, Estado, EventoDescarga, Motivo};
-use crate::i18n::{self, Idioma, Permiso, Texto};
-use crate::registro;
 
 // ---- Descargas ----
 // Mismo patrón que permisos y popups: las COM son !Send y sus eventos llegan al
@@ -492,7 +412,7 @@ thread_local! {
     static DESCARGA_EVENTOS: RefCell<Vec<EventoDescarga>> = const { RefCell::new(Vec::new()) };
     static DESCARGA_NEXT_ID: Cell<u64> = const { Cell::new(1) };
     /// WebViews de pestañas ya cerradas que aún tienen descargas vivas.
-    static RETENIDOS: RefCell<Vec<WebView>> = const { RefCell::new(Vec::new()) };
+    static RETENIDOS: RefCell<Vec<VistaWebView2>> = const { RefCell::new(Vec::new()) };
     /// Pestañas (por id) en las que ha llegado a cargarse algún documento.
     static CON_PAGINA: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     /// Pestañas abiertas solo para una navegación que acabó en descarga.
@@ -516,7 +436,7 @@ fn hook_pagina(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Er
 }
 
 /// Pestañas sin página que hay que cerrar porque su navegación era una descarga.
-pub fn take_download_only_tabs() -> Vec<u64> {
+fn take_download_only_tabs() -> Vec<u64> {
     SOLO_DESCARGA.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
@@ -526,7 +446,7 @@ fn tiene_descargas(core: &ICoreWebView2) -> bool {
 
 /// Cierra el WebView de una pestaña. Si tiene descargas sin terminar, WebView2
 /// las cortaría sin avisar: se deja oculto y en blanco hasta que acaben.
-pub fn close_webview(wv: WebView) {
+fn close_webview(wv: VistaWebView2) {
     if tiene_descargas(&wv.core) {
         unsafe {
             let _ = wv.controller.SetIsVisible(false);
@@ -543,7 +463,7 @@ pub fn close_webview(wv: WebView) {
 
 /// Cierra los WebViews retenidos que ya no esperan ninguna descarga.
 fn soltar_retenidos() {
-    let libres: Vec<WebView> = RETENIDOS.with(|r| {
+    let libres: Vec<VistaWebView2> = RETENIDOS.with(|r| {
         r.borrow_mut()
             .extract_if(.., |wv| !tiene_descargas(&wv.core))
             .collect()
@@ -556,7 +476,7 @@ fn soltar_retenidos() {
 }
 
 /// Novedades de las descargas desde la última llamada.
-pub fn take_download_events() -> Vec<EventoDescarga> {
+fn take_download_events() -> Vec<EventoDescarga> {
     // Fuera de los callbacks de WebView2, que es donde se puede cerrar.
     soltar_retenidos();
     vigilar_retenidas();
@@ -615,27 +535,18 @@ fn reinicio_de(url: &str, origen: Option<&ICoreWebView2>) -> Option<Reinicio> {
     Some((id, previa.ruta, previa.anteriores))
 }
 
-/// Qué se ha hecho para que el usuario pueda confirmar una descarga retenida.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Aviso {
-    /// Se ha abierto el diálogo de WebView2, que ya la tenía.
-    Abierto,
-    /// Se ha cancelado y pedido otra vez con el diálogo a la vista.
-    Repetida,
-}
-
 /// Lleva al usuario al aviso de seguridad de la descarga `id` usando el WebView
 /// visible. Las descargas con el diálogo oculto no salen en él (comprobado), así
 /// que hay que volver a pedirlas sin ocultarlo; una navegación que acaba en
 /// descarga no cambia la página.
-pub fn show_security_prompt(core: &ICoreWebView2, id: u64) -> Option<Aviso> {
+fn show_security_prompt(core: &ICoreWebView2, id: u64) -> Option<AvisoSeguridad> {
     let (url, oculta) =
         DESCARGAS.with(|d| d.borrow().get(&id).map(|a| (a.url.clone(), a.oculta)))?;
     if !oculta {
         let c9 = core.cast::<ICoreWebView2_9>().ok()?;
         return unsafe { c9.OpenDefaultDownloadDialog() }
             .is_ok()
-            .then_some(Aviso::Abierto);
+            .then_some(AvisoSeguridad::Abierto);
     }
     // Solo lo que se puede volver a pedir por su dirección.
     if !url.starts_with("http") || !cancel_download(id) {
@@ -643,7 +554,7 @@ pub fn show_security_prompt(core: &ICoreWebView2, id: u64) -> Option<Aviso> {
     }
     CON_AVISO.with(|c| c.borrow_mut().insert(url.clone()));
     navigate(core, &url);
-    Some(Aviso::Repetida)
+    Some(AvisoSeguridad::Repetida)
 }
 
 /// Copia de la operación, para no tener el mapa prestado durante la llamada COM.
@@ -659,13 +570,13 @@ fn estado_de(op: &ICoreWebView2DownloadOperation) -> COREWEBVIEW2_DOWNLOAD_STATE
     estado
 }
 
-pub fn pause_download(id: u64) -> bool {
+fn pause_download(id: u64) -> bool {
     operacion(id).is_some_and(|op| {
         estado_de(&op) == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && unsafe { op.Pause() }.is_ok()
     })
 }
 
-pub fn resume_download(id: u64) -> bool {
+fn resume_download(id: u64) -> bool {
     operacion(id).is_some_and(|op| {
         let mut puede = BOOL(0);
         unsafe { op.CanResume(&mut puede).is_ok() && puede.as_bool() && op.Resume().is_ok() }
@@ -673,7 +584,7 @@ pub fn resume_download(id: u64) -> bool {
 }
 
 /// False si ya había terminado o no se pudo cancelar.
-pub fn cancel_download(id: u64) -> bool {
+fn cancel_download(id: u64) -> bool {
     let cancelada = operacion(id).is_some_and(|op| {
         estado_de(&op) != COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED && unsafe { op.Cancel() }.is_ok()
     });
@@ -684,7 +595,7 @@ pub fn cancel_download(id: u64) -> bool {
 }
 
 /// Cancela todo lo que siga vivo (al cerrar, o si el motor web ha muerto).
-pub fn cancel_all_downloads() {
+fn cancel_all_downloads() {
     let vivas: Vec<DescargaActiva> =
         DESCARGAS.with(|d| d.borrow_mut().drain().map(|(_, a)| a).collect());
     for activa in vivas {
@@ -696,7 +607,7 @@ pub fn cancel_all_downloads() {
 }
 
 /// Carpeta que WebView2 usa para proponer nombres; se comparte por perfil.
-pub fn set_profile_download_dir(core: &ICoreWebView2, carpeta: &Path) {
+fn set_profile_download_dir(core: &ICoreWebView2, carpeta: &Path) {
     let Ok(c13) = core.cast::<ICoreWebView2_13>() else {
         return;
     };
@@ -927,122 +838,6 @@ fn hook_downloads(
     Ok(())
 }
 
-/// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
-/// con NavigateToString desde HTML embebido).
-pub const NEWTAB_URL: &str = "ascua://newtab";
-/// URL interna de la nueva pestaña privada (incógnito).
-pub const PRIVATE_NEWTAB_URL: &str = "ascua://private";
-
-/// Plantilla de búsqueda como literal de JavaScript, apta para ir dentro de un
-/// `<script>` (una plantilla personalizada no puede cerrarlo).
-fn js_string(text: &str) -> String {
-    serde_json::to_string(text)
-        .unwrap_or_else(|_| "\"\"".to_owned())
-        .replace('<', "\\u003c")
-}
-
-/// Texto apto para ir dentro de HTML (contenido o atributo).
-fn escapar_html(texto: &str) -> String {
-    texto
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-/// Como `escapar_html`, convirtiendo además `**así**` en negrita.
-fn html_con_negritas(texto: &str) -> String {
-    escapar_html(texto)
-        .split("**")
-        .enumerate()
-        .map(|(i, tramo)| {
-            if i % 2 == 1 {
-                format!("<b>{tramo}</b>")
-            } else {
-                tramo.to_owned()
-            }
-        })
-        .collect()
-}
-
-/// Textos visibles de una página interna: (marcador, texto). El marcador es el
-/// `__T_…__` de la plantilla y el `data-t` del elemento que lo muestra.
-fn textos_de_pagina(privada: bool) -> &'static [(&'static str, Texto)] {
-    if privada {
-        &[
-            ("encabezado", Texto::NavegacionPrivada),
-            ("intro", Texto::PrivadaIntro),
-            ("titulo_lista", Texto::PrivadaTitulo),
-            ("no_registra", Texto::PrivadaNoRegistra),
-            ("no_conserva", Texto::PrivadaNoConserva),
-            ("bloquea", Texto::PrivadaBloquea),
-            ("no_oculta", Texto::PrivadaNoOculta),
-        ]
-    } else {
-        &[]
-    }
-}
-
-/// Título de la página, pista del campo de búsqueda y etiqueta del botón.
-fn textos_de_formulario(privada: bool) -> (Texto, Texto, Texto) {
-    if privada {
-        (
-            Texto::NavegacionPrivada,
-            Texto::PrivadaPista,
-            Texto::PaginaIr,
-        )
-    } else {
-        (Texto::NuevaPestana, Texto::PaginaPista, Texto::PaginaIr)
-    }
-}
-
-/// Rellena los marcadores de texto de una plantilla.
-fn traducir_pagina(plantilla: &str, privada: bool, idioma: Idioma) -> String {
-    let (titulo, pista, ir) = textos_de_formulario(privada);
-    let fijo = |texto| escapar_html(i18n::en_idioma(idioma, texto));
-    let mut html = plantilla
-        .replace("__LANG__", idioma.codigo())
-        .replace("__T_titulo__", &fijo(titulo))
-        .replace("__T_pista__", &fijo(pista))
-        .replace("__T_ir__", &fijo(ir));
-    for &(marca, texto) in textos_de_pagina(privada) {
-        html = html.replace(
-            &format!("__T_{marca}__"),
-            &html_con_negritas(i18n::en_idioma(idioma, texto)),
-        );
-    }
-    html
-}
-
-/// HTML de la nueva pestaña con el buscador y el idioma vigentes. Logo y fuente
-/// se embeben una vez; lo demás se sustituye en cada petición.
-pub fn newtab_html(search_template: &str, idioma: Idioma) -> String {
-    static HTML: OnceLock<String> = OnceLock::new();
-    let base = HTML.get_or_init(|| {
-        include_str!("../assets/newtab.html")
-            .replace("__LOGO__", include_str!("../assets/logo.b64").trim())
-            .replace(
-                "__FONT__",
-                include_str!("../assets/spacegrotesk.b64").trim(),
-            )
-    });
-    // La plantilla del usuario, al final: no se interpreta como marcador.
-    traducir_pagina(base, false, idioma).replace("__SEARCH__", &js_string(search_template))
-}
-
-/// HTML de la nueva pestaña privada.
-pub fn private_html(search_template: &str, idioma: Idioma) -> String {
-    static HTML: OnceLock<String> = OnceLock::new();
-    let base = HTML.get_or_init(|| {
-        include_str!("../assets/private.html").replace(
-            "__FONT__",
-            include_str!("../assets/spacegrotesk.b64").trim(),
-        )
-    });
-    traducir_pagina(base, true, idioma).replace("__SEARCH__", &js_string(search_template))
-}
-
 fn ejecutar_js(core: &ICoreWebView2, js: &str) {
     let js = HSTRING::from(js);
     let completed = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -1051,85 +846,27 @@ fn ejecutar_js(core: &ICoreWebView2, js: &str) {
     }
 }
 
-/// Cambia el buscador de una página interna ya abierta, sin recargarla.
-pub fn update_page_search(core: &ICoreWebView2, search_template: &str) {
-    ejecutar_js(
-        core,
-        &format!("window.ascuaBuscador={};", js_string(search_template)),
-    );
+/// Vista de página sobre un controller de WebView2.
+struct VistaWebView2 {
+    controller: ICoreWebView2Controller,
+    core: ICoreWebView2,
 }
 
-/// Script que pone en otro idioma los textos de una página interna abierta.
-fn js_de_idioma(privada: bool, idioma: Idioma) -> String {
-    let (titulo, pista, ir) = textos_de_formulario(privada);
-    let textos: serde_json::Map<String, serde_json::Value> = textos_de_pagina(privada)
-        .iter()
-        .map(|&(marca, texto)| {
-            let html = html_con_negritas(i18n::en_idioma(idioma, texto));
-            (marca.to_owned(), html.into())
-        })
-        .collect();
-    format!(
-        "(function(t){{document.documentElement.lang={};document.title={};\
-         document.getElementById('q').placeholder={};\
-         document.querySelector('.go').setAttribute('aria-label',{});\
-         document.querySelectorAll('[data-t]').forEach(function(e){{\
-         e.innerHTML=t[e.getAttribute('data-t')];}});}})({});",
-        js_string(idioma.codigo()),
-        js_string(i18n::en_idioma(idioma, titulo)),
-        js_string(i18n::en_idioma(idioma, pista)),
-        js_string(i18n::en_idioma(idioma, ir)),
-        serde_json::Value::Object(textos),
-    )
-}
-
-/// Cambia el idioma de una página interna ya abierta, sin recargarla.
-pub fn update_page_language(core: &ICoreWebView2, privada: bool, idioma: Idioma) {
-    ejecutar_js(core, &js_de_idioma(privada, idioma));
-}
-
-/// Atajo capturado dentro del WebView (el teclado vive en su child HWND;
-/// sin esto, Ctrl+T y compañía se los come la página).
-#[derive(Clone, Copy, Debug)]
-pub enum Accel {
-    NewTab,
-    NewPrivate,
-    CloseTab,
-    NextTab,
-    PrevTab,
-    FocusBar,
-    History,
-    Bookmark,
-    Bookmarks,
-    Settings,
-    Palette,
-    Downloads,
-    Reload,
-    Back,
-    Forward,
-    GotoTab(usize),
-}
-
-pub struct WebView {
-    pub controller: ICoreWebView2Controller,
-    pub core: ICoreWebView2,
-}
-
-pub struct Engine {
+pub(super) struct MotorWebView2 {
     environment: ICoreWebView2Environment,
     hwnd: HWND,
-    accel_tx: Sender<Accel>,
-    accel_rx: Option<Receiver<Accel>>,
+    accel_tx: Sender<Atajo>,
+    accel_rx: Receiver<Atajo>,
     /// Buscador que se inyecta en las páginas internas que se creen.
     search_template: RefCell<String>,
     /// Carpeta de destino de las descargas, compartida con los manejadores.
     download_dir: Rc<RefCell<PathBuf>>,
 }
 
-impl Engine {
+impl MotorWebView2 {
     /// `renderer_limit` es el valor de `--renderer-process-limit`; solo cuenta
     /// al crear el entorno.
-    pub fn new(
+    pub(super) fn new(
         hwnd: HWND,
         renderer_limit: &str,
         search_template: &str,
@@ -1177,23 +914,15 @@ impl Engine {
             environment,
             hwnd,
             accel_tx,
-            accel_rx: Some(accel_rx),
+            accel_rx,
             search_template: RefCell::new(search_template.to_owned()),
             download_dir: Rc::default(),
         })
     }
 
-    pub fn set_search_template(&self, template: &str) {
-        template.clone_into(&mut self.search_template.borrow_mut());
-    }
-
-    pub fn set_download_dir(&self, carpeta: PathBuf) {
-        *self.download_dir.borrow_mut() = carpeta;
-    }
-
     /// Ids de los procesos de WebView2 de este entorno (navegador, render,
     /// GPU y utilidades; no el de informes de fallos).
-    pub fn process_ids(&self) -> Result<Vec<u32>, webview2_com::Error> {
+    fn process_ids(&self) -> Result<Vec<u32>, webview2_com::Error> {
         // SAFETY: llamadas COM sobre el entorno desde su hilo (el de la UI);
         // los punteros de salida son variables locales.
         unsafe {
@@ -1214,55 +943,6 @@ impl Engine {
         }
     }
 
-    /// El app se lleva el receptor una sola vez y lo drena cada frame.
-    pub fn take_accel_rx(&mut self) -> Option<Receiver<Accel>> {
-        self.accel_rx.take()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_webview(
-        &self,
-        bounds: RECT,
-        url: &str,
-        adblock: Arc<Adblock>,
-        blocked_counter: Arc<AtomicU32>,
-        favicon_slot: FaviconSlot,
-        private: bool,
-        tab_id: u64,
-    ) -> Result<WebView, webview2_com::Error> {
-        self.create_webview_inner(
-            bounds,
-            adblock,
-            blocked_counter,
-            favicon_slot,
-            private,
-            tab_id,
-            Some(url),
-        )
-    }
-
-    /// Crea un WebView para un popup (NewWindowRequested) sin navegar: WebView2
-    /// navegará él solo tras `SetNewWindow` en el deferral del opener.
-    pub fn create_popup_webview(
-        &self,
-        bounds: RECT,
-        adblock: Arc<Adblock>,
-        blocked_counter: Arc<AtomicU32>,
-        favicon_slot: FaviconSlot,
-        private: bool,
-        tab_id: u64,
-    ) -> Result<WebView, webview2_com::Error> {
-        self.create_webview_inner(
-            bounds,
-            adblock,
-            blocked_counter,
-            favicon_slot,
-            private,
-            tab_id,
-            None,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn create_webview_inner(
         &self,
@@ -1273,7 +953,7 @@ impl Engine {
         private: bool,
         tab_id: u64,
         navigate_to: Option<&str>,
-    ) -> Result<WebView, webview2_com::Error> {
+    ) -> Result<VistaWebView2, webview2_com::Error> {
         phase(20); // creando controller (bombeo de mensajes anidado)
         let (tx, rx) = mpsc::channel();
         let env = self.environment.clone();
@@ -1332,7 +1012,7 @@ impl Engine {
                 navigate(&core, url);
             }
         }
-        Ok(WebView { controller, core })
+        Ok(VistaWebView2 { controller, core })
     }
 
     /// Filtrado cosmético + scriptlets (los dos niveles que Brave añade sobre
@@ -1475,25 +1155,25 @@ impl Engine {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
 
                 let accel = match (ctrl, alt, vk) {
-                    (true, false, 0x4E) if shift => Some(Accel::NewPrivate), // Ctrl+Shift+N
-                    (true, false, 0x54) => Some(Accel::NewTab),              // Ctrl+T
-                    (true, false, 0x57) => Some(Accel::CloseTab),            // Ctrl+W
-                    (true, false, 0x09) if shift => Some(Accel::PrevTab),    // Ctrl+Shift+Tab
-                    (true, false, 0x09) => Some(Accel::NextTab),             // Ctrl+Tab
-                    (true, false, 0x4C) => Some(Accel::FocusBar),            // Ctrl+L
-                    (true, false, 0x48) => Some(Accel::History),             // Ctrl+H
-                    (true, false, 0x4A) => Some(Accel::Downloads),           // Ctrl+J
-                    (true, false, 0x44) => Some(Accel::Bookmark),            // Ctrl+D
-                    (true, false, 0x42) if shift => Some(Accel::Bookmarks),  // Ctrl+Shift+B
-                    (true, false, 0x52) => Some(Accel::Reload),              // Ctrl+R
-                    (true, false, 0xBC) => Some(Accel::Settings),            // Ctrl+,
-                    (true, false, 0x4B) if !shift => Some(Accel::Palette),   // Ctrl+K
-                    (true, false, 0x50) if shift => Some(Accel::Palette),    // Ctrl+Shift+P
-                    (false, false, 0x74) => Some(Accel::Reload),             // F5
-                    (false, true, 0x25) => Some(Accel::Back),                // Alt+←
-                    (false, true, 0x27) => Some(Accel::Forward),             // Alt+→
+                    (true, false, 0x4E) if shift => Some(Atajo::NewPrivate), // Ctrl+Shift+N
+                    (true, false, 0x54) => Some(Atajo::NewTab),              // Ctrl+T
+                    (true, false, 0x57) => Some(Atajo::CloseTab),            // Ctrl+W
+                    (true, false, 0x09) if shift => Some(Atajo::PrevTab),    // Ctrl+Shift+Tab
+                    (true, false, 0x09) => Some(Atajo::NextTab),             // Ctrl+Tab
+                    (true, false, 0x4C) => Some(Atajo::FocusBar),            // Ctrl+L
+                    (true, false, 0x48) => Some(Atajo::History),             // Ctrl+H
+                    (true, false, 0x4A) => Some(Atajo::Downloads),           // Ctrl+J
+                    (true, false, 0x44) => Some(Atajo::Bookmark),            // Ctrl+D
+                    (true, false, 0x42) if shift => Some(Atajo::Bookmarks),  // Ctrl+Shift+B
+                    (true, false, 0x52) => Some(Atajo::Reload),              // Ctrl+R
+                    (true, false, 0xBC) => Some(Atajo::Settings),            // Ctrl+,
+                    (true, false, 0x4B) if !shift => Some(Atajo::Palette),   // Ctrl+K
+                    (true, false, 0x50) if shift => Some(Atajo::Palette),    // Ctrl+Shift+P
+                    (false, false, 0x74) => Some(Atajo::Reload),             // F5
+                    (false, true, 0x25) => Some(Atajo::Back),                // Alt+←
+                    (false, true, 0x27) => Some(Atajo::Forward),             // Alt+→
                     (true, false, n @ 0x31..=0x39) => {
-                        Some(Accel::GotoTab((n - 0x31) as usize)) // Ctrl+1..9
+                        Some(Atajo::GotoTab((n - 0x31) as usize)) // Ctrl+1..9
                     }
                     _ => None,
                 };
@@ -1577,7 +1257,7 @@ fn read_stream(stream: &IStream) -> Vec<u8> {
 }
 
 /// Borra las cookies del sitio (host de `uri`). Best-effort: enumera y borra.
-pub fn clear_site_cookies(core: &ICoreWebView2, uri: &str) {
+fn clear_site_cookies(core: &ICoreWebView2, uri: &str) {
     let Ok(c2) = core.cast::<ICoreWebView2_2>() else {
         return;
     };
@@ -1613,7 +1293,7 @@ pub fn clear_site_cookies(core: &ICoreWebView2, uri: &str) {
     }
 }
 
-pub fn navigate(core: &ICoreWebView2, url: &str) {
+fn navigate(core: &ICoreWebView2, url: &str) {
     let h = HSTRING::from(url);
     unsafe {
         let _ = core.Navigate(PCWSTR(h.as_ptr()));
@@ -1623,7 +1303,7 @@ pub fn navigate(core: &ICoreWebView2, url: &str) {
 /// Suspende la WebView (TrySuspend de ICoreWebView2_3): libera memoria del
 /// renderer preservando el estado (scroll, formularios). Solo funciona si la
 /// vista NO es visible — por eso se aplica a pestañas inactivas.
-pub fn suspend(core: &ICoreWebView2) {
+fn suspend(core: &ICoreWebView2) {
     let Ok(c3) = core.cast::<ICoreWebView2_3>() else {
         return;
     };
@@ -1638,7 +1318,7 @@ pub fn suspend(core: &ICoreWebView2) {
 /// Escala de rasterización del controller (ICoreWebView2Controller3): baja la
 /// resolución de render bajo presión de RAM (menos memoria de GPU/composición,
 /// contenido algo más borroso). API confirmada por el doc del IDE (P3).
-pub fn set_rasterization_scale(controller: &ICoreWebView2Controller, scale: f64) {
+fn set_rasterization_scale(controller: &ICoreWebView2Controller, scale: f64) {
     if let Ok(c3) = controller.cast::<ICoreWebView2Controller3>() {
         unsafe {
             let _ = c3.SetRasterizationScale(scale);
@@ -1647,7 +1327,7 @@ pub fn set_rasterization_scale(controller: &ICoreWebView2Controller, scale: f64)
 }
 
 /// Reanuda una WebView suspendida (Resume). Instantáneo, conserva el estado.
-pub fn resume(core: &ICoreWebView2) {
+fn resume(core: &ICoreWebView2) {
     let Ok(c3) = core.cast::<ICoreWebView2_3>() else {
         return;
     };
@@ -1656,14 +1336,14 @@ pub fn resume(core: &ICoreWebView2) {
     }
 }
 
-pub fn navigate_to_string(core: &ICoreWebView2, html: &str) {
+fn navigate_to_string(core: &ICoreWebView2, html: &str) {
     let h = HSTRING::from(html);
     unsafe {
         let _ = core.NavigateToString(PCWSTR(h.as_ptr()));
     }
 }
 
-pub fn source_url(core: &ICoreWebView2) -> String {
+fn source_url(core: &ICoreWebView2) -> String {
     unsafe {
         let mut s = PWSTR::null();
         if core.Source(&mut s).is_ok() {
@@ -1674,7 +1354,7 @@ pub fn source_url(core: &ICoreWebView2) -> String {
     }
 }
 
-pub fn document_title(core: &ICoreWebView2) -> String {
+fn document_title(core: &ICoreWebView2) -> String {
     unsafe {
         let mut s = PWSTR::null();
         if core.DocumentTitle(&mut s).is_ok() {
@@ -1685,52 +1365,213 @@ pub fn document_title(core: &ICoreWebView2) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl From<webview2_com::Error> for ErrorMotor {
+    fn from(error: webview2_com::Error) -> Self {
+        Self::Fallo(error.to_string())
+    }
+}
 
-    #[test]
-    fn las_paginas_internas_salen_completas_en_cada_idioma() {
-        for idioma in [Idioma::Es, Idioma::En] {
-            for html in [
-                newtab_html("https://a.es/?q=%s", idioma),
-                private_html("https://a.es/?q=%s", idioma),
-            ] {
-                assert!(html.contains(&format!("<html lang=\"{}\">", idioma.codigo())));
-                assert!(!html.contains("__T_"));
-                assert!(!html.contains("**no"));
-            }
-        }
-        let privada = private_html("https://a.es/?q=%s", Idioma::En);
-        assert!(privada.contains("<title>Private browsing</title>"));
-        assert!(privada.contains("<b>doesn&#39;t save</b>"));
+impl Motor for MotorWebView2 {
+    fn tipo(&self) -> TipoMotor {
+        TipoMotor::WebView2
     }
 
-    #[test]
-    fn el_texto_insertado_en_html_se_escapa() {
-        assert_eq!(
-            html_con_negritas("a <i> & \"b\" **c'**"),
-            "a &lt;i&gt; &amp; &quot;b&quot; <b>c&#39;</b>"
-        );
+    fn capacidades(&self) -> Capacidades {
+        Capacidades {
+            descargas: true,
+            permisos: true,
+            pestanas_privadas: true,
+            suspension: true,
+            adblock_red: true,
+        }
     }
 
-    #[test]
-    fn el_script_de_idioma_lleva_un_texto_por_elemento_marcado() {
-        let js = js_de_idioma(true, Idioma::En);
-        let plantilla = include_str!("../assets/private.html");
-        assert_eq!(
-            plantilla.matches("data-t=\"").count(),
-            textos_de_pagina(true).len()
+    fn crear_vista(&self, nueva: NuevaVista<'_>) -> Result<Box<dyn Vista>, ErrorMotor> {
+        let vista = self.create_webview_inner(
+            a_rect(nueva.zona),
+            nueva.adblock,
+            nueva.bloqueadas,
+            nueva.favicon,
+            nueva.privada,
+            nueva.pestana,
+            nueva.url,
+        )?;
+        Ok(Box::new(vista))
+    }
+
+    fn poner_plantilla_busqueda(&self, plantilla: &str) {
+        plantilla.clone_into(&mut self.search_template.borrow_mut());
+    }
+
+    fn poner_carpeta_descargas(&self, carpeta: PathBuf) {
+        *self.download_dir.borrow_mut() = carpeta;
+    }
+
+    fn ids_de_procesos(&self) -> Option<Vec<u32>> {
+        self.process_ids().ok()
+    }
+
+    fn atajos(&self) -> Vec<Atajo> {
+        self.accel_rx.try_iter().collect()
+    }
+
+    fn eventos(&self) -> Vec<EventoMotor> {
+        // El orden es parte del comportamiento: la UI los aplica tal cual.
+        let mut eventos: Vec<EventoMotor> = take_new_windows()
+            .into_iter()
+            .map(EventoMotor::VentanaNueva)
+            .collect();
+        eventos.extend(
+            take_download_events()
+                .into_iter()
+                .map(EventoMotor::Descarga),
         );
-        for (marca, _) in textos_de_pagina(true) {
-            assert!(
-                plantilla.contains(&format!("data-t=\"{marca}\"")),
-                "{marca}"
-            );
-            assert!(js.contains(&format!("\"{marca}\":")), "{marca}");
+        eventos.extend(
+            take_download_only_tabs()
+                .into_iter()
+                .map(EventoMotor::PestanaSoloDescarga),
+        );
+        eventos.extend(
+            take_process_failures()
+                .into_iter()
+                .map(EventoMotor::FalloProceso),
+        );
+        eventos
+    }
+
+    fn rechazar_ventana_nueva(&self, id: u64) {
+        resolve_new_window(id, None);
+    }
+
+    fn permisos_pendientes(&self) -> Vec<PermisoPendiente> {
+        pending_permissions()
+    }
+
+    fn resolver_permiso(&self, id: u64, permitir: bool, recordar: bool) {
+        resolve_permission(id, permitir, recordar);
+    }
+
+    fn permisos_recordados(&self, origen: &str) -> Vec<PermisoRecordado> {
+        remembered_for(origen)
+    }
+
+    fn olvidar_permiso(&self, origen: &str, clave: ClavePermiso) {
+        forget_permission(origen, clave.0);
+    }
+
+    fn recordar_permiso(&self, origen: &str, clave: ClavePermiso, permitir: bool) {
+        set_remembered(origen, clave.0, permitir);
+    }
+
+    fn pausar_descarga(&self, id: u64) -> bool {
+        pause_download(id)
+    }
+
+    fn reanudar_descarga(&self, id: u64) -> bool {
+        resume_download(id)
+    }
+
+    fn cancelar_descarga(&self, id: u64) -> bool {
+        cancel_download(id)
+    }
+
+    fn cancelar_todas_las_descargas(&self) {
+        cancel_all_downloads();
+    }
+}
+
+impl Vista for VistaWebView2 {
+    fn navegar(&self, url: &str) {
+        navigate(&self.core, url);
+    }
+
+    fn atras(&self) {
+        unsafe {
+            let _ = self.core.GoBack();
         }
-        if let Ok(ruta) = std::env::var("ASCUA_DUMP_JS") {
-            std::fs::write(ruta, js).unwrap();
+    }
+
+    fn adelante(&self) {
+        unsafe {
+            let _ = self.core.GoForward();
         }
+    }
+
+    fn recargar(&self) {
+        unsafe {
+            let _ = self.core.Reload();
+        }
+    }
+
+    fn url(&self) -> String {
+        source_url(&self.core)
+    }
+
+    fn titulo(&self) -> String {
+        document_title(&self.core)
+    }
+
+    fn poner_zona(&self, zona: Zona) {
+        unsafe {
+            let _ = self.controller.SetBounds(a_rect(zona));
+        }
+    }
+
+    fn poner_visible(&self, visible: bool) {
+        unsafe {
+            let _ = self.controller.SetIsVisible(visible);
+        }
+    }
+
+    fn suspender(&self) -> bool {
+        // TrySuspend no informa aquí del resultado: se da por pedida.
+        suspend(&self.core);
+        true
+    }
+
+    fn reanudar(&self) {
+        resume(&self.core);
+    }
+
+    fn poner_escala(&self, escala: f64) {
+        set_rasterization_scale(&self.controller, escala);
+    }
+
+    fn poner_carpeta_descargas(&self, carpeta: &Path) {
+        set_profile_download_dir(&self.core, carpeta);
+    }
+
+    fn actualizar_buscador(&self, plantilla: &str) {
+        ejecutar_js(&self.core, &paginas::js_de_buscador(plantilla));
+    }
+
+    fn actualizar_idioma(&self, privada: bool, idioma: Idioma) {
+        ejecutar_js(&self.core, &paginas::js_de_idioma(privada, idioma));
+    }
+
+    fn borrar_cookies(&self, url: &str) {
+        clear_site_cookies(&self.core, url);
+    }
+
+    fn mostrar_aviso_descarga(&self, id: u64) -> Option<AvisoSeguridad> {
+        show_security_prompt(&self.core, id)
+    }
+
+    fn adoptar_ventana_nueva(&self, id: u64) {
+        resolve_new_window(id, Some(&self.core));
+    }
+
+    fn cerrar(self: Box<Self>) {
+        close_webview(*self);
+    }
+}
+
+/// La zona neutral como rectángulo de Win32.
+fn a_rect(zona: Zona) -> RECT {
+    RECT {
+        left: zona.izquierda,
+        top: zona.arriba,
+        right: zona.derecha,
+        bottom: zona.abajo,
     }
 }

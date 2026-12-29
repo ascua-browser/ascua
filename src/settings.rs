@@ -628,8 +628,8 @@ mod tests {
         let ajustes = Settings::load(&storage);
         assert_eq!(ajustes.search_template(), GOOGLE_TEMPLATE);
         for html in [
-            crate::engine::newtab_html(ajustes.search_template(), Idioma::Es),
-            crate::engine::private_html(ajustes.search_template(), Idioma::En),
+            crate::motor::paginas::newtab_html(ajustes.search_template(), Idioma::Es),
+            crate::motor::paginas::private_html(ajustes.search_template(), Idioma::En),
         ] {
             assert!(html.contains(GOOGLE_TEMPLATE));
             assert!(!html.contains("__SEARCH__"));

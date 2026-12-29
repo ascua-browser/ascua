@@ -5,6 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, FOLDERID_Downloads,
     KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW,
@@ -38,8 +39,16 @@ pub(crate) fn idioma_windows() -> String {
 pub(crate) fn carpeta_descargas_usuario() -> PathBuf {
     let conocida = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok();
     match conocida {
-        // `take_pwstr` libera además la memoria que reservó Windows.
-        Some(ruta) => PathBuf::from(webview2_com::take_pwstr(ruta)),
+        Some(ruta) => {
+            // SAFETY: cadena terminada en nulo que reservó Windows; se copia y
+            // se libera una sola vez.
+            let texto = unsafe {
+                let texto = String::from_utf16_lossy(ruta.as_wide());
+                CoTaskMemFree(Some(ruta.0.cast_const().cast()));
+                texto
+            };
+            PathBuf::from(texto)
+        }
         None => PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads"),
     }
 }

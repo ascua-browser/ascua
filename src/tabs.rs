@@ -5,13 +5,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
-use windows::Win32::Foundation::RECT;
-
 use crate::adblock::Adblock;
-use crate::engine::{self, Engine, FaviconSlot, WebView};
 use crate::i18n::{self, Idioma, Texto};
+use crate::motor::{self, FaviconSlot, Motor, NuevaVista, TipoMotor, Vista, Zona};
+use eframe::egui;
 
 /// Contador global de ids de tab (empieza en 1; 0 queda libre como "sin opener").
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -22,7 +19,10 @@ pub struct Tab {
     pub id: u64,
     pub url: String,
     pub title: String,
-    pub live: Option<WebView>,
+    pub live: Option<Box<dyn Vista>>,
+    /// Motor que pinta (o pintará) la pestaña.
+    #[allow(dead_code)] // Aún no se lee: solo hay un motor.
+    pub motor: TipoMotor,
     /// Grupo al que pertenece la tab (id), o None si está suelta.
     pub group: Option<u32>,
     /// Requests bloqueados por el adblock en esta tab (lo escribe el handler
@@ -69,6 +69,7 @@ impl Tab {
             url: url.to_owned(),
             title: title.to_owned(),
             live: None,
+            motor: TipoMotor::default(),
             group: None,
             blocked: Arc::new(AtomicU32::new(0)),
             favicon_png: Arc::new(Mutex::new(None)),
@@ -80,14 +81,32 @@ impl Tab {
         }
     }
 
+    /// Lo que hay que pedir al motor para crear la vista de esta pestaña.
+    fn pedir_vista<'a>(
+        &self,
+        zona: Zona,
+        url: Option<&'a str>,
+        adblock: &Arc<Adblock>,
+    ) -> NuevaVista<'a> {
+        NuevaVista {
+            zona,
+            url,
+            adblock: Arc::clone(adblock),
+            bloqueadas: Arc::clone(&self.blocked),
+            favicon: Arc::clone(&self.favicon_png),
+            privada: self.private,
+            pestana: self.id,
+        }
+    }
+
     /// Título que se muestra. El de las páginas internas sale de su dirección,
     /// no del guardado, para que siga al idioma vigente; el resto usa el título
     /// de la página o, si no tiene, la dirección.
     pub fn titulo_visible(&self, idioma: Idioma) -> &str {
         let fijo = |texto| i18n::en_idioma(idioma, texto);
         match self.url.as_str() {
-            engine::NEWTAB_URL => fijo(Texto::NuevaPestana),
-            engine::PRIVATE_NEWTAB_URL => fijo(Texto::NavegacionPrivada),
+            motor::NEWTAB_URL => fijo(Texto::NuevaPestana),
+            motor::PRIVATE_NEWTAB_URL => fijo(Texto::NavegacionPrivada),
             _ if !self.title.trim().is_empty() => &self.title,
             "" => fijo(Texto::NuevaPestana),
             url => url,
@@ -128,39 +147,38 @@ impl TabManager {
         self.tabs.iter().position(|t| t.id == id)
     }
 
-    pub fn new_tab(&mut self, engine: &Engine, bounds: RECT, url: &str, adblock: &Arc<Adblock>) {
+    pub fn new_tab(&mut self, motor: &dyn Motor, bounds: Zona, url: &str, adblock: &Arc<Adblock>) {
         // Una tab nueva hereda el grupo de la activa (como Chrome: "+" dentro
         // de un grupo abre ahí). Si la activa está suelta, la nueva también.
         let inherit = self.active_tab().and_then(|t| t.group);
         self.tabs.push(Tab::restored(url, ""));
         let idx = self.tabs.len() - 1;
         self.tabs[idx].group = inherit;
-        self.activate(idx, engine, bounds, adblock);
+        self.activate(idx, motor, bounds, adblock);
     }
 
-    /// Nueva pestaña de incógnito (WebView2 InPrivate). No hereda grupo.
-    pub fn new_private_tab(&mut self, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
-        let mut tab = Tab::restored(engine::PRIVATE_NEWTAB_URL, "");
+    /// Nueva pestaña de incógnito (sin rastro en disco). No hereda grupo.
+    pub fn new_private_tab(&mut self, motor: &dyn Motor, bounds: Zona, adblock: &Arc<Adblock>) {
+        let mut tab = Tab::restored(motor::PRIVATE_NEWTAB_URL, "");
         tab.private = true;
         self.tabs.push(tab);
         let idx = self.tabs.len() - 1;
-        self.activate(idx, engine, bounds, adblock);
+        self.activate(idx, motor, bounds, adblock);
     }
 
     /// Nueva pestaña para un popup (NewWindowRequested): se inserta justo a la
-    /// derecha del opener (como Chrome) y hereda su grupo e incógnito. Crea el
-    /// WebView con `create_popup_webview` (sin navegar: WebView2 navega él solo
-    /// tras `SetNewWindow`) y lo deja activo de inmediato. Devuelve el
-    /// `ICoreWebView2` recién creado para que el caller complete el deferral.
+    /// derecha del opener (como Chrome) y hereda su grupo e incógnito. Crea la
+    /// vista sin dirección (la navega el motor al adoptarla) y la deja activa de
+    /// inmediato. Devuelve la vista para que el caller complete la petición.
     pub fn new_popup_tab(
         &mut self,
-        engine: &Engine,
-        bounds: RECT,
+        motor: &dyn Motor,
+        bounds: Zona,
         url: &str,
         adblock: &Arc<Adblock>,
         private: bool,
         opener: u64,
-    ) -> Option<ICoreWebView2> {
+    ) -> Option<&dyn Vista> {
         let opener_idx = self.index_of(opener);
         let inherit = opener_idx
             .and_then(|i| self.tabs[i].group)
@@ -169,25 +187,15 @@ impl TabManager {
         tab.group = inherit;
         tab.private = private;
         tab.opener = Some(opener);
-        let tab_id = tab.id;
+        tab.motor = motor.tipo();
         let idx = opener_idx.map(|i| i + 1).unwrap_or(self.tabs.len());
         self.tabs.insert(idx, tab);
-        let counter = Arc::clone(&self.tabs[idx].blocked);
-        let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-        match engine.create_popup_webview(
-            bounds,
-            Arc::clone(adblock),
-            counter,
-            favicon,
-            private,
-            tab_id,
-        ) {
-            Ok(wv) => {
-                let core = wv.core.clone();
-                self.tabs[idx].live = Some(wv);
-                // No recreará el controller: `live` ya tiene Some.
-                self.activate(idx, engine, bounds, adblock);
-                Some(core)
+        match motor.crear_vista(self.tabs[idx].pedir_vista(bounds, None, adblock)) {
+            Ok(vista) => {
+                self.tabs[idx].live = Some(vista);
+                // No recreará la vista: `live` ya tiene Some.
+                self.activate(idx, motor, bounds, adblock);
+                self.tabs[idx].live.as_deref()
             }
             Err(_) => {
                 self.tabs.remove(idx);
@@ -267,62 +275,69 @@ impl TabManager {
         self.groups.retain(|g| used.contains(&g.id));
     }
 
-    /// Activa la tab `idx`: crea su controller si hace falta (lazy) y ajusta visibilidades.
-    pub fn activate(&mut self, idx: usize, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
+    /// Activa la tab `idx`: crea su vista si hace falta (lazy) y ajusta visibilidades.
+    pub fn activate(
+        &mut self,
+        idx: usize,
+        motor: &dyn Motor,
+        bounds: Zona,
+        adblock: &Arc<Adblock>,
+    ) {
         if idx >= self.tabs.len() {
             return;
         }
         self.active = idx;
-        if self.tabs[idx].live.is_none() {
-            let url = self.tabs[idx].url.clone();
-            let counter = Arc::clone(&self.tabs[idx].blocked);
-            let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-            let private = self.tabs[idx].private;
-            let tab_id = self.tabs[idx].id;
-            match engine.create_webview(
-                bounds,
-                &url,
-                Arc::clone(adblock),
-                counter,
-                favicon,
-                private,
-                tab_id,
-            ) {
-                Ok(wv) => self.tabs[idx].live = Some(wv),
-                Err(_) => return,
-            }
+        if self.tabs[idx].live.is_none() && !self.load(idx, motor, bounds, adblock) {
+            return;
         }
         // Reanudar la pestaña activa si estaba suspendida y marcar su actividad.
         self.tabs[idx].last_active = Instant::now();
         if self.tabs[idx].suspended {
-            if let Some(wv) = &self.tabs[idx].live {
-                engine::resume(&wv.core);
+            if let Some(vista) = &self.tabs[idx].live {
+                vista.reanudar();
             }
             self.tabs[idx].suspended = false;
         }
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(wv) = &tab.live {
-                unsafe {
-                    let _ = wv.controller.SetIsVisible(i == idx);
-                    if i == idx {
-                        let _ = wv.controller.SetBounds(bounds);
-                    }
+            if let Some(vista) = &tab.live {
+                vista.poner_visible(i == idx);
+                if i == idx {
+                    vista.poner_zona(bounds);
                 }
             }
+        }
+    }
+
+    /// Crea la vista de la tab `idx`. `false` si el motor no ha podido.
+    fn load(
+        &mut self,
+        idx: usize,
+        motor: &dyn Motor,
+        bounds: Zona,
+        adblock: &Arc<Adblock>,
+    ) -> bool {
+        let tab = &mut self.tabs[idx];
+        let url = tab.url.clone();
+        match motor.crear_vista(tab.pedir_vista(bounds, Some(&url), adblock)) {
+            Ok(vista) => {
+                tab.live = Some(vista);
+                tab.motor = motor.tipo();
+                true
+            }
+            Err(_) => false,
         }
     }
 
     /// Suspende manualmente una pestaña (click derecho → dormir). No la activa.
     pub fn suspend_tab(&mut self, idx: usize) {
         if idx == self.active {
-            return; // la activa es visible; TrySuspend fallaría
+            return; // la activa es visible; no se puede suspender
         }
         if let Some(tab) = self.tabs.get_mut(idx)
             && !tab.suspended
-            && let Some(wv) = &tab.live
+            && let Some(vista) = &tab.live
         {
-            engine::suspend(&wv.core);
-            tab.suspended = true;
+            tab.suspended = vista.suspender();
         }
     }
 
@@ -331,8 +346,8 @@ impl TabManager {
         if let Some(tab) = self.tabs.get_mut(idx)
             && tab.suspended
         {
-            if let Some(wv) = &tab.live {
-                engine::resume(&wv.core);
+            if let Some(vista) = &tab.live {
+                vista.reanudar();
             }
             tab.suspended = false;
             tab.last_active = Instant::now();
@@ -340,34 +355,32 @@ impl TabManager {
     }
 
     /// Recarga una tab tras un crash del renderer (ProcessFailed, RNF-05):
-    /// si tiene controller vivo, Reload y la marca como activa/no suspendida.
+    /// si tiene vista viva, la recarga y la marca como activa/no suspendida.
     pub fn reload_tab(&mut self, idx: usize) {
         if let Some(tab) = self.tabs.get_mut(idx)
-            && let Some(wv) = &tab.live
+            && let Some(vista) = &tab.live
         {
-            unsafe {
-                let _ = wv.core.Reload();
-            }
+            vista.recargar();
             tab.suspended = false;
             tab.last_active = Instant::now();
         }
     }
 
-    /// Descarta el WebView de una tab (crash de su renderer estando inactiva):
+    /// Descarta la vista de una tab (crash de su renderer estando inactiva):
     /// vuelve al estado lazy y se recrea al activarla. Conserva url/título/
     /// grupo/favicon. No gasta RAM mientras tanto.
     pub fn drop_webview(&mut self, idx: usize) {
         if let Some(tab) = self.tabs.get_mut(idx) {
-            if let Some(wv) = tab.live.take() {
-                engine::close_webview(wv);
+            if let Some(vista) = tab.live.take() {
+                vista.cerrar();
             }
             tab.suspended = false;
         }
     }
 
-    /// Invalida todos los controllers vivos (el proceso browser murió: RNF-05).
+    /// Invalida todas las vistas vivas (el proceso browser murió: RNF-05).
     /// Conserva url/título/grupo/favicon de cada tab; las pestañas recrean su
-    /// WebView de forma lazy la próxima vez que se activen.
+    /// vista de forma lazy la próxima vez que se activen.
     pub fn invalidate_all(&mut self) {
         for idx in 0..self.tabs.len() {
             self.drop_webview(idx);
@@ -385,9 +398,8 @@ impl TabManager {
             if i == active || tab.suspended {
                 continue;
             }
-            let Some(wv) = &tab.live else { continue };
-            if now.duration_since(tab.last_active) >= idle {
-                engine::suspend(&wv.core);
+            let Some(vista) = &tab.live else { continue };
+            if now.duration_since(tab.last_active) >= idle && vista.suspender() {
                 tab.suspended = true;
                 n += 1;
             }
@@ -411,8 +423,8 @@ impl TabManager {
     pub fn close(
         &mut self,
         idx: usize,
-        engine: &Engine,
-        bounds: RECT,
+        motor: &dyn Motor,
+        bounds: Zona,
         home: &str,
         adblock: &Arc<Adblock>,
     ) {
@@ -420,12 +432,12 @@ impl TabManager {
             return;
         }
         let tab = self.tabs.remove(idx);
-        if let Some(wv) = tab.live {
-            engine::close_webview(wv);
+        if let Some(vista) = tab.live {
+            vista.cerrar();
         }
         self.gc_groups();
         if self.tabs.is_empty() {
-            self.new_tab(engine, bounds, home, adblock);
+            self.new_tab(motor, bounds, home, adblock);
             return;
         }
         let new_active = if idx <= self.active {
@@ -435,49 +447,32 @@ impl TabManager {
             self.active
         };
         let new_active = new_active.min(self.tabs.len() - 1);
-        self.activate(new_active, engine, bounds, adblock);
+        self.activate(new_active, motor, bounds, adblock);
     }
 
-    /// Crea el controller de TODAS las tabs (para benchmark de RAM multi-tab).
+    /// Crea la vista de TODAS las tabs (para benchmark de RAM multi-tab).
     /// Deja visible solo la activa. Normalmente no se usa: el modo normal es lazy.
-    pub fn load_all(&mut self, engine: &Engine, bounds: RECT, adblock: &Arc<Adblock>) {
+    pub fn load_all(&mut self, motor: &dyn Motor, bounds: Zona, adblock: &Arc<Adblock>) {
         for idx in 0..self.tabs.len() {
-            if self.tabs[idx].live.is_none() {
-                let url = self.tabs[idx].url.clone();
-                let counter = Arc::clone(&self.tabs[idx].blocked);
-                let favicon = Arc::clone(&self.tabs[idx].favicon_png);
-                let private = self.tabs[idx].private;
-                let tab_id = self.tabs[idx].id;
-                if let Ok(wv) = engine.create_webview(
-                    bounds,
-                    &url,
-                    Arc::clone(adblock),
-                    counter,
-                    favicon,
-                    private,
-                    tab_id,
-                ) {
-                    unsafe {
-                        let _ = wv.controller.SetIsVisible(idx == self.active);
-                    }
-                    self.tabs[idx].live = Some(wv);
-                }
+            if self.tabs[idx].live.is_none()
+                && self.load(idx, motor, bounds, adblock)
+                && let Some(vista) = &self.tabs[idx].live
+            {
+                vista.poner_visible(idx == self.active);
             }
         }
     }
 
     /// Lleva la carpeta de descargas vigente a las pestañas ya creadas.
     pub fn update_download_dir(&self, carpeta: &std::path::Path) {
-        for wv in self.tabs.iter().filter_map(|t| t.live.as_ref()) {
-            engine::set_profile_download_dir(&wv.core, carpeta);
+        for vista in self.tabs.iter().filter_map(|t| t.live.as_ref()) {
+            vista.poner_carpeta_descargas(carpeta);
         }
     }
 
-    pub fn set_bounds_active(&self, bounds: RECT) {
-        if let Some(wv) = self.active_tab().and_then(|t| t.live.as_ref()) {
-            unsafe {
-                let _ = wv.controller.SetBounds(bounds);
-            }
+    pub fn set_bounds_active(&self, bounds: Zona) {
+        if let Some(vista) = self.active_tab().and_then(|t| t.live.as_ref()) {
+            vista.poner_zona(bounds);
         }
     }
 
@@ -485,21 +480,19 @@ impl TabManager {
     pub fn set_rasterization_scale(&self, scale: f64) {
         for tab in &self.tabs {
             if !tab.suspended
-                && let Some(wv) = &tab.live
+                && let Some(vista) = &tab.live
             {
-                engine::set_rasterization_scale(&wv.controller, scale);
+                vista.poner_escala(scale);
             }
         }
     }
 
-    /// Muestra/oculta el WebView activo. Se usa para ocultarlo mientras hay un
-    /// popup de egui (menú, tooltip) abierto: al ser ventana nativa, el WebView
+    /// Muestra/oculta la vista activa. Se usa para ocultarlo mientras hay un
+    /// popup de egui (menú, tooltip) abierto: al ser ventana nativa, la vista
     /// tapa cualquier overlay de egui que caiga sobre la página.
     pub fn set_active_visible(&self, visible: bool) {
-        if let Some(wv) = self.active_tab().and_then(|t| t.live.as_ref()) {
-            unsafe {
-                let _ = wv.controller.SetIsVisible(visible);
-            }
+        if let Some(vista) = self.active_tab().and_then(|t| t.live.as_ref()) {
+            vista.poner_visible(visible);
         }
     }
 
@@ -507,31 +500,33 @@ impl TabManager {
     /// Las dormidas se despiertan (volverán a suspenderse solas).
     pub fn update_internal_pages(&mut self, search_template: &str, idioma: Idioma) {
         for tab in &mut self.tabs {
-            if tab.url != engine::NEWTAB_URL && tab.url != engine::PRIVATE_NEWTAB_URL {
+            if tab.url != motor::NEWTAB_URL && tab.url != motor::PRIVATE_NEWTAB_URL {
                 continue;
             }
-            let Some(wv) = &tab.live else { continue };
+            let Some(vista) = &tab.live else { continue };
             if tab.suspended {
-                engine::resume(&wv.core);
+                vista.reanudar();
                 tab.suspended = false;
                 tab.last_active = Instant::now();
             }
-            engine::update_page_search(&wv.core, search_template);
-            let privada = tab.url == engine::PRIVATE_NEWTAB_URL;
-            engine::update_page_language(&wv.core, privada, idioma);
+            vista.actualizar_buscador(search_template);
+            let privada = tab.url == motor::PRIVATE_NEWTAB_URL;
+            vista.actualizar_idioma(privada, idioma);
         }
     }
 
-    /// Sincroniza url/título de la tab activa desde el engine.
+    /// Sincroniza url/título de la tab activa desde su vista.
     pub fn sync_active(&mut self) -> SyncOutcome {
         let mut outcome = SyncOutcome::default();
         let idx = self.active;
         let Some(tab) = self.tabs.get_mut(idx) else {
             return outcome;
         };
-        let Some(wv) = &tab.live else { return outcome };
-        let url = engine::source_url(&wv.core);
-        let title = engine::document_title(&wv.core);
+        let Some(vista) = &tab.live else {
+            return outcome;
+        };
+        let url = vista.url();
+        let title = vista.titulo();
         // La nueva pestaña se pinta con NavigateToString → Source == "about:blank";
         // no sobrescribir la url interna (ascua://newtab) con eso.
         if !url.is_empty() && url != "about:blank" && url != tab.url {
@@ -595,6 +590,7 @@ impl TabManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motor::falso::MotorFalso;
 
     /// Gestor con `n` pestañas sin WebView (estado lazy).
     fn gestor(n: usize) -> TabManager {
@@ -821,9 +817,9 @@ mod tests {
 
     #[test]
     fn el_titulo_de_las_paginas_internas_sigue_al_idioma() {
-        let guardada = Tab::restored(engine::NEWTAB_URL, "Nueva pestaña");
+        let guardada = Tab::restored(motor::NEWTAB_URL, "Nueva pestaña");
         assert_eq!(guardada.titulo_visible(Idioma::En), "New tab");
-        let privada = Tab::restored(engine::PRIVATE_NEWTAB_URL, "");
+        let privada = Tab::restored(motor::PRIVATE_NEWTAB_URL, "");
         assert_eq!(privada.titulo_visible(Idioma::Es), "Navegación privada");
         assert_eq!(privada.titulo_visible(Idioma::En), "Private browsing");
         let web = Tab::restored("https://a.es/", "Nueva pestaña");
@@ -831,6 +827,67 @@ mod tests {
         let sin_titulo = Tab::restored("https://a.es/", " ");
         assert_eq!(sin_titulo.titulo_visible(Idioma::En), "https://a.es/");
         assert_eq!(Tab::restored("", "").titulo_visible(Idioma::En), "New tab");
+    }
+
+    #[test]
+    fn activar_crea_la_vista_una_vez_y_solo_deja_visible_la_activa() {
+        let (motor, ab) = (MotorFalso::default(), Adblock::sin_listas());
+        let mut m = gestor(2);
+        let (a, b) = (m.tabs[0].id, m.tabs[1].id);
+        m.activate(0, &motor, Zona::default(), &ab);
+        m.activate(1, &motor, Zona::default(), &ab);
+        m.activate(0, &motor, Zona::default(), &ab);
+        assert_eq!(m.tabs[0].motor, TipoMotor::Servo);
+        assert_eq!(
+            *motor.registro.borrow(),
+            [
+                format!("{a}:crear https://0.com"),
+                format!("{a}:ver"),
+                format!("{b}:crear https://1.com"),
+                format!("{a}:ocultar"),
+                format!("{b}:ver"),
+                format!("{a}:ver"),
+                format!("{b}:ocultar"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sin_suspension_la_pestana_no_se_marca_dormida() {
+        let ab = Adblock::sin_listas();
+        for suspende in [false, true] {
+            let motor = MotorFalso {
+                suspende,
+                ..Default::default()
+            };
+            let mut m = gestor(2);
+            m.load_all(&motor, Zona::default(), &ab);
+            m.suspend_tab(1);
+            assert_eq!(m.tabs[1].suspended, suspende);
+            m.resume_tab(1);
+            assert_eq!(m.tick_suspend(Duration::ZERO), usize::from(suspende));
+        }
+    }
+
+    #[test]
+    fn un_motor_sin_pestanas_privadas_no_crea_la_vista() {
+        let (motor, ab) = (MotorFalso::default(), Adblock::sin_listas());
+        let mut m = gestor(1);
+        m.new_private_tab(&motor, Zona::default(), &ab);
+        assert!(m.tabs[1].private);
+        assert!(m.tabs[1].live.is_none());
+        assert!(motor.registro.borrow().is_empty());
+    }
+
+    #[test]
+    fn cerrar_una_pestana_cierra_su_vista() {
+        let (motor, ab) = (MotorFalso::default(), Adblock::sin_listas());
+        let mut m = gestor(2);
+        let a = m.tabs[0].id;
+        m.load_all(&motor, Zona::default(), &ab);
+        motor.registro.borrow_mut().clear();
+        m.close(0, &motor, Zona::default(), motor::NEWTAB_URL, &ab);
+        assert_eq!(motor.registro.borrow()[0], format!("{a}:cerrar"));
     }
 
     #[test]

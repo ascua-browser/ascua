@@ -259,7 +259,7 @@ textos! {
     AvisoEnPrivada,
     AvisoEnNormal,
     NoSeMuestraAviso,
-    // Páginas internas. `**así**` marca negrita (ver engine.rs).
+    // Páginas internas. `**así**` marca negrita (ver motor/paginas.rs).
     PaginaPista,
     PaginaIr,
     PrivadaPista,

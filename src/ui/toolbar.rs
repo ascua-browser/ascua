@@ -6,7 +6,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
-use crate::engine;
 use crate::i18n::{self, Texto, t};
 use crate::memoria;
 use crate::ui::theme::{
@@ -27,7 +26,11 @@ impl AscuaApp {
     /// Prompt de permiso (ubicación, cámara, micro, notificaciones): barra en el
     /// flujo bajo la toolbar, nunca tapada por el WebView.
     pub(crate) fn draw_permission_prompt(&mut self, ui: &mut egui::Ui) {
-        let pending = engine::pending_permissions();
+        let pending = self
+            .motor
+            .as_ref()
+            .map(|m| m.permisos_pendientes())
+            .unwrap_or_default();
         let Some(req) = pending.first() else {
             return;
         };
@@ -40,17 +43,21 @@ impl AscuaApp {
                     ui.label(
                         egui::RichText::new(i18n::pregunta_permiso(
                             i18n::idioma(),
-                            &req.origin,
+                            &req.origen,
                             req.permiso,
                         ))
                         .size(14.0),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(t(Texto::Bloquear)).clicked() {
-                            engine::resolve_permission(req.id, false, self.perm_remember);
+                        if ui.button(t(Texto::Bloquear)).clicked()
+                            && let Some(motor) = &self.motor
+                        {
+                            motor.resolver_permiso(req.id, false, self.perm_remember);
                         }
-                        if ui.button(t(Texto::Permitir)).clicked() {
-                            engine::resolve_permission(req.id, true, self.perm_remember);
+                        if ui.button(t(Texto::Permitir)).clicked()
+                            && let Some(motor) = &self.motor
+                        {
+                            motor.resolver_permiso(req.id, true, self.perm_remember);
                         }
                         ui.checkbox(&mut self.perm_remember, t(Texto::Recordar));
                     });
