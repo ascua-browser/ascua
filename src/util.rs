@@ -6,11 +6,11 @@ use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use crate::adblock;
-use crate::engine;
+use crate::motor;
 
 /// Lo que se muestra en la barra para una URL de tab (vacío en la nueva pestaña).
 pub(crate) fn display_url(url: &str) -> String {
-    if url == engine::NEWTAB_URL || url == engine::PRIVATE_NEWTAB_URL {
+    if url == motor::NEWTAB_URL || url == motor::PRIVATE_NEWTAB_URL {
         String::new()
     } else {
         url.to_owned()
@@ -492,8 +492,8 @@ mod tests {
 
     #[test]
     fn display_url_oculta_las_paginas_de_nueva_pestana() {
-        assert_eq!(display_url(engine::NEWTAB_URL), "");
-        assert_eq!(display_url(engine::PRIVATE_NEWTAB_URL), "");
+        assert_eq!(display_url(motor::NEWTAB_URL), "");
+        assert_eq!(display_url(motor::PRIVATE_NEWTAB_URL), "");
         assert_eq!(display_url("https://example.com/"), "https://example.com/");
         assert_eq!(display_url(""), "");
     }

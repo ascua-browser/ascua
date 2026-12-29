@@ -1,5 +1,5 @@
 //! Descargas: modelo, estado de la lista y reglas puras (nombres, tamaños,
-//! textos, extensiones peligrosas). Sin COM ni egui: el motor (engine.rs) emite
+//! textos, extensiones peligrosas). Sin COM ni egui: el motor (motor/) emite
 //! `EventoDescarga` y la interfaz (ui/downloads.rs) pinta `Descargas`.
 
 use std::path::{Path, PathBuf};

@@ -8,9 +8,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
-use crate::engine;
 use crate::fuzzy::{fuzzy_score, fuzzy_score_strict};
 use crate::i18n::{self, Idioma, Texto, t};
+use crate::motor;
 use crate::storage::Storage;
 use crate::tabs::Tab;
 use crate::ui::theme::{
@@ -254,7 +254,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
         .enumerate()
         .filter(|(i, t)| !t.private || *i == fuentes.activa)
         .filter_map(|(i, t)| {
-            let interna = t.url == engine::NEWTAB_URL || t.url == engine::PRIVATE_NEWTAB_URL;
+            let interna = t.url == motor::NEWTAB_URL || t.url == motor::PRIVATE_NEWTAB_URL;
             let host = if interna {
                 String::new()
             } else {
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn comandos_de_pagina_solo_en_paginas_web() {
-        let tabs = vec![pestana(engine::NEWTAB_URL, "", false)];
+        let tabs = vec![pestana(motor::NEWTAB_URL, "", false)];
         let lista = filas("", &tabs, None);
         for orden in [
             Orden::AlternarMarcador,

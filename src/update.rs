@@ -203,7 +203,7 @@ fn bucle(gestor: &UpdateManager, compartido: &Compartido, peticiones: &Receiver<
         if compartido.activo.load(Ordering::Relaxed)
             && let Err(e) = comprobar(gestor, compartido)
         {
-            crate::engine::log(&format!("actualizador: {e}"));
+            crate::diagnostico::log(&format!("actualizador: {e}"));
             compartido.pasar_a(Estado::Error(e.to_string()));
         }
     }

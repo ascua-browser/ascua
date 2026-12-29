@@ -1,8 +1,8 @@
 use eframe::egui;
 
 use crate::app::{Action, AscuaApp};
-use crate::engine;
 use crate::i18n::{self, Texto, t};
+use crate::motor::PermisoRecordado;
 use crate::storage;
 use crate::ui::palette::ANCHO_PALETA;
 use crate::ui::theme::{
@@ -126,13 +126,22 @@ impl AscuaApp {
         // Permisos del sitio.
         ui.label(egui::RichText::new(t(Texto::Permisos)).strong().size(15.0));
         ui.add_space(4.0);
-        let perms = engine::remembered_for(&host);
+        let perms = self
+            .motor
+            .as_ref()
+            .map(|m| m.permisos_recordados(&host))
+            .unwrap_or_default();
         if perms.is_empty() {
             ui.weak(t(Texto::SinPermisos));
         } else {
-            for (kind, allow) in &perms {
+            for PermisoRecordado {
+                clave,
+                permiso,
+                permitido: allow,
+            } in &perms
+            {
                 ui.horizontal(|ui| {
-                    let nombre = t(engine::permiso_de(*kind).nombre());
+                    let nombre = t(permiso.nombre());
                     ui.label(egui::RichText::new(nombre).size(14.0));
                     let state = t(if *allow {
                         Texto::Permitido
@@ -146,16 +155,20 @@ impl AscuaApp {
                     };
                     ui.label(egui::RichText::new(state).color(col).size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(t(Texto::Restablecer)).clicked() {
-                            engine::forget_permission(&host, *kind);
+                        if ui.small_button(t(Texto::Restablecer)).clicked()
+                            && let Some(motor) = &self.motor
+                        {
+                            motor.olvidar_permiso(&host, *clave);
                         }
                         let (lbl, to) = if *allow {
                             (t(Texto::Bloquear), false)
                         } else {
                             (t(Texto::Permitir), true)
                         };
-                        if ui.small_button(lbl).clicked() {
-                            engine::set_remembered(&host, *kind, to);
+                        if ui.small_button(lbl).clicked()
+                            && let Some(motor) = &self.motor
+                        {
+                            motor.recordar_permiso(&host, *clave, to);
                         }
                     });
                 });
@@ -177,13 +190,9 @@ impl AscuaApp {
             if ui
                 .button(format!("🗑  {}", t(Texto::BorrarCookies)))
                 .clicked()
-                && let Some(core) = self
-                    .tabs
-                    .active_tab()
-                    .and_then(|t| t.live.as_ref())
-                    .map(|wv| wv.core.clone())
+                && let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref())
             {
-                engine::clear_site_cookies(&core, &url);
+                vista.borrar_cookies(&url);
             }
             ui.add_space(4.0);
             ui.weak(t(Texto::SeEliminaranCookies));

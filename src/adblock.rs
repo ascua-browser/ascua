@@ -1,6 +1,6 @@
 //! Adblock nativo: el engine adblock-rust de Brave + listas EasyList/EasyPrivacy
 //! cacheadas en %APPDATA%/ascua/filters. Módulo engine-agnóstico: la capa COM
-//! (engine.rs) le pregunta should_block por cada request de red.
+//! (motor/webview2.rs) le pregunta should_block por cada request de red.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -113,6 +113,12 @@ impl Adblock {
     /// Ya se ha intentado cargar y no hay ninguna lista con la que bloquear.
     pub fn without_any_list(&self) -> bool {
         !self.loading.load(Ordering::Acquire) && !self.is_ready()
+    }
+
+    /// Sin listas ni hilo de carga, para probar lo que necesita un `Adblock`.
+    #[cfg(test)]
+    pub(crate) fn sin_listas() -> Arc<Self> {
+        Arc::new(Self::without_lists(HashSet::new()))
     }
 
     /// Estado inicial sin engine: no toca disco ni red.

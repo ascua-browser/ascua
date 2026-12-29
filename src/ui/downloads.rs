@@ -7,8 +7,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::app::AscuaApp;
 use crate::downloads::{Descarga, Estado, es_peligroso, linea_estado};
-use crate::engine;
 use crate::i18n::{self, Texto, t};
+use crate::motor::AvisoSeguridad;
 use crate::shell;
 use crate::ui::theme::{BORDER, BRAND_HOT, BRAND_PRIMARY, SURFACE_RAISED, TEXT_SOFT};
 use crate::util::short_host;
@@ -83,19 +83,25 @@ impl AscuaApp {
         let storage = self.storage.as_ref();
         match orden {
             Orden::Pausar => {
-                if motor.is_some_and(engine::pause_download) {
+                if motor
+                    .is_some_and(|id| self.motor.as_ref().is_some_and(|m| m.pausar_descarga(id)))
+                {
                     self.descargas.marcar(clave, Estado::Pausada, storage);
                 }
             }
             Orden::Reanudar => {
-                if motor.is_some_and(engine::resume_download) {
+                if motor
+                    .is_some_and(|id| self.motor.as_ref().is_some_and(|m| m.reanudar_descarga(id)))
+                {
                     self.descargas.marcar(clave, Estado::EnCurso, storage);
                 } else {
                     self.set_notice(t(Texto::NoSeReanuda));
                 }
             }
             Orden::Cancelar => {
-                if motor.is_some_and(engine::cancel_download) {
+                if motor
+                    .is_some_and(|id| self.motor.as_ref().is_some_and(|m| m.cancelar_descarga(id)))
+                {
                     self.descargas.marcar(clave, Estado::Cancelada, storage);
                 }
             }
@@ -120,7 +126,7 @@ impl AscuaApp {
 
 impl AscuaApp {
     fn ver_aviso(&mut self, clave: u64, motor: Option<u64>, privada: bool) {
-        // El diálogo es del WebView: hay que volver a la página.
+        // El diálogo es de la vista: hay que volver a la página.
         self.show_downloads = false;
         let Some(tab) = self.tabs.active_tab() else {
             return;
@@ -138,11 +144,11 @@ impl AscuaApp {
             .live
             .as_ref()
             .zip(motor)
-            .and_then(|(wv, id)| engine::show_security_prompt(&wv.core, id));
+            .and_then(|(vista, id)| vista.mostrar_aviso_descarga(id));
         match hecho {
             // La repetida entra como descarga nueva: sobra la fila anterior.
-            Some(engine::Aviso::Repetida) => self.descargas.quitar(clave, self.storage.as_ref()),
-            Some(engine::Aviso::Abierto) => {}
+            Some(AvisoSeguridad::Repetida) => self.descargas.quitar(clave, self.storage.as_ref()),
+            Some(AvisoSeguridad::Abierto) => {}
             None => self.set_notice(t(Texto::NoSeMuestraAviso)),
         }
     }

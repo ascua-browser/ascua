@@ -5,11 +5,12 @@
 
 mod adblock;
 mod app;
+mod diagnostico;
 mod downloads;
-mod engine;
 mod fuzzy;
 mod i18n;
 mod memoria;
+mod motor;
 mod registro;
 mod settings;
 mod shell;
