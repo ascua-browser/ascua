@@ -21,6 +21,13 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Panel de información del sitio
 - Popups y `window.open` se abren como pestañas nuevas, no ventanas aparte
 - Recuperación ante crash del renderer (y recreación del engine si muere el browser process)
+- Pestañas en la barra de título
+- Paleta de comandos (Ctrl+K)
+- Descargas con panel propio
+- Página de ajustes, con buscador configurable (DuckDuckGo por defecto; Google, Bing, Brave, Startpage o una URL propia)
+- Interfaz en español e inglés
+- El menú muestra la memoria que usa Ascua
+- Instalador y actualizaciones automáticas
 
 ### RAM
 
@@ -47,6 +54,9 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | Ctrl+D | Nuevo marcador |
 | Ctrl+Shift+B | Panel de marcadores |
 | Ctrl+Shift+N | Nueva pestaña de incógnito |
+| Ctrl+K / Ctrl+Shift+P | Paleta de comandos |
+| Ctrl+J | Descargas |
+| Ctrl+, | Ajustes |
 | Ctrl+R / F5 | Recargar |
 | Alt+← / Alt+→ | Atrás / adelante |
 
@@ -60,13 +70,14 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | `ASCUA_RENDERER_LIMIT` | 4 | Límite de procesos renderer (`--renderer-process-limit`) |
 | `ASCUA_LOAD_ALL` | — | Modo benchmark: carga todas las pestañas sin lazy |
 | `ASCUA_NO_UPDATE` | — | Con `1`, no busca ni instala actualizaciones |
+| `ASCUA_LANG` | — | Idioma de la interfaz: `es` o `en` |
+| `ASCUA_DATA_DIR` | `%APPDATA%\ascua` | Carpeta de datos alternativa (perfil de pruebas) |
+| `ASCUA_NATIVE_TITLEBAR` | — | Con `1`, usa la barra de título de Windows |
 
 ### Pendiente
 
-- Descargas con UI
 - Zoom por sitio
 - Tema claro
-- Buscador configurable
 - Páginas de error propias
 
 ## Instalación y actualizaciones
@@ -76,6 +87,38 @@ Descarga el instalador (`AscuaBrowser-win-Setup.exe`) de [los lanzamientos](http
 Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque.
 
 Para desactivarlo: Ajustes → Actualizaciones, o la variable de entorno `ASCUA_NO_UPDATE=1`. Con el ajuste apagado no se consulta nada, pero una versión que ya estuviera descargada se instala en el siguiente arranque; `ASCUA_NO_UPDATE=1` también lo impide. Compilado desde el código (`cargo run`) no hay actualizaciones.
+
+## Desinstalación
+
+En Windows: Configuración → Aplicaciones → Aplicaciones instaladas → **Ascua** → Desinstalar. El desinstalador cierra Ascua si está abierto y quita el programa (`%LocalAppData%\AscuaBrowser`), sus accesos directos y su entrada en la lista de aplicaciones.
+
+**No borra tus datos.** Se conservan:
+
+- `%APPDATA%\ascua`: historial, marcadores, sesión, ajustes, cookies, caché, listas de bloqueo y registros.
+- Los archivos que hayas descargado.
+- El registro del instalador, en `%LocalAppData%\velopack`.
+
+Para borrar tus datos, con Ascua cerrado, pega `%APPDATA%` en la barra de direcciones del Explorador de archivos y elimina la carpeta `ascua`. El registro del instalador es `%LocalAppData%\velopack\velopack_AscuaBrowser.log`.
+
+Si usas la versión portable (`AscuaBrowser-win-Portable.zip`), no hay desinstalador: borra la carpeta donde la descomprimiste y, si quieres, `%APPDATA%\ascua`.
+
+## Privacidad
+
+Ascua no tiene telemetría ni analítica. Por su cuenta consulta GitHub para actualizarse (se puede desactivar) y descarga las listas de bloqueo (por ahora no se puede desactivar). WebView2, el componente de Microsoft que pinta las páginas, tiene además su propio comportamiento de red. Los detalles están en la [política de privacidad](PRIVACY.es.md) ([in English](PRIVACY.md)).
+
+## Code signing policy
+
+Los binarios publicados **todavía no están firmados**, por eso Windows SmartScreen puede avisar al abrirlos. Se va a solicitar la firma de código gratuita para proyectos de código abierto a [SignPath Foundation](https://signpath.org/); aún no está concedida.
+
+Roles del proyecto:
+
+| Rol | Quién |
+|---|---|
+| Autor | El mantenedor del repositorio |
+| Revisor | El mantenedor del repositorio |
+| Aprobador de cada firma | El mantenedor del repositorio |
+
+Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Política de privacidad: [PRIVACY.es.md](PRIVACY.es.md) ([in English](PRIVACY.md)).
 
 ## Compilar
 

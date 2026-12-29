@@ -1,0 +1,76 @@
+# Ascua privacy policy
+
+*[Leer en español](PRIVACY.es.md)*
+
+This document describes Ascua 0.1.2, the Windows browser published at <https://github.com/ascua-browser/ascua>.
+
+Ascua has **no telemetry, no analytics and no crash reporting of its own**, has no user accounts and does not sync your data anywhere. The project runs no servers. Like any browser it uses the network for the pages you visit, and it also makes a few connections on its own, listed below.
+
+Ascua is built on Microsoft's WebView2 runtime, which has its own network behavior (see [Microsoft WebView2](#microsoft-webview2)).
+
+## Connections Ascua makes on its own
+
+### 1. Update check and download
+
+| | |
+|---|---|
+| Destination | GitHub: `api.github.com` (release list of `ascua-browser/ascua`) and the release files hosted on GitHub |
+| Purpose | Find out whether there is a newer version and download it |
+| When | About 30 seconds after startup, then every 24 hours, and when you ask for a check in Settings. Only in copies installed or unpacked from a release, not in builds run from source |
+| What is sent | An ordinary HTTPS request. Ascua adds no identifier. As with any connection, GitHub sees your IP address and the standard request headers |
+| How to turn it off | Settings → turn off "Check for and install updates automatically", or set the environment variable `ASCUA_NO_UPDATE=1` |
+
+With the setting off nothing is checked, but a version that had already been downloaded is still installed at the next startup. `ASCUA_NO_UPDATE=1` prevents that too.
+
+### 2. Ad and tracker blocking lists
+
+| | |
+|---|---|
+| Destinations | `https://easylist.to/easylist/easylist.txt`<br>`https://easylist.to/easylist/easyprivacy.txt`<br>`https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt`<br>`https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json` |
+| Purpose | Keep the built-in blocker's rules and scripts up to date |
+| When | At startup, if any of these files is missing or more than 7 days old |
+| What is sent | An ordinary HTTPS download, through the Windows system proxy if one is configured. Ascua adds no identifier and nothing about your browsing. The server sees your IP address and the standard request headers |
+| How to turn it off | **There is currently no setting to turn this off.** Turning off blocking for a site does not stop the download |
+
+### 3. Searches
+
+Text typed in the address bar, the command palette or the new tab page that is not an address is sent to your search engine when you confirm it. The default is DuckDuckGo; you can choose Google, Bing, Brave, Startpage or your own URL in Settings. Address bar suggestions come from your local history: nothing is sent while you type. The search provider's privacy policy applies.
+
+### Everything else
+
+Other traffic comes from what you do: the pages you open (including their icons and other resources) and the files you download. The shortcuts on the new tab page (GitHub, YouTube, Claude, Reddit) connect only if you click them.
+
+## Data stored on your computer
+
+Everything is kept in `%APPDATA%\ascua` (or in the folder named by `ASCUA_DATA_DIR`, if you set it):
+
+| Item | Contents |
+|---|---|
+| `ascua.db` | Open tabs and tab groups, history, bookmarks, settings, sites where you turned blocking off, and the download list |
+| `webview2-data\` | The WebView2 profile: cookies, cache, site storage and the other data the runtime keeps |
+| `filters\` | The downloaded blocking lists |
+| `logs\` | Diagnostic logs. **They contain web addresses**: addresses of blocked requests (shortened) and of pages that try to open new windows, **including those from private tabs**. They are not sent anywhere and are not rotated or deleted automatically |
+
+Outside that folder:
+
+- Downloaded files go to your Downloads folder or the one you choose in Settings.
+- The installed program, and the update packages it downloads, live in `%LocalAppData%\AscuaBrowser`.
+- The installer and updater (Velopack) writes its log under `%LocalAppData%\velopack`.
+
+**Private tabs** use WebView2's InPrivate mode: they are not added to history, the saved session or the download list, and their cookies and cache are not kept. They are **not** excluded from the diagnostic logs described above. Bookmarks you add and files you download from a private tab are kept. Private browsing does not hide you from your network, your internet provider or the sites you visit.
+
+### Deleting your data
+
+You can delete cookies for a single site from the site information panel, remove bookmarks and clear the download list from the app. Ascua does not yet have a button to clear history or logs: to remove everything, close Ascua and delete `%APPDATA%\ascua`. See also [how to uninstall](README.md#desinstalación).
+
+## Microsoft WebView2
+
+Pages are rendered by the WebView2 runtime, a Microsoft component installed on your system. It behaves on the network in its own ways, for example through Microsoft Defender SmartScreen, and Ascua does not control what it sends to Microsoft. Ascua starts WebView2 with options aimed only at memory use and does not turn SmartScreen or other Microsoft services off or on. See Microsoft's [Data and privacy in WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy).
+
+## Third parties
+
+GitHub, EasyList, the search engine you choose, the sites you visit and Microsoft handle the requests they receive under their own policies. GitHub's is the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+## Changes and questions
+
+Changes to this policy are recorded in the repository history. Questions can be raised as an [issue](https://github.com/ascua-browser/ascua/issues), which is public.
