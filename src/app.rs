@@ -443,6 +443,8 @@ impl AscuaApp {
         };
         if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
             self.tabs.activate(inicial, motor.as_ref(), bounds, ab);
+            // La activa restaurada puede caer fuera de la fila: llevarla a la vista.
+            self.scroll_to_active = true;
             // Modo benchmark: cargar todas las pestañas (medir RAM multi-tab real).
             if std::env::var("ASCUA_LOAD_ALL").is_ok() {
                 self.tabs.load_all(motor.as_ref(), bounds, ab);

@@ -100,6 +100,8 @@ impl AscuaApp {
                 .min_scrolled_width(0.0)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
+                    // Con la fila llena, la rueda (vertical) la desplaza.
+                    ui.style_mut().always_scroll_the_only_direction = true;
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
@@ -182,10 +184,11 @@ impl AscuaApp {
                                                 .fit_to_exact_size(egui::vec2(15.0, 15.0)),
                                         );
                                     }
+                                    // Ancho natural (la etiqueta ya viene recortada):
+                                    // truncar al hueco restante dejaba la última
+                                    // pestaña sin sitio para su ✕.
                                     let lbl = ui.add(
-                                        egui::Label::new(text)
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
+                                        egui::Label::new(text).extend().sense(egui::Sense::click()),
                                     );
                                     let x = ui.add(
                                         egui::Button::new(
