@@ -36,9 +36,11 @@ fn main() -> eframe::Result {
     // SAFETY: principio de `main`, todavía no se ha creado ningún hilo.
     let saneado = unsafe { entorno::sanear() };
     // Lo primero después: atiende las llamadas del instalador (puede terminar el
-    // proceso) y aplica una actualización ya descargada (lo reinicia).
+    // proceso) y aplica una actualización ya descargada (lo reinicia), salvo que
+    // el ajuste o el entorno tengan las actualizaciones apagadas.
+    let aplicar = settings::EnvOverrides::read().auto_update_guardado(&storage::data_dir());
     VelopackApp::build()
-        .set_auto_apply_on_startup(!settings::EnvOverrides::read().sin_actualizaciones())
+        .set_auto_apply_on_startup(aplicar)
         .run();
     // Hasta leer los ajustes: ASCUA_LANG y, si no, el idioma de Windows.
     i18n::fijar(

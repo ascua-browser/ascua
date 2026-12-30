@@ -1,7 +1,7 @@
 //! Único módulo que toca SQLite (regla de Arquitectura.md).
 //! Por ahora: sesión (session_tabs). Historial y bookmarks vienen después.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 use crate::tabs::TabGroup;
 
@@ -135,6 +135,25 @@ pub fn normalize_legacy_url(url: String) -> String {
     }
 }
 
+/// Ruta de Windows como URI `file:`, con lo que no es seguro escapado.
+fn uri_de_archivo(ruta: &str) -> String {
+    let ruta = ruta.replace('\\', "/");
+    // Una ruta de red ya empieza por `//`; a las demás se les pone la raíz.
+    let mut uri = String::from(if ruta.starts_with("//") {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for byte in ruta.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/:-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
 pub struct Storage {
     conn: Connection,
 }
@@ -146,6 +165,32 @@ impl Storage {
         let conn = Connection::open(format!("{dir}\\ascua.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::from_connection(conn)
+    }
+
+    /// Abre la base de datos de `dir` solo para leer, sin crear nada: sirve antes
+    /// de la migración. `None` si no existe, si quedan archivos `kaze.db*` sin
+    /// migrar (un `ascua.db-wal` nuevo les impediría tomar su nombre) o si no se
+    /// puede abrir.
+    pub fn solo_lectura(dir: &str) -> Option<Self> {
+        let dir = std::path::Path::new(dir);
+        let base = dir.join("ascua.db");
+        let sin_migrar = ["", "-wal", "-shm"]
+            .iter()
+            .any(|s| dir.join(format!("kaze.db{s}")).exists());
+        if sin_migrar || !base.is_file() {
+            return None;
+        }
+        // Sin WAL la base está completa y nadie la escribe: como `immutable`,
+        // SQLite no crea los archivos auxiliares.
+        let modo = if dir.join("ascua.db-wal").exists() {
+            "mode=ro"
+        } else {
+            "immutable=1"
+        };
+        let uri = format!("{}?{modo}", uri_de_archivo(base.to_str()?));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(uri, flags).ok()?;
+        Some(Self { conn })
     }
 
     /// Crea el esquema (si falta) sobre una conexión ya abierta.
@@ -1212,5 +1257,90 @@ mod tests {
         assert_eq!(parse_hex_color("zzzzzz"), [0, 0, 0]);
         assert_eq!(parse_hex_color("ffzz10"), [0xff, 0, 0x10]);
         assert_eq!(parse_hex_color("ééé"), [0, 0, 0]);
+    }
+
+    fn carpeta_vacia(nombre: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ascua-ro-{}-{nombre}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn archivos(dir: &std::path::Path) -> Vec<String> {
+        let mut nombres: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        nombres.sort();
+        nombres
+    }
+
+    /// Base como la de la aplicación (en WAL) con las actualizaciones apagadas.
+    fn base_apagada(dir: &std::path::Path) -> Storage {
+        let conn = Connection::open(dir.join("ascua.db")).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let storage = Storage::from_connection(conn).unwrap();
+        storage.set_setting("auto_update", "false").unwrap();
+        storage
+    }
+
+    #[test]
+    fn solo_lectura_no_crea_nada() {
+        // Con caracteres que en una URI hay que escapar.
+        let dir = carpeta_vacia("nada #1 100% ñ");
+        let ruta = dir.to_str().unwrap();
+        let ausente = dir.join("no-existe");
+        assert!(Storage::solo_lectura(ausente.to_str().unwrap()).is_none());
+        assert!(!ausente.exists());
+        assert!(Storage::solo_lectura(ruta).is_none());
+        assert!(archivos(&dir).is_empty());
+        // Cerrada del todo: se lee sin que aparezcan `-wal` ni `-shm`.
+        drop(base_apagada(&dir));
+        assert_eq!(archivos(&dir), ["ascua.db"]);
+        let lectura = Storage::solo_lectura(ruta).unwrap();
+        assert_eq!(lectura.get_setting("auto_update").as_deref(), Some("false"));
+        assert!(lectura.set_setting("auto_update", "true").is_err());
+        drop(lectura);
+        assert_eq!(archivos(&dir), ["ascua.db"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn solo_lectura_ve_lo_que_sigue_en_el_wal() {
+        let dir = carpeta_vacia("wal");
+        let abierta = base_apagada(&dir);
+        let lectura = Storage::solo_lectura(dir.to_str().unwrap()).unwrap();
+        assert_eq!(lectura.get_setting("auto_update").as_deref(), Some("false"));
+        drop((lectura, abierta));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn solo_lectura_no_toca_una_migracion_a_medias() {
+        let dir = carpeta_vacia("a-medias");
+        drop(base_apagada(&dir));
+        std::fs::write(dir.join("kaze.db-wal"), b"x").unwrap();
+        assert!(Storage::solo_lectura(dir.to_str().unwrap()).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn el_ajuste_guardado_decide_si_se_aplica_al_arrancar() {
+        use crate::settings::EnvOverrides;
+        let dir = carpeta_vacia("ajuste");
+        let ruta = dir.to_str().unwrap();
+        let sin = EnvOverrides::default();
+        // Sin base de datos, el defecto: encendido.
+        assert!(sin.auto_update_guardado(ruta));
+        drop(base_apagada(&dir));
+        assert!(!sin.auto_update_guardado(ruta));
+        let apagado = EnvOverrides {
+            auto_update: Some(false),
+            ..EnvOverrides::default()
+        };
+        std::fs::write(dir.join("ascua.db"), b"esto no es una base de datos").unwrap();
+        assert!(sin.auto_update_guardado(ruta), "ilegible = defecto");
+        assert!(!apagado.auto_update_guardado(ruta));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

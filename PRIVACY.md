@@ -20,7 +20,7 @@ Ascua is built on Microsoft's WebView2 runtime, which has its own network behavi
 | What is sent | An ordinary HTTPS request. Ascua adds no identifier. As with any connection, GitHub sees your IP address and the standard request headers |
 | How to turn it off | Settings → turn off "Check for and install updates automatically", or set the environment variable `ASCUA_NO_UPDATE=1` |
 
-With the setting off nothing is checked, but a version that had already been downloaded is still installed at the next startup. `ASCUA_NO_UPDATE=1` prevents that too.
+With the setting off nothing is checked, and a version that had already been downloaded is not installed on its own at startup: only if you ask for it with "restart to update".
 
 ### 2. Ad and tracker blocking lists
 

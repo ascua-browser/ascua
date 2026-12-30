@@ -20,7 +20,7 @@ Ascua se apoya en el runtime WebView2 de Microsoft, que tiene su propio comporta
 | Qué se envía | Una petición HTTPS corriente. Ascua no añade ningún identificador. Como en cualquier conexión, GitHub ve tu dirección IP y las cabeceras habituales |
 | Cómo desactivarlo | Ajustes → desactiva "Buscar e instalar actualizaciones automáticamente", o define la variable de entorno `ASCUA_NO_UPDATE=1` |
 
-Con el ajuste apagado no se consulta nada, pero una versión que ya estuviera descargada se instala en el siguiente arranque. `ASCUA_NO_UPDATE=1` también lo impide.
+Con el ajuste apagado no se consulta nada, y una versión que ya estuviera descargada no se instala sola al arrancar: solo si lo pides con «reiniciar para actualizar».
 
 ### 2. Listas de bloqueo de anuncios y rastreadores
 

@@ -384,6 +384,15 @@ impl EnvOverrides {
         )
     }
 
+    /// `auto_update` con lo guardado en `dir`, leído sin crear nada (antes de la
+    /// migración de datos). Lo que no se pueda leer cuenta como el defecto.
+    pub fn auto_update_guardado(&self, dir: &str) -> bool {
+        let ajustes = Storage::solo_lectura(dir)
+            .map(|s| Settings::load(&s))
+            .unwrap_or_default();
+        self.auto_update(&ajustes)
+    }
+
     /// El entorno apaga las actualizaciones.
     pub fn sin_actualizaciones(&self) -> bool {
         self.auto_update == Some(false)
