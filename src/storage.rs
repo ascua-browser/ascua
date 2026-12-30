@@ -18,6 +18,13 @@ pub type SessionTab = (String, String, Option<u32>);
 /// Sesión cargada: pestañas guardadas e índice de la activa.
 pub type SessionData = (Vec<SessionTab>, usize);
 
+/// Deja `%`, `_` y la propia barra como texto literal en un `LIKE ... ESCAPE '\'`.
+fn escapar_like(term: &str) -> String {
+    term.replace('\\', r"\\")
+        .replace('%', r"\%")
+        .replace('_', r"\_")
+}
+
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -410,6 +417,7 @@ impl Storage {
             .ok()
     }
 
+    /// Si la URL ya está marcada no hace nada.
     pub fn add_bookmark(
         &self,
         url: &str,
@@ -417,7 +425,9 @@ impl Storage {
         folder: Option<i64>,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO bookmarks (url, title, folder_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO bookmarks (url, title, folder_id, created_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM bookmarks WHERE url = ?1)",
             params![url, title, folder, now_epoch()],
         )?;
         Ok(())
@@ -512,6 +522,8 @@ impl Storage {
     }
 
     pub fn record_visit(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        // Un título solo con espacios cuenta como vacío.
+        let title = if title.trim().is_empty() { "" } else { title };
         self.conn.execute(
             "INSERT INTO history (url, title, last_visit_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(url) DO UPDATE SET
@@ -539,18 +551,18 @@ impl Storage {
     pub fn autocomplete(&self, term: &str, limit: usize) -> Vec<(String, String)> {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT url, title FROM history
-             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             WHERE url LIKE '%' || ?1 || '%' ESCAPE '\\' OR title LIKE '%' || ?1 || '%' ESCAPE '\\'
              ORDER BY
-                CASE WHEN url LIKE ?1 || '%'
-                       OR url LIKE 'https://' || ?1 || '%'
-                       OR url LIKE 'https://www.' || ?1 || '%'
+                CASE WHEN url LIKE ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://' || ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://www.' || ?1 || '%' ESCAPE '\\'
                      THEN 0 ELSE 1 END,
                 (visit_count * 2) + (last_visit_at / 86400) DESC
              LIMIT ?2",
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![term, limit as i64], |r| {
+        let rows = stmt.query_map(params![escapar_like(term), limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         });
         match rows {
@@ -615,12 +627,12 @@ impl Storage {
         // Con term vacío el LIKE '%%' matchea todo → recientes.
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT url, title FROM history
-             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             WHERE url LIKE '%' || ?1 || '%' ESCAPE '\\' OR title LIKE '%' || ?1 || '%' ESCAPE '\\'
              ORDER BY last_visit_at DESC LIMIT ?2",
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![term, limit as i64], |r| {
+        let rows = stmt.query_map(params![escapar_like(term), limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         });
         match rows {
@@ -945,13 +957,12 @@ mod tests {
     }
 
     #[test]
-    fn borrar_por_url_elimina_tambien_los_duplicados() {
+    fn marcar_dos_veces_la_misma_url_no_duplica() {
         let s = db();
-        // Comportamiento actual; ver informe
         s.add_bookmark("https://a.com", "A", None).unwrap();
         s.add_bookmark("https://a.com", "A otra vez", None).unwrap();
         s.add_bookmark("https://b.com", "B", None).unwrap();
-        assert_eq!(s.list_bookmarks().len(), 3);
+        assert_eq!(s.list_bookmarks().len(), 2);
         s.remove_bookmark_by_url("https://a.com").unwrap();
         let lista = s.list_bookmarks();
         assert_eq!(lista.len(), 1);
@@ -1015,12 +1026,11 @@ mod tests {
     }
 
     #[test]
-    fn visita_con_titulo_en_blanco_pisa_el_anterior() {
+    fn visita_con_titulo_en_blanco_no_pisa_el_anterior() {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
-        // Comportamiento actual; ver informe
         s.record_visit("https://a.com", "   ").unwrap();
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "   ")]);
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "A")]);
     }
 
     #[test]
@@ -1114,13 +1124,15 @@ mod tests {
     }
 
     #[test]
-    fn comodines_de_like_no_se_escapan() {
+    fn comodines_de_like_se_buscan_como_texto() {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
-        // Comportamiento actual; ver informe
-        assert_eq!(s.autocomplete("%", 10).len(), 1);
-        assert_eq!(s.autocomplete("_", 10).len(), 1);
-        assert_eq!(s.history_list("a_com", 10).len(), 1);
+        assert!(s.autocomplete("%", 10).is_empty());
+        assert!(s.autocomplete("_", 10).is_empty());
+        assert!(s.history_list("a_com", 10).is_empty());
+        s.record_visit("https://b.com/x_y%20", r"C:\tmp").unwrap();
+        assert_eq!(s.autocomplete("x_y%", 10).len(), 1);
+        assert_eq!(s.history_list(r"C:\tmp", 10).len(), 1);
     }
 
     #[test]

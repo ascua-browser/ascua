@@ -17,6 +17,12 @@ pub(crate) fn display_url(url: &str) -> String {
     }
 }
 
+/// Si la barra debe mostrar la URL de la página. Con el foco puesto solo se
+/// pisa cuando la página cambia y el usuario no ha tocado el texto.
+pub(crate) fn refrescar_barra(foco: bool, texto: &str, anterior: &str, cambio: bool) -> bool {
+    !foco || (cambio && texto == display_url(anterior))
+}
+
 /// Decide si el texto de la barra es una URL o una búsqueda y devuelve la URL
 /// final. None si no hay nada que navegar.
 ///
@@ -496,6 +502,18 @@ mod tests {
         assert_eq!(display_url(motor::PRIVATE_NEWTAB_URL), "");
         assert_eq!(display_url("https://example.com/"), "https://example.com/");
         assert_eq!(display_url(""), "");
+    }
+
+    #[test]
+    fn la_barra_sigue_a_la_pagina_salvo_si_se_esta_editando() {
+        let anterior = "https://a.es/";
+        assert!(refrescar_barra(false, "lo que sea", anterior, false));
+        // Con foco pero sin tocar: sigue al historial.
+        assert!(refrescar_barra(true, anterior, anterior, true));
+        assert!(refrescar_barra(true, "", motor::NEWTAB_URL, true));
+        // Editando, o sin cambio de página: no se pisa.
+        assert!(!refrescar_barra(true, "https://a.es/b", anterior, true));
+        assert!(!refrescar_barra(true, anterior, anterior, false));
     }
 
     #[test]

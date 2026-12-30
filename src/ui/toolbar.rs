@@ -236,12 +236,9 @@ impl AscuaApp {
                 self.hover_hint = t(Texto::Menu).to_owned();
             }
             if r.clicked() {
-                self.show_menu = !self.show_menu;
-                self.paleta.abierta = false;
-                self.show_settings = false;
-                self.show_history = false;
-                self.show_bookmarks = false;
-                self.show_downloads = false;
+                let abrir = !self.show_menu;
+                self.close_overlays();
+                self.show_menu = abrir;
             }
 
             // Icono de seguridad del sitio (candado HTTPS / privado / globo).
@@ -268,13 +265,9 @@ impl AscuaApp {
                 self.hover_hint = t(Texto::InformacionDelSitio).to_owned();
             }
             if sec.clicked() {
-                self.show_site_info = !self.show_site_info;
-                self.paleta.abierta = false;
-                self.show_menu = false;
-                self.show_history = false;
-                self.show_bookmarks = false;
-                self.show_settings = false;
-                self.show_downloads = false;
+                let abrir = !self.show_site_info;
+                self.close_overlays();
+                self.show_site_info = abrir;
             }
 
             // De derecha a izquierda: primero el escudo y el campo de URL ocupa

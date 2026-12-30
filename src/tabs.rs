@@ -123,6 +123,25 @@ impl Tab {
     }
 }
 
+/// La página interna a la que se ha vuelto por el historial, si es el caso. El
+/// motor la pinta desde texto: su dirección es "about:blank" (igual que una carga
+/// sin empezar) y, al volver a ella por el historial, vacía. El título las
+/// distingue.
+fn interna_en_blanco(fuente: &str, titulo: &str, privada: bool) -> Option<&'static str> {
+    if fuente != "about:blank" && !fuente.is_empty() {
+        return None;
+    }
+    let (url, texto) = if privada {
+        (motor::PRIVATE_NEWTAB_URL, Texto::NavegacionPrivada)
+    } else {
+        (motor::NEWTAB_URL, Texto::NuevaPestana)
+    };
+    [Idioma::Es, Idioma::En]
+        .iter()
+        .any(|&idioma| i18n::en_idioma(idioma, texto) == titulo)
+        .then_some(url)
+}
+
 #[derive(Default)]
 pub struct SyncOutcome {
     pub url_changed: bool,
@@ -214,7 +233,8 @@ impl TabManager {
         self.groups.iter_mut().find(|g| g.id == id)
     }
 
-    /// Crea un grupo nuevo con la tab `idx` dentro. Devuelve el id.
+    /// Crea un grupo nuevo con la tab `idx` dentro y borra el que deje vacío.
+    /// Devuelve el id.
     pub fn create_group(&mut self, idx: usize) -> u32 {
         self.create_group_in(idx, i18n::idioma())
     }
@@ -224,15 +244,21 @@ impl TabManager {
         let id = self.next_group_id;
         self.next_group_id += 1;
         let color = GROUP_COLORS[self.groups.len() % GROUP_COLORS.len()];
+        // El primer número libre: contar grupos repite nombres tras borrar uno.
+        let name = (1..)
+            .map(|n| i18n::nombre_grupo(idioma, n))
+            .find(|nombre| self.groups.iter().all(|g| g.name != *nombre))
+            .expect("hay más números que grupos");
         self.groups.push(TabGroup {
             id,
-            name: i18n::nombre_grupo(idioma, self.groups.len() + 1),
+            name,
             color,
             collapsed: false,
         });
         if let Some(tab) = self.tabs.get_mut(idx) {
             tab.group = Some(id);
         }
+        self.gc_groups();
         id
     }
 
@@ -525,8 +551,11 @@ impl TabManager {
         let Some(vista) = &tab.live else {
             return outcome;
         };
-        let url = vista.url();
+        let mut url = vista.url();
         let title = vista.titulo();
+        if let Some(interna) = interna_en_blanco(&url, &title, tab.private) {
+            url = interna.to_owned();
+        }
         // La nueva pestaña se pinta con NavigateToString → Source == "about:blank";
         // no sobrescribir la url interna (ascua://newtab) con eso.
         if !url.is_empty() && url != "about:blank" && url != tab.url {
@@ -624,20 +653,19 @@ mod tests {
 
     #[test]
     fn los_colores_de_grupo_se_ciclan() {
-        let mut m = gestor(1);
+        let mut m = gestor(GROUP_COLORS.len() + 1);
         let mut ultimo = 0;
-        for _ in 0..=GROUP_COLORS.len() {
-            ultimo = m.create_group(0);
+        for i in 0..=GROUP_COLORS.len() {
+            ultimo = m.create_group(i);
         }
         assert_eq!(m.group(ultimo).unwrap().color, GROUP_COLORS[0]);
     }
 
     #[test]
-    fn crear_grupo_con_indice_invalido_deja_un_grupo_vacio() {
+    fn crear_grupo_con_indice_invalido_no_deja_un_grupo_vacio() {
         let mut m = gestor(1);
-        // Comportamiento actual; ver informe
         m.create_group(9);
-        assert_eq!(ids_de_grupos(&m), [0]);
+        assert!(m.groups.is_empty());
         assert_eq!(grupos_de_tabs(&m), [None]);
     }
 
@@ -658,6 +686,14 @@ mod tests {
         m.assign_group(0, b);
         assert_eq!(grupos_de_tabs(&m), [Some(b), Some(b)]);
         assert!(m.group(a).is_none());
+        assert_eq!(ids_de_grupos(&m), [b]);
+    }
+
+    #[test]
+    fn un_grupo_nuevo_para_la_unica_pestana_no_deja_huerfano_el_anterior() {
+        let mut m = gestor(1);
+        m.create_group_in(0, Idioma::Es);
+        let b = m.create_group_in(0, Idioma::Es);
         assert_eq!(ids_de_grupos(&m), [b]);
     }
 
@@ -694,11 +730,9 @@ mod tests {
     fn asignar_con_indice_fuera_de_rango_no_cambia_nada() {
         let mut m = gestor(1);
         let a = m.create_group(0);
-        // Un grupo ya vacío tampoco se toca.
-        let b = m.create_group(9);
         m.assign_group(9, a);
         assert_eq!(grupos_de_tabs(&m), [Some(a)]);
-        assert_eq!(ids_de_grupos(&m), [a, b]);
+        assert_eq!(ids_de_grupos(&m), [a]);
     }
 
     #[test]
@@ -736,16 +770,15 @@ mod tests {
     }
 
     #[test]
-    fn el_nombre_de_grupo_puede_repetirse_tras_borrar() {
+    fn el_nombre_de_grupo_no_se_repite_tras_borrar() {
         let mut m = gestor(3);
         let a = m.create_group_in(0, Idioma::Es);
         m.create_group_in(1, Idioma::Es);
         m.delete_group(a);
         let c = m.create_group_in(2, Idioma::Es);
         assert_eq!(c, 2);
-        // Comportamiento actual; ver informe
         let nombres: Vec<&str> = m.groups.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(nombres, ["Grupo 2", "Grupo 2"]);
+        assert_eq!(nombres, ["Grupo 2", "Grupo 1"]);
     }
 
     #[test]
@@ -827,6 +860,34 @@ mod tests {
         let sin_titulo = Tab::restored("https://a.es/", " ");
         assert_eq!(sin_titulo.titulo_visible(Idioma::En), "https://a.es/");
         assert_eq!(Tab::restored("", "").titulo_visible(Idioma::En), "New tab");
+    }
+
+    #[test]
+    fn volver_a_la_nueva_pestana_se_reconoce_por_el_titulo() {
+        let casos = [
+            (
+                "about:blank",
+                "Nueva pestaña",
+                false,
+                Some(motor::NEWTAB_URL),
+            ),
+            ("about:blank", "New tab", false, Some(motor::NEWTAB_URL)),
+            // Lo que da WebView2 al volver atrás.
+            ("", "Nueva pestaña", false, Some(motor::NEWTAB_URL)),
+            ("", "", false, None),
+            (
+                "about:blank",
+                "Private browsing",
+                true,
+                Some(motor::PRIVATE_NEWTAB_URL),
+            ),
+            // Carga sin empezar o página en blanco: se conserva la dirección.
+            ("about:blank", "", false, None),
+            ("https://a.es/", "Nueva pestaña", false, None),
+        ];
+        for (fuente, titulo, privada, esperada) in casos {
+            assert_eq!(interna_en_blanco(fuente, titulo, privada), esperada);
+        }
     }
 
     #[test]

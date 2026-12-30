@@ -100,6 +100,8 @@ impl AscuaApp {
                 .min_scrolled_width(0.0)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
+                    // Con la fila llena, la rueda (vertical) la desplaza.
+                    ui.style_mut().always_scroll_the_only_direction = true;
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
                         let mut shown_pill: std::collections::HashSet<u32> =
@@ -182,10 +184,11 @@ impl AscuaApp {
                                                 .fit_to_exact_size(egui::vec2(15.0, 15.0)),
                                         );
                                     }
+                                    // Ancho natural (la etiqueta ya viene recortada):
+                                    // truncar al hueco restante dejaba la última
+                                    // pestaña sin sitio para su ✕.
                                     let lbl = ui.add(
-                                        egui::Label::new(text)
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
+                                        egui::Label::new(text).extend().sense(egui::Sense::click()),
                                     );
                                     let x = ui.add(
                                         egui::Button::new(
@@ -230,7 +233,7 @@ impl AscuaApp {
                 add.rect.right() + 12.0..=content_right - 10.0,
                 add.rect.y_range(),
             ));
-            add.rect.right()
+            add.rect
         });
 
         if self.custom_titlebar {
@@ -238,12 +241,13 @@ impl AscuaApp {
             self.draw_window_buttons(
                 ui,
                 egui::Rect::from_min_max(egui::pos2(content_right, top), egui::pos2(right, bottom)),
+                row.inner.center().y,
             );
             // Zona libre entre el "+" y los botones, en píxeles físicos.
             let ppp = ui.ctx().pixels_per_point();
             let px = |v: f32| (v * ppp).round() as i32;
             ventana::fijar_arrastre(Area {
-                izquierda: px(row.inner + 4.0),
+                izquierda: px(row.inner.right() + 4.0),
                 arriba: px(top),
                 derecha: px(content_right),
                 abajo: px(bottom),
