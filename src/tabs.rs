@@ -233,7 +233,8 @@ impl TabManager {
         self.groups.iter_mut().find(|g| g.id == id)
     }
 
-    /// Crea un grupo nuevo con la tab `idx` dentro. Devuelve el id.
+    /// Crea un grupo nuevo con la tab `idx` dentro y borra el que deje vacío.
+    /// Devuelve el id.
     pub fn create_group(&mut self, idx: usize) -> u32 {
         self.create_group_in(idx, i18n::idioma())
     }
@@ -257,6 +258,7 @@ impl TabManager {
         if let Some(tab) = self.tabs.get_mut(idx) {
             tab.group = Some(id);
         }
+        self.gc_groups();
         id
     }
 
@@ -651,20 +653,19 @@ mod tests {
 
     #[test]
     fn los_colores_de_grupo_se_ciclan() {
-        let mut m = gestor(1);
+        let mut m = gestor(GROUP_COLORS.len() + 1);
         let mut ultimo = 0;
-        for _ in 0..=GROUP_COLORS.len() {
-            ultimo = m.create_group(0);
+        for i in 0..=GROUP_COLORS.len() {
+            ultimo = m.create_group(i);
         }
         assert_eq!(m.group(ultimo).unwrap().color, GROUP_COLORS[0]);
     }
 
     #[test]
-    fn crear_grupo_con_indice_invalido_deja_un_grupo_vacio() {
+    fn crear_grupo_con_indice_invalido_no_deja_un_grupo_vacio() {
         let mut m = gestor(1);
-        // Comportamiento actual; ver informe
         m.create_group(9);
-        assert_eq!(ids_de_grupos(&m), [0]);
+        assert!(m.groups.is_empty());
         assert_eq!(grupos_de_tabs(&m), [None]);
     }
 
@@ -685,6 +686,14 @@ mod tests {
         m.assign_group(0, b);
         assert_eq!(grupos_de_tabs(&m), [Some(b), Some(b)]);
         assert!(m.group(a).is_none());
+        assert_eq!(ids_de_grupos(&m), [b]);
+    }
+
+    #[test]
+    fn un_grupo_nuevo_para_la_unica_pestana_no_deja_huerfano_el_anterior() {
+        let mut m = gestor(1);
+        m.create_group_in(0, Idioma::Es);
+        let b = m.create_group_in(0, Idioma::Es);
         assert_eq!(ids_de_grupos(&m), [b]);
     }
 
@@ -721,11 +730,9 @@ mod tests {
     fn asignar_con_indice_fuera_de_rango_no_cambia_nada() {
         let mut m = gestor(1);
         let a = m.create_group(0);
-        // Un grupo ya vacío tampoco se toca.
-        let b = m.create_group(9);
         m.assign_group(9, a);
         assert_eq!(grupos_de_tabs(&m), [Some(a)]);
-        assert_eq!(ids_de_grupos(&m), [a, b]);
+        assert_eq!(ids_de_grupos(&m), [a]);
     }
 
     #[test]
