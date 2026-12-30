@@ -243,9 +243,14 @@ impl TabManager {
         let id = self.next_group_id;
         self.next_group_id += 1;
         let color = GROUP_COLORS[self.groups.len() % GROUP_COLORS.len()];
+        // El primer número libre: contar grupos repite nombres tras borrar uno.
+        let name = (1..)
+            .map(|n| i18n::nombre_grupo(idioma, n))
+            .find(|nombre| self.groups.iter().all(|g| g.name != *nombre))
+            .expect("hay más números que grupos");
         self.groups.push(TabGroup {
             id,
-            name: i18n::nombre_grupo(idioma, self.groups.len() + 1),
+            name,
             color,
             collapsed: false,
         });
@@ -758,16 +763,15 @@ mod tests {
     }
 
     #[test]
-    fn el_nombre_de_grupo_puede_repetirse_tras_borrar() {
+    fn el_nombre_de_grupo_no_se_repite_tras_borrar() {
         let mut m = gestor(3);
         let a = m.create_group_in(0, Idioma::Es);
         m.create_group_in(1, Idioma::Es);
         m.delete_group(a);
         let c = m.create_group_in(2, Idioma::Es);
         assert_eq!(c, 2);
-        // Comportamiento actual; ver informe
         let nombres: Vec<&str> = m.groups.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(nombres, ["Grupo 2", "Grupo 2"]);
+        assert_eq!(nombres, ["Grupo 2", "Grupo 1"]);
     }
 
     #[test]
