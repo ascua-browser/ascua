@@ -46,8 +46,9 @@ impl WindowButton {
 
 impl AscuaApp {
     /// Dibuja los tres botones llenando `area` (pegada a la esquina superior
-    /// derecha de la ventana).
-    pub(crate) fn draw_window_buttons(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+    /// derecha de la ventana). `icon_y` es el centro de las pestañas: los iconos
+    /// van a su altura aunque el botón llegue hasta el borde superior.
+    pub(crate) fn draw_window_buttons(&mut self, ui: &mut egui::Ui, area: egui::Rect, icon_y: f32) {
         let maximized = self.hwnd.is_some_and(crate::ventana::maximizada);
         let middle = if maximized {
             WindowButton::Restore
@@ -79,7 +80,7 @@ impl AscuaApp {
                 };
                 ui.painter().rect_filled(rect, 0.0, fill);
             }
-            paint_icon(ui, button, rect.center(), color);
+            paint_icon(ui, button, egui::pos2(rect.center().x, icon_y), color);
             if resp.on_hover_text(button.label()).clicked() {
                 ui.ctx().send_viewport_cmd(button.command());
             }

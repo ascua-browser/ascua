@@ -233,7 +233,7 @@ impl AscuaApp {
                 add.rect.right() + 12.0..=content_right - 10.0,
                 add.rect.y_range(),
             ));
-            add.rect.right()
+            add.rect
         });
 
         if self.custom_titlebar {
@@ -241,12 +241,13 @@ impl AscuaApp {
             self.draw_window_buttons(
                 ui,
                 egui::Rect::from_min_max(egui::pos2(content_right, top), egui::pos2(right, bottom)),
+                row.inner.center().y,
             );
             // Zona libre entre el "+" y los botones, en píxeles físicos.
             let ppp = ui.ctx().pixels_per_point();
             let px = |v: f32| (v * ppp).round() as i32;
             ventana::fijar_arrastre(Area {
-                izquierda: px(row.inner + 4.0),
+                izquierda: px(row.inner.right() + 4.0),
                 arriba: px(top),
                 derecha: px(content_right),
                 abajo: px(bottom),
