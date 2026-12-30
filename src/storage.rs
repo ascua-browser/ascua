@@ -365,6 +365,7 @@ impl Storage {
             .ok()
     }
 
+    /// Si la URL ya está marcada no hace nada.
     pub fn add_bookmark(
         &self,
         url: &str,
@@ -372,7 +373,9 @@ impl Storage {
         folder: Option<i64>,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO bookmarks (url, title, folder_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO bookmarks (url, title, folder_id, created_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM bookmarks WHERE url = ?1)",
             params![url, title, folder, now_epoch()],
         )?;
         Ok(())
@@ -900,13 +903,12 @@ mod tests {
     }
 
     #[test]
-    fn borrar_por_url_elimina_tambien_los_duplicados() {
+    fn marcar_dos_veces_la_misma_url_no_duplica() {
         let s = db();
-        // Comportamiento actual; ver informe
         s.add_bookmark("https://a.com", "A", None).unwrap();
         s.add_bookmark("https://a.com", "A otra vez", None).unwrap();
         s.add_bookmark("https://b.com", "B", None).unwrap();
-        assert_eq!(s.list_bookmarks().len(), 3);
+        assert_eq!(s.list_bookmarks().len(), 2);
         s.remove_bookmark_by_url("https://a.com").unwrap();
         let lista = s.list_bookmarks();
         assert_eq!(lista.len(), 1);
