@@ -24,7 +24,9 @@ use crate::tabs::{self, TabManager};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::BRAND_BG;
 use crate::update::Actualizador;
-use crate::util::{adaptive_threshold, display_url, memory_load, quality_factor, url_from_input};
+use crate::util::{
+    adaptive_threshold, display_url, memory_load, quality_factor, refrescar_barra, url_from_input,
+};
 
 const HOME_URL: &str = motor::NEWTAB_URL;
 
@@ -977,6 +979,11 @@ impl AscuaApp {
     /// Post-frame: sincroniza url/título desde la vista, registra historial,
     /// refleja la URL en la barra y el título en la ventana.
     fn sync_engine_state(&mut self, ctx: &egui::Context) {
+        let anterior = self
+            .tabs
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
         let outcome = self.tabs.sync_active();
         let (url, title, visible) = match self.tabs.active_tab() {
             Some(tab) => {
@@ -1008,7 +1015,12 @@ impl AscuaApp {
             }
         }
 
-        if !self.bar_has_focus {
+        if refrescar_barra(
+            self.bar_has_focus,
+            &self.url_input,
+            &anterior,
+            outcome.url_changed,
+        ) {
             self.url_input = display_url(&url);
         }
 
