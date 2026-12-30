@@ -18,6 +18,13 @@ pub type SessionTab = (String, String, Option<u32>);
 /// Sesión cargada: pestañas guardadas e índice de la activa.
 pub type SessionData = (Vec<SessionTab>, usize);
 
+/// Deja `%`, `_` y la propia barra como texto literal en un `LIKE ... ESCAPE '\'`.
+fn escapar_like(term: &str) -> String {
+    term.replace('\\', r"\\")
+        .replace('%', r"\%")
+        .replace('_', r"\_")
+}
+
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -499,18 +506,18 @@ impl Storage {
     pub fn autocomplete(&self, term: &str, limit: usize) -> Vec<(String, String)> {
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT url, title FROM history
-             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             WHERE url LIKE '%' || ?1 || '%' ESCAPE '\\' OR title LIKE '%' || ?1 || '%' ESCAPE '\\'
              ORDER BY
-                CASE WHEN url LIKE ?1 || '%'
-                       OR url LIKE 'https://' || ?1 || '%'
-                       OR url LIKE 'https://www.' || ?1 || '%'
+                CASE WHEN url LIKE ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://' || ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://www.' || ?1 || '%' ESCAPE '\\'
                      THEN 0 ELSE 1 END,
                 (visit_count * 2) + (last_visit_at / 86400) DESC
              LIMIT ?2",
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![term, limit as i64], |r| {
+        let rows = stmt.query_map(params![escapar_like(term), limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         });
         match rows {
@@ -575,12 +582,12 @@ impl Storage {
         // Con term vacío el LIKE '%%' matchea todo → recientes.
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT url, title FROM history
-             WHERE url LIKE '%' || ?1 || '%' OR title LIKE '%' || ?1 || '%'
+             WHERE url LIKE '%' || ?1 || '%' ESCAPE '\\' OR title LIKE '%' || ?1 || '%' ESCAPE '\\'
              ORDER BY last_visit_at DESC LIMIT ?2",
         ) else {
             return Vec::new();
         };
-        let rows = stmt.query_map(params![term, limit as i64], |r| {
+        let rows = stmt.query_map(params![escapar_like(term), limit as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         });
         match rows {
@@ -1072,13 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn comodines_de_like_no_se_escapan() {
+    fn comodines_de_like_se_buscan_como_texto() {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
-        // Comportamiento actual; ver informe
-        assert_eq!(s.autocomplete("%", 10).len(), 1);
-        assert_eq!(s.autocomplete("_", 10).len(), 1);
-        assert_eq!(s.history_list("a_com", 10).len(), 1);
+        assert!(s.autocomplete("%", 10).is_empty());
+        assert!(s.autocomplete("_", 10).is_empty());
+        assert!(s.history_list("a_com", 10).is_empty());
+        s.record_visit("https://b.com/x_y%20", r"C:\tmp").unwrap();
+        assert_eq!(s.autocomplete("x_y%", 10).len(), 1);
+        assert_eq!(s.history_list(r"C:\tmp", 10).len(), 1);
     }
 
     #[test]
