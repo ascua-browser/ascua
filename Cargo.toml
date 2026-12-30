@@ -1,6 +1,6 @@
 [package]
 name = "ascua"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Ascua Browser: lightweight browser for Windows. Rust shell with swappable engines (system WebView2 today, Servo experimental), native adblock"
 license = "MPL-2.0"
