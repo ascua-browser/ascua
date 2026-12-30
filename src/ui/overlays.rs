@@ -63,7 +63,11 @@ impl AscuaApp {
         }
     }
 
+    /// Cierra cualquier panel o menú abierto: nunca hay dos a la vez.
     pub(crate) fn close_overlays(&mut self) {
+        self.tab_menu = None;
+        self.group_menu = None;
+        self.close_suggestions();
         self.show_menu = false;
         self.show_history = false;
         self.show_bookmarks = false;
@@ -484,5 +488,27 @@ impl AscuaApp {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abrir_un_panel_cierra_el_menu_y_los_demas() {
+        let mut app = AscuaApp {
+            show_menu: true,
+            show_site_info: true,
+            tab_menu: Some(0),
+            ..Default::default()
+        };
+        app.toggle_history();
+        assert!(app.show_history && !app.show_menu && !app.show_site_info);
+        assert_eq!(app.tab_menu, None);
+        app.toggle_bookmarks();
+        assert!(app.show_bookmarks && !app.show_history);
+        app.toggle_bookmarks();
+        assert!(!app.show_bookmarks);
     }
 }

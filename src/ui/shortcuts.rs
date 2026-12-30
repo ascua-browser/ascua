@@ -112,6 +112,14 @@ impl AscuaApp {
             }
         }
 
+        // Menús de pestaña y de grupo: los paneles cierran con Esc en
+        // `draw_overlay`.
+        if (self.tab_menu.is_some() || self.group_menu.is_some())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.close_overlays();
+        }
+
         // Navegación del dropdown de sugerencias
         if self.suggestions_open && !self.suggestions.is_empty() {
             let (down, up, escape) = ui.input_mut(|i| {

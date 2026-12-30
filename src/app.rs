@@ -669,31 +669,23 @@ impl AscuaApp {
     }
 
     pub(crate) fn toggle_history(&mut self) {
-        self.show_history = !self.show_history;
-        if self.show_history {
-            self.paleta.abierta = false;
-            self.show_bookmarks = false;
-            self.show_settings = false;
-            self.show_downloads = false;
-            if let Some(hwnd) = self.hwnd {
-                unsafe {
-                    let _ = SetFocus(Some(hwnd));
-                }
+        let open = !self.show_history;
+        self.close_overlays();
+        self.show_history = open;
+        if open && let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
             }
         }
     }
 
     pub(crate) fn toggle_bookmarks(&mut self) {
-        self.show_bookmarks = !self.show_bookmarks;
-        if self.show_bookmarks {
-            self.paleta.abierta = false;
-            self.show_history = false;
-            self.show_settings = false;
-            self.show_downloads = false;
-            if let Some(hwnd) = self.hwnd {
-                unsafe {
-                    let _ = SetFocus(Some(hwnd));
-                }
+        let open = !self.show_bookmarks;
+        self.close_overlays();
+        self.show_bookmarks = open;
+        if open && let Some(hwnd) = self.hwnd {
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
             }
         }
     }
@@ -860,20 +852,14 @@ impl AscuaApp {
                 Action::SuspendTab(i) => self.tabs.suspend_tab(i),
                 Action::ResumeTab(i) => self.tabs.resume_tab(i),
                 Action::OpenTabMenu(i) => {
-                    self.tab_menu = if self.tab_menu == Some(i) {
-                        None
-                    } else {
-                        Some(i)
-                    };
-                    self.group_menu = None;
+                    let abrir = self.tab_menu != Some(i);
+                    self.close_overlays();
+                    self.tab_menu = abrir.then_some(i);
                 }
                 Action::OpenGroupMenu(gid) => {
-                    self.group_menu = if self.group_menu == Some(gid) {
-                        None
-                    } else {
-                        Some(gid)
-                    };
-                    self.tab_menu = None;
+                    let abrir = self.group_menu != Some(gid);
+                    self.close_overlays();
+                    self.group_menu = abrir.then_some(gid);
                 }
                 Action::CloseDownloadTab(id) => {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock)
