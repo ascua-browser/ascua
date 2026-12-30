@@ -10,6 +10,7 @@ mod downloads;
 mod entorno;
 mod fuzzy;
 mod i18n;
+mod instancias;
 mod memoria;
 mod motor;
 mod registro;
@@ -37,8 +38,10 @@ fn main() -> eframe::Result {
     let saneado = unsafe { entorno::sanear() };
     // Lo primero después: atiende las llamadas del instalador (puede terminar el
     // proceso) y aplica una actualización ya descargada (lo reinicia), salvo que
-    // el ajuste o el entorno tengan las actualizaciones apagadas.
-    let aplicar = settings::EnvOverrides::read().auto_update_guardado(&storage::data_dir());
+    // el ajuste o el entorno tengan las actualizaciones apagadas, o haya otro
+    // Ascua abierto (el actualizador lo mataría).
+    let aplicar = settings::EnvOverrides::read().auto_update_guardado(&storage::data_dir())
+        && !instancias::hay_otra();
     VelopackApp::build()
         .set_auto_apply_on_startup(aplicar)
         .run();

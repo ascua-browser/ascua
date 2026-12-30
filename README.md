@@ -102,7 +102,7 @@ Los registros están en `logs\` dentro de la carpeta de datos; cada archivo admi
 
 Descarga el instalador (`AscuaBrowser-win-Setup.exe`) de [los lanzamientos](https://github.com/ascua-browser/ascua/releases) y ejecútalo. Instala Ascua para tu usuario en `%LocalAppData%\AscuaBrowser`; tus datos siguen aparte, en `%APPDATA%\ascua`. El instalador todavía no está firmado, así que Windows SmartScreen puede avisar antes de abrirlo.
 
-Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque.
+Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque, si no hay otra ventana de Ascua abierta.
 
 Para desactivarlo: Ajustes → Actualizaciones, o la variable de entorno `ASCUA_NO_UPDATE=1`. Con el ajuste apagado no se consulta nada, y una versión que ya estuviera descargada no se instala sola al arrancar (solo si lo pides con «reiniciar para actualizar»). Compilado desde el código (`cargo run`) no hay actualizaciones.
 
