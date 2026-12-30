@@ -72,6 +72,9 @@
       var v = document.getElementById('q').value.trim(); if(!v) return;
       var url;
       if(/^[a-z]+:\/\//i.test(v)) url = v;
+      // Como la barra: localhost, IP literales y host:puerto van por http.
+      else if(/^(localhost|(\d{1,3}\.){3}\d{1,3}|\[[\da-f:.]+\])(:\d{1,5})?([\/?#]\S*)?$/i.test(v)
+              || /^[a-z][\w-]*:\d{1,5}([\/?#]\S*)?$/i.test(v)) url = 'http://' + v;
       else if(/^[^\s]+\.[^\s]{2,}(\/.*)?$/.test(v) && !v.includes(' ')) url = 'https://' + v;
       else {
         var q = encodeURIComponent(v).replace(/%20/g, '+');
