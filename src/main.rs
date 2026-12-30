@@ -7,6 +7,7 @@ mod adblock;
 mod app;
 mod diagnostico;
 mod downloads;
+mod entorno;
 mod fuzzy;
 mod i18n;
 mod memoria;
@@ -30,7 +31,11 @@ use ui::theme::{apply_style, load_fonts, window_icon_rgba};
 use velopack::VelopackApp;
 
 fn main() -> eframe::Result {
-    // Lo primero: atiende las llamadas del instalador (puede terminar el
+    // Antes que nada, mientras seguro que no hay más hilos: que el entorno no
+    // cambie cómo arranca WebView2 (ni lo herede el actualizador).
+    // SAFETY: principio de `main`, todavía no se ha creado ningún hilo.
+    let saneado = unsafe { entorno::sanear() };
+    // Lo primero después: atiende las llamadas del instalador (puede terminar el
     // proceso) y aplica una actualización ya descargada (lo reinicia).
     VelopackApp::build()
         .set_auto_apply_on_startup(!settings::EnvOverrides::read().sin_actualizaciones())
@@ -52,6 +57,11 @@ fn main() -> eframe::Result {
     // Antes de escribir ningún log.
     if let Ok(storage) = storage::Storage::new() {
         registro::purgar_logs_antiguos(&storage);
+    }
+    if saneado.argumentos_conservados {
+        diagnostico::log(
+            "AVISO: ASCUA_DEBUG_WEBVIEW_ARGS=1, se aplican los argumentos adicionales de WebView2 del entorno",
+        );
     }
     // ASCUA_NATIVE_TITLEBAR=1: salida de emergencia, con la barra de título de
     // Windows y la disposición anterior (ver ventana.rs).
