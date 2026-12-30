@@ -470,6 +470,8 @@ impl Storage {
     }
 
     pub fn record_visit(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        // Un título solo con espacios cuenta como vacío.
+        let title = if title.trim().is_empty() { "" } else { title };
         self.conn.execute(
             "INSERT INTO history (url, title, last_visit_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(url) DO UPDATE SET
@@ -972,12 +974,11 @@ mod tests {
     }
 
     #[test]
-    fn visita_con_titulo_en_blanco_pisa_el_anterior() {
+    fn visita_con_titulo_en_blanco_no_pisa_el_anterior() {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
-        // Comportamiento actual; ver informe
         s.record_visit("https://a.com", "   ").unwrap();
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "   ")]);
+        assert_eq!(s.history_list("", 10), [par("https://a.com", "A")]);
     }
 
     #[test]
