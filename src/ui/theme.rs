@@ -30,6 +30,8 @@ pub(crate) const ICON_SPEED: char = '\u{E916}';
 pub(crate) const ICON_COLUMN: char = '\u{E89F}';
 /// Luna: suspender.
 pub(crate) const ICON_SLEEP: char = '\u{E708}';
+pub(crate) const ICON_PAUSE: char = '\u{E769}';
+pub(crate) const ICON_TRASH: char = '\u{E74D}';
 pub(crate) const ICON_PLAY: char = '\u{E768}';
 pub(crate) const ICON_REMOVE: char = '\u{E738}';
 pub(crate) const ICON_UNDO: char = '\u{E7A7}';

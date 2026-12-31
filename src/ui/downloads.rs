@@ -13,8 +13,9 @@ use crate::ui::dibujo;
 use crate::ui::disposicion::UMBRAL_OCULTA;
 use crate::ui::panel::{boton, desplazable, resto};
 use crate::ui::theme::{
-    AMBAR, BRAND_HOT, BRASA_OSCURA, FONDO, HUECO_ICONO, ICON_CHECK, ICON_CLOSE, ICON_DOWNLOAD,
-    ICON_WARNING, LINEA_PANEL, SURFACE_RAISED, TEXT_PRIVATE, TEXT_SOFT, VERDE, peso_medio,
+    AMBAR, BOTON_PANEL_ENCIMA, BRAND_HOT, BRASA_OSCURA, FONDO, HUECO_ICONO, ICON_CHECK, ICON_CLOSE,
+    ICON_DOWNLOAD, ICON_FOLDER, ICON_OPEN_OUT, ICON_PAUSE, ICON_PLAY, ICON_SHIELD, ICON_TRASH,
+    ICON_WARNING, INK, LINEA_PANEL, SURFACE_RAISED, TEXT_PRIVATE, TEXT_SOFT, VERDE, peso_medio,
 };
 use crate::util::short_host;
 
@@ -61,15 +62,21 @@ impl AscuaApp {
                 ui.label(egui::RichText::new(t(Texto::SinDescargas)).color(TEXT_SOFT));
             }
             let con_iconos = self.icons_loaded;
+            let mut ayuda = None;
             for d in &self.descargas.lista {
                 let confirmando = self.descargas.confirmar == Some(d.clave);
                 let pulsada = ui
-                    .push_id(d.clave, |ui| tarjeta(ui, d, confirmando, con_iconos))
+                    .push_id(d.clave, |ui| {
+                        tarjeta(ui, d, confirmando, con_iconos, &mut ayuda)
+                    })
                     .inner;
                 if let Some(o) = pulsada {
                     orden = Some((d.clave, o));
                 }
                 ui.add_space(8.0);
+            }
+            if let Some(ayuda) = ayuda {
+                self.hover_hint = ayuda;
             }
         });
         if let Some((clave, orden)) = orden {
@@ -160,11 +167,71 @@ impl AscuaApp {
     }
 }
 
-/// Una descarga: icono, nombre, origen y estado, barra de avance y acciones.
-fn tarjeta(ui: &mut egui::Ui, d: &Descarga, confirmando: bool, con_iconos: bool) -> Option<Orden> {
+/// Lado de los botones de una tarjeta.
+const LADO_BOTON: f32 = 24.0;
+const HUECO_BOTONES: f32 = 2.0;
+
+/// Un botón de icono de una tarjeta.
+#[derive(Clone, Copy)]
+struct Accion {
+    orden: Orden,
+    glifo: char,
+    ayuda: Texto,
+    activa: bool,
+}
+
+/// Las acciones que admite una descarga, de izquierda a derecha.
+fn acciones(d: &Descarga, existe: bool) -> Vec<Accion> {
+    let accion = |orden, glifo, ayuda| Accion {
+        orden,
+        glifo,
+        ayuda,
+        activa: true,
+    };
+    let cancelar = accion(Orden::Cancelar, ICON_CLOSE, Texto::Cancelar);
+    let reanudar = accion(Orden::Reanudar, ICON_PLAY, Texto::Reanudar);
+    let mut lista = Vec::new();
+    match d.estado {
+        Estado::EnCurso => {
+            if d.puede_pedir_confirmacion() {
+                lista.push(accion(Orden::VerAviso, ICON_SHIELD, Texto::VerAviso));
+            }
+            lista.push(accion(Orden::Pausar, ICON_PAUSE, Texto::Pausar));
+            lista.push(cancelar);
+        }
+        Estado::Pausada => lista.extend([reanudar, cancelar]),
+        Estado::Interrumpida(_) if d.reanudable => lista.push(reanudar),
+        Estado::Completada => {
+            for (orden, glifo, ayuda) in [
+                (Orden::Abrir, ICON_OPEN_OUT, Texto::Abrir),
+                (Orden::Mostrar, ICON_FOLDER, Texto::MostrarEnCarpeta),
+            ] {
+                lista.push(Accion {
+                    activa: existe,
+                    ..accion(orden, glifo, ayuda)
+                });
+            }
+        }
+        Estado::Cancelada | Estado::Interrumpida(_) => {}
+    }
+    if !d.estado.activa() {
+        lista.push(accion(Orden::Quitar, ICON_TRASH, Texto::QuitarDeLista));
+    }
+    lista
+}
+
+/// Una descarga: icono, una línea de nombre con los botones a la derecha, una de
+/// estado y, mientras baja, la barra de avance. Lo que no quepa sale entero en
+/// la barra de direcciones al pasar el ratón (`ayuda`).
+fn tarjeta(
+    ui: &mut egui::Ui,
+    d: &Descarga,
+    confirmando: bool,
+    con_iconos: bool,
+    ayuda: &mut Option<String>,
+) -> Option<Orden> {
     let mut orden = None;
-    let completada = d.estado == Estado::Completada;
-    let existe = completada && Path::new(&d.ruta).is_file();
+    let existe = d.estado == Estado::Completada && Path::new(&d.ruta).is_file();
     egui::Frame::new()
         .fill(SURFACE_RAISED)
         .corner_radius(10)
@@ -176,55 +243,59 @@ fn tarjeta(ui: &mut egui::Ui, d: &Descarga, confirmando: bool, con_iconos: bool)
                 icono(ui, d, con_iconos);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(d.nombre())
-                                .size(13.0)
-                                .family(peso_medio()),
-                        )
-                        .wrap(),
+                    let ancho = ui.available_width();
+
+                    // Nombre y botones.
+                    let lista = acciones(d, existe);
+                    let n = lista.len() as f32;
+                    let botones = n * LADO_BOTON + (n - 1.0).max(0.0) * HUECO_BOTONES;
+                    let (fila, _) =
+                        ui.allocate_exact_size(egui::vec2(ancho, LADO_BOTON), egui::Sense::hover());
+                    let nombre = d.nombre();
+                    let galera = dibujo::linea(
+                        ui.painter(),
+                        &nombre,
+                        peso_medio(),
+                        13.0,
+                        INK,
+                        ancho - botones - 4.0,
                     );
-                    ui.add(egui::Label::new(estado(d, existe)).wrap());
+                    let cortado = galera.elided;
+                    dibujo::a_la_izquierda(ui.painter(), fila.left(), fila.center().y, galera, INK);
+                    if cortado && ui.rect_contains_pointer(fila) {
+                        *ayuda = Some(nombre);
+                    }
+                    let mut x = fila.right() - botones;
+                    for (i, accion) in lista.into_iter().enumerate() {
+                        let caja = egui::Rect::from_min_size(
+                            egui::pos2(x, fila.top()),
+                            egui::vec2(LADO_BOTON, LADO_BOTON),
+                        );
+                        x += LADO_BOTON + HUECO_BOTONES;
+                        if boton_tarjeta(ui, caja, i, accion, con_iconos, ayuda) {
+                            orden = Some(accion.orden);
+                        }
+                    }
+
+                    // Estado, en una línea.
+                    let mut job = estado(d, existe);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(ancho);
+                    let entero = job.text.clone();
+                    let galera = ui.painter().layout_job(job);
+                    let (linea, _) = ui.allocate_exact_size(
+                        egui::vec2(ancho, galera.size().y),
+                        egui::Sense::hover(),
+                    );
+                    let cortado = galera.elided;
+                    ui.painter().galley(linea.min, galera, TEXT_SOFT);
+                    if cortado && ui.rect_contains_pointer(linea) {
+                        *ayuda = Some(entero);
+                    }
 
                     if d.estado.activa() {
                         ui.add_space(5.0);
                         barra(ui, d);
                     }
-
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                        let mut accion =
-                            |ui: &mut egui::Ui, activo: bool, texto: Texto, o: Orden| {
-                                if boton(ui, activo, t(texto), true).clicked() {
-                                    orden = Some(o);
-                                }
-                            };
-                        match d.estado {
-                            Estado::EnCurso => {
-                                accion(ui, true, Texto::Pausar, Orden::Pausar);
-                                accion(ui, true, Texto::Cancelar, Orden::Cancelar);
-                                if d.puede_pedir_confirmacion() {
-                                    accion(ui, true, Texto::VerAviso, Orden::VerAviso);
-                                }
-                            }
-                            Estado::Pausada => {
-                                accion(ui, true, Texto::Reanudar, Orden::Reanudar);
-                                accion(ui, true, Texto::Cancelar, Orden::Cancelar);
-                            }
-                            Estado::Interrumpida(_) if d.reanudable => {
-                                accion(ui, true, Texto::Reanudar, Orden::Reanudar);
-                            }
-                            Estado::Completada => {
-                                accion(ui, existe, Texto::Abrir, Orden::Abrir);
-                                accion(ui, existe, Texto::MostrarEnCarpeta, Orden::Mostrar);
-                            }
-                            Estado::Cancelada | Estado::Interrumpida(_) => {}
-                        }
-                        if !d.estado.activa() {
-                            accion(ui, true, Texto::QuitarDeLista, Orden::Quitar);
-                        }
-                    });
 
                     if confirmando && existe {
                         ui.add_space(6.0);
@@ -253,6 +324,45 @@ fn tarjeta(ui: &mut egui::Ui, d: &Descarga, confirmando: bool, con_iconos: bool)
     orden
 }
 
+/// Botón de icono de una tarjeta; apagado si la acción no se puede hacer.
+fn boton_tarjeta(
+    ui: &mut egui::Ui,
+    caja: egui::Rect,
+    n: usize,
+    accion: Accion,
+    con_iconos: bool,
+    ayuda: &mut Option<String>,
+) -> bool {
+    let sentido = if accion.activa {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let resp = ui.interact(caja, ui.id().with(("accion", n)), sentido);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, accion.activa, t(accion.ayuda))
+    });
+    let mut color = TEXT_SOFT;
+    if !accion.activa {
+        color = TEXT_SOFT.gamma_multiply(0.4);
+    } else if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(caja, 6.0, BOTON_PANEL_ENCIMA);
+        color = INK;
+    }
+    if resp.hovered() {
+        *ayuda = Some(t(accion.ayuda).to_owned());
+    }
+    dibujo::glifo(
+        ui.painter(),
+        con_iconos,
+        caja.center(),
+        accion.glifo,
+        12.0,
+        color,
+    );
+    accion.activa && resp.clicked()
+}
+
 /// Flecha mientras baja, marca al terminar y aviso si falló.
 fn icono(ui: &mut egui::Ui, d: &Descarga, con_iconos: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
@@ -266,7 +376,8 @@ fn icono(ui: &mut egui::Ui, d: &Descarga, con_iconos: bool) {
     dibujo::glifo(ui.painter(), con_iconos, rect.center(), glifo, 12.0, color);
 }
 
-/// «host · estado», con el estado en rojo si se interrumpió.
+/// «host · estado»; si se interrumpió, el motivo delante y en rojo, para que al
+/// cortar la línea se pierda el host y no el motivo.
 fn estado(d: &Descarga, existe: bool) -> egui::text::LayoutJob {
     let mut texto = linea_estado(i18n::idioma(), &d.estado, d.recibidos, d.total);
     if d.retenida() {
@@ -276,18 +387,16 @@ fn estado(d: &Descarga, existe: bool) -> egui::text::LayoutJob {
         texto.push_str(" · ");
         texto.push_str(t(Texto::ArchivoNoEncontrado));
     }
-    let color = match d.estado {
-        Estado::Interrumpida(_) => TEXT_PRIVATE,
-        _ => TEXT_SOFT,
-    };
     let fuente = egui::FontId::proportional(12.0);
+    let formato = |color| egui::TextFormat::simple(fuente.clone(), color);
+    let host = short_host(&d.url);
     let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &format!("{} · ", short_host(&d.url)),
-        0.0,
-        egui::TextFormat::simple(fuente.clone(), TEXT_SOFT),
-    );
-    job.append(&texto, 0.0, egui::TextFormat::simple(fuente, color));
+    if matches!(d.estado, Estado::Interrumpida(_)) {
+        job.append(&texto, 0.0, formato(TEXT_PRIVATE));
+        job.append(&format!(" · {host}"), 0.0, formato(TEXT_SOFT));
+    } else {
+        job.append(&format!("{host} · {texto}"), 0.0, formato(TEXT_SOFT));
+    }
     job
 }
 
