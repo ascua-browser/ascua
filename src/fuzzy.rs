@@ -1,4 +1,5 @@
-//! Coincidencia difusa por subsecuencia para la paleta de comandos.
+//! Coincidencias de la paleta: por subcadena en pestañas, marcadores e
+//! historial; difusa (por subsecuencia) solo en los comandos.
 
 /// Cada letra coincidente.
 const PUNTOS_LETRA: i32 = 1;
@@ -8,6 +9,10 @@ const PUNTOS_PALABRA: i32 = 6;
 const PUNTOS_INICIO: i32 = 4;
 /// Va pegada a la coincidencia anterior.
 const PUNTOS_SEGUIDA: i32 = 8;
+
+/// Extra por letra cuando la consulta aparece seguida: cualquier subcadena
+/// puntúa por encima de unas letras sueltas.
+const PUNTOS_SUBCADENA: i32 = 8;
 
 /// Minúsculas y sin tildes ni diéresis; la ñ se conserva (ñ ≠ n).
 fn normalizar(texto: &str) -> Vec<char> {
@@ -82,6 +87,40 @@ pub(crate) fn resaltado(query: &str, candidate: &str) -> Vec<std::ops::Range<usi
         tramos.clear();
     }
     tramos
+}
+
+/// Si `query` aparece seguida en `candidate`, sin distinguir mayúsculas ni
+/// tildes.
+pub(crate) fn contiene(query: &str, candidate: &str) -> bool {
+    // Sin reservar memoria en el caso corriente: se llama por cada página
+    // guardada y en cada cuadro.
+    if query.is_ascii() && candidate.is_ascii() {
+        let q = query.as_bytes();
+        return q.is_empty()
+            || candidate
+                .as_bytes()
+                .windows(q.len())
+                .any(|v| v.eq_ignore_ascii_case(q));
+    }
+    let query = normalizar(query);
+    query.is_empty()
+        || normalizar(candidate)
+            .windows(query.len())
+            .any(|v| v == query)
+}
+
+/// Puntuación de una subcadena; None si no aparece seguida.
+pub(crate) fn puntos_texto(query: &str, candidate: &str) -> Option<i32> {
+    if !contiene(query, candidate) {
+        return None;
+    }
+    let letras = i32::try_from(normalizar(query).len()).unwrap_or(0);
+    fuzzy_score(query, candidate).map(|p| p + PUNTOS_SUBCADENA * letras)
+}
+
+/// Puntuación de un comando: subcadena o, por debajo, letras sueltas estrictas.
+pub(crate) fn puntos_comando(query: &str, etiqueta: &str) -> Option<i32> {
+    puntos_texto(query, etiqueta).or_else(|| fuzzy_score_strict(query, etiqueta))
 }
 
 /// Puntuación de `query` dentro de `candidate`, o None si sus letras no
@@ -220,6 +259,34 @@ mod tests {
         assert_eq!(fuzzy_score_strict("justes", "Ajustes"), None);
         assert_eq!(fuzzy_score_strict("hstrl", "Historial"), None);
         assert_eq!(fuzzy_score_strict("", "Ajustes"), Some(0));
+    }
+
+    #[test]
+    fn la_subcadena_ignora_mayusculas_y_tildes_pero_no_salta_letras() {
+        for (consulta, texto) in [
+            ("web", "Motores Web en Rust"),
+            ("guia", "GUÍA de rendimiento"),
+            ("Guía", "guia.example/rust"),
+            ("año", "Un AÑO"),
+            ("", "Ajustes"),
+        ] {
+            assert!(contiene(consulta, texto), "{consulta} en {texto}");
+        }
+        assert!(!contiene("web", "Noticias de software libre"));
+        assert!(!contiene("ano", "Un año"));
+        assert!(!contiene("largo", "lar"));
+        assert_eq!(puntos_texto("web", "Noticias de software libre"), None);
+    }
+
+    #[test]
+    fn en_los_comandos_la_subcadena_gana_a_las_letras_sueltas() {
+        // Iniciales: coinciden, pero por debajo de la palabra escrita.
+        assert!(puntos_comando("np", "Nueva pestaña").is_some());
+        assert!(puntos_comando("np", "Inpa") > puntos_comando("np", "Nueva pestaña"));
+        // A mitad de palabra vale por ser seguida.
+        assert!(puntos_comando("justes", "Ajustes").is_some());
+        assert_eq!(puntos_comando("rsd", "Ajustes"), None);
+        assert_eq!(puntos_comando("", "Ajustes"), Some(0));
     }
 
     #[test]

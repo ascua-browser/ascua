@@ -8,7 +8,7 @@ use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
-use crate::fuzzy::{fuzzy_score, fuzzy_score_strict, resaltado};
+use crate::fuzzy::{contiene, puntos_comando, puntos_texto, resaltado};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::motor;
 use crate::storage::Storage;
@@ -180,9 +180,23 @@ fn clave(url: &str) -> &str {
     url.strip_suffix('/').unwrap_or(url)
 }
 
-/// Mejor puntuación de la consulta en cualquiera de los textos.
+/// Mejor puntuación de la consulta, seguida, en cualquiera de los textos.
 fn mejor(consulta: &str, textos: [&str; 2]) -> Option<i32> {
-    textos.iter().filter_map(|t| fuzzy_score(consulta, t)).max()
+    textos
+        .iter()
+        .filter_map(|t| puntos_texto(consulta, t))
+        .max()
+}
+
+/// Puntuación de una página guardada: por su título o su dirección (con el
+/// esquema solo si se ha escrito).
+fn puntos_pagina(consulta: &str, titulo: &str, url: &str) -> Option<i32> {
+    let direccion = if consulta.contains("://") {
+        url
+    } else {
+        sin_esquema(url)
+    };
+    mejor(consulta, [titulo, direccion])
 }
 
 fn sin_esquema(url: &str) -> &str {
@@ -223,7 +237,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
         .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
         .filter_map(|(orden, etiqueta, atajo, _)| {
             let etiqueta = i18n::en_idioma(fuentes.idioma, *etiqueta);
-            let puntos = fuzzy_score_strict(consulta, etiqueta)?;
+            let puntos = puntos_comando(consulta, etiqueta)?;
             let detalle = match orden {
                 Orden::AlternarBloqueo => adblock::host_of(url_activa).unwrap_or("").to_owned(),
                 _ => String::new(),
@@ -242,7 +256,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
     let mut comandos = comandos;
     if let Some(version) = fuentes.actualizacion {
         let etiqueta = i18n::reiniciar_para_actualizar(fuentes.idioma, version);
-        if let Some(puntos) = fuzzy_score_strict(consulta, &etiqueta) {
+        if let Some(puntos) = puntos_comando(consulta, &etiqueta) {
             comandos.push(Fila {
                 seccion: Seccion::Comandos,
                 etiqueta,
@@ -309,7 +323,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             .list_bookmarks()
             .into_iter()
             .filter_map(|b| {
-                let puntos = mejor(consulta, [&b.title, sin_esquema(&b.url)])?;
+                let puntos = puntos_pagina(consulta, &b.title, &b.url)?;
                 Some(fila_pagina(Seccion::Marcadores, b.url, &b.title, puntos))
             })
             .collect();
@@ -319,13 +333,15 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
                 .take(MAX_GUARDADAS),
         );
 
-        // La consulta ya filtra; la puntuación solo ordena. Se piden de más
-        // para que las repetidas no dejen huecos (con y sin barra final).
+        // Se piden de más para que las repetidas no dejen huecos (con y sin
+        // barra final).
         let historial = storage
-            .autocomplete(consulta, MAX_GUARDADAS + 2 * vistas.len())
+            .history_matching(consulta, MAX_GUARDADAS + 2 * vistas.len(), |url, titulo| {
+                puntos_pagina(consulta, titulo, url).is_some()
+            })
             .into_iter()
             .map(|(url, titulo)| {
-                let puntos = mejor(consulta, [&titulo, sin_esquema(&url)]).unwrap_or(0);
+                let puntos = puntos_pagina(consulta, &titulo, &url).unwrap_or(0);
                 fila_pagina(Seccion::Historial, url, &titulo, puntos)
             })
             .filter(|f| es_nueva(&mut vistas, f))
@@ -776,7 +792,14 @@ fn dibujar_fila(
     let normal = || egui::FontFamily::Proportional;
     // Los títulos pueden traer saltos de línea; aquí va todo en una.
     let etiqueta = fila.etiqueta.replace(['\n', '\r'], " ");
-    let tramos = if fila.seccion == Seccion::Direccion {
+    // Fuera de los comandos la coincidencia es seguida: si está en la
+    // dirección, no se resaltan letras sueltas del título.
+    let resaltable = match fila.seccion {
+        Seccion::Direccion => false,
+        Seccion::Comandos => true,
+        _ => contiene(consulta, &etiqueta),
+    };
+    let tramos = if !resaltable {
         Vec::new()
     } else {
         resaltado(consulta, &etiqueta)
@@ -952,7 +975,7 @@ mod tests {
             Orden::ActivarPestana(0)
         );
         // Una coincidencia de más abajo gana a una peor de más arriba.
-        let tabs = vec![pestana("https://a.es/", "Historias", false)];
+        let tabs = vec![pestana("https://a.es/", "Canarios", false)];
         let storage = Storage::in_memory().unwrap();
         storage.add_bookmark("https://b.es/", "Rio", None).unwrap();
         let lista = filas("rio", &tabs, Some(&storage));
@@ -967,6 +990,50 @@ mod tests {
         assert_eq!(elegida(&lista), "Ir a http://localhost:3000");
         // Con el campo vacío, la primera.
         assert_eq!(seleccion_inicial(&filas("", &pestanas(), None)), 0);
+    }
+
+    #[test]
+    fn marcadores_historial_y_pestanas_exigen_la_palabra_seguida() {
+        let storage = Storage::in_memory().unwrap();
+        storage
+            .add_bookmark("https://noticias.es/", "Noticias de software libre", None)
+            .unwrap();
+        storage
+            .record_visit("https://otra.es/", "Noticias de software libre")
+            .unwrap();
+        storage
+            .record_visit("https://motores.es/", "Motores WEB en Rust")
+            .unwrap();
+        storage
+            .add_bookmark("https://guia.es/", "Guía de estilo", None)
+            .unwrap();
+        let tabs = vec![pestana(
+            "https://a.es/",
+            "Noticias de software libre",
+            false,
+        )];
+        let paginas = |consulta: &str| -> Vec<Orden> {
+            filas(consulta, &tabs, Some(&storage))
+                .into_iter()
+                .filter(|f| !matches!(f.seccion, Seccion::Comandos | Seccion::Direccion))
+                .map(|f| f.orden)
+                .collect()
+        };
+        // Las letras de «web» salen sueltas en «software libre»: no cuenta.
+        assert_eq!(
+            paginas("web"),
+            [Orden::Abrir("https://motores.es/".to_owned())]
+        );
+        // Sin tildes ni mayúsculas, por título o por dirección.
+        for consulta in ["guia", "GUÍA.es"] {
+            assert_eq!(
+                paginas(consulta),
+                [Orden::Abrir("https://guia.es/".to_owned())],
+                "{consulta}"
+            );
+        }
+        assert_eq!(paginas("motores.es").len(), 1);
+        assert_eq!(paginas("https://motores").len(), 1);
     }
 
     #[test]

@@ -571,6 +571,39 @@ impl Storage {
         }
     }
 
+    /// Hasta `limit` páginas del historial que `acepta` (url, título), en el
+    /// mismo orden que las sugerencias. El filtro va aquí fuera porque `LIKE`
+    /// distingue las tildes.
+    pub fn history_matching(
+        &self,
+        term: &str,
+        limit: usize,
+        acepta: impl Fn(&str, &str) -> bool,
+    ) -> Vec<(String, String)> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT url, title FROM history
+             ORDER BY
+                CASE WHEN url LIKE ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://' || ?1 || '%' ESCAPE '\\'
+                       OR url LIKE 'https://www.' || ?1 || '%' ESCAPE '\\'
+                     THEN 0 ELSE 1 END,
+                (visit_count * 2) + (last_visit_at / 86400) DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![escapar_like(term)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        match rows {
+            Ok(rows) => rows
+                .filter_map(|r| r.ok())
+                .filter(|(url, titulo)| acepta(url, titulo))
+                .take(limit)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     pub fn save_session(
         &mut self,
         tabs: &[(String, String, Option<u32>)],
