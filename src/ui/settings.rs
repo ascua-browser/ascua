@@ -61,6 +61,8 @@ impl AscuaApp {
         );
         let mut hijo = ui.new_child(
             egui::UiBuilder::new()
+                // Con nombre: sin él, los dos hijos comparten id.
+                .id_salt("ajustes-tarjetas")
                 .max_rect(interior)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
@@ -99,6 +101,7 @@ impl AscuaApp {
         let interior = nav.shrink2(vec2(12.0, 16.0));
         let mut hijo = ui.new_child(
             egui::UiBuilder::new()
+                .id_salt("ajustes-secciones")
                 .max_rect(interior)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
