@@ -541,9 +541,10 @@ fn outline_controls(ui: &mut egui::Ui) {
     idle.bg_stroke = egui::Stroke::new(1.0, TEXT_DORMANT);
 }
 
-/// Fila "etiqueta + control numérico", ambos centrados en la misma línea.
+/// Fila "etiqueta + control numérico", ambos centrados en la misma línea. Si no
+/// caben, el control baja: una fila que se sale ensancha toda la tarjeta.
 fn number_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().interact_size.y = ROW_HEIGHT;
         ui.set_min_height(ROW_HEIGHT);
         add(ui);
