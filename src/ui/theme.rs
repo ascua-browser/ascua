@@ -8,13 +8,10 @@ pub(crate) const ICON_HISTORY: char = '\u{E81C}';
 pub(crate) const ICON_SHIELD: char = '\u{EA18}';
 pub(crate) const ICON_STAR: char = '\u{E734}';
 pub(crate) const ICON_STAR_FILLED: char = '\u{E735}';
-/// Marcapáginas.
-pub(crate) const ICON_BOOKMARKS: char = '\u{E8A4}';
 pub(crate) const ICON_MENU: char = '\u{E700}';
 pub(crate) const ICON_LOCK: char = '\u{E72E}';
 pub(crate) const ICON_GLOBE: char = '\u{E774}';
 pub(crate) const ICON_INFO: char = '\u{E946}';
-pub(crate) const ICON_PRIVATE: char = '\u{E727}';
 /// Flecha hacia abajo sobre una bandeja.
 pub(crate) const ICON_DOWNLOAD: char = '\u{E896}';
 

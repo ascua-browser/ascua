@@ -17,9 +17,9 @@ use crate::ui::dibujo;
 use crate::ui::disposicion::{ANCHO_COLUMNA, ANCHO_PLEGADA, ModoColumna, UMBRAL_PLEGADA};
 use crate::ui::theme::{
     AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_BACK, ICON_FORWARD, ICON_GLOBE, ICON_INFO,
-    ICON_LOCK, ICON_PRIVATE, ICON_REFRESH, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK,
-    PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO,
-    peso_negrita, toolbar_logo_rgba,
+    ICON_LOCK, ICON_REFRESH, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK, PESTANA_ENCIMA,
+    PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO, peso_negrita,
+    toolbar_logo_rgba,
 };
 use crate::util::{display_url, quality_factor};
 use crate::ventana::{self, Area, Arrastre};
@@ -390,18 +390,22 @@ impl AscuaApp {
             .active_tab()
             .map(|t| (t.url.clone(), t.private))
             .unwrap_or_default();
+        // `None`: privada, que lleva el antifaz dibujado.
         let (icono, color) = if privada {
-            (ICON_PRIVATE, BRAND_HOT)
+            (None, BRAND_HOT)
         } else if url.starts_with("https://") {
-            (ICON_LOCK, TEXT_SOFT)
+            (Some(ICON_LOCK), TEXT_SOFT)
         } else if url.starts_with("http://") {
-            (ICON_INFO, BRAND_HOT)
+            (Some(ICON_INFO), BRAND_HOT)
         } else {
-            (ICON_GLOBE, TEXT_SOFT)
+            (Some(ICON_GLOBE), TEXT_SOFT)
         };
         let caja = Rect::from_center_size(pos2(pildora.left() + 18.0, y), vec2(24.0, 24.0));
         let (resp, _) = boton(ui, caja, t(Texto::InformacionDelSitio), self.show_site_info);
-        self.glifo(ui, caja.center(), icono, "*", color, 12.0);
+        match icono {
+            Some(icono) => self.glifo(ui, caja.center(), icono, "*", color, 12.0),
+            None => dibujo::antifaz(ui.painter(), caja.center(), color),
+        }
         if resp.hovered() {
             self.hover_hint = t(Texto::InformacionDelSitio).to_owned();
         }

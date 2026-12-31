@@ -16,10 +16,9 @@ use crate::tabs::TabGroup;
 use crate::ui::dibujo;
 use crate::ui::theme::{
     AMBAR, ANILLO_PISTA, BARRA_LISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA,
-    BRASA_OSCURA, FONDO, ICON_BOOKMARKS, ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, ICON_PRIVATE, INK,
-    LINEA, PESTANA_ACTIVA_DER, PESTANA_ACTIVA_IZQ, PESTANA_ENCIMA, PIE, PIE_ACTIVO, TEXT_DORMANT,
-    TEXT_PRIVATE, TEXT_SOFT, TEXTO_PESTANA, TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA, mezcla,
-    peso_medio, peso_negrita,
+    BRASA_OSCURA, FONDO, ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA, PESTANA_ACTIVA_DER,
+    PESTANA_ACTIVA_IZQ, PESTANA_ENCIMA, PIE, PIE_ACTIVO, TEXT_DORMANT, TEXT_PRIVATE, TEXT_SOFT,
+    TEXTO_PESTANA, TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA, mezcla, peso_medio, peso_negrita,
 };
 use crate::util::short_host;
 
@@ -530,17 +529,7 @@ impl AscuaApp {
         };
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         if fila.privada {
-            if self.icons_loaded {
-                pintor.text(
-                    centro,
-                    egui::Align2::CENTER_CENTER,
-                    ICON_PRIVATE,
-                    egui::FontId::new(14.0, egui::FontFamily::Name("icons".into())),
-                    TEXT_PRIVATE,
-                );
-            } else {
-                pintor.circle_stroke(centro, 5.0, Stroke::new(1.5, TEXT_PRIVATE));
-            }
+            dibujo::antifaz(pintor, centro, TEXT_PRIVATE);
         } else if let Some(tex) = &fila.favicon {
             pintor.image(tex.id(), caja, uv, tinte);
         } else if fila.interna
@@ -728,13 +717,9 @@ impl AscuaApp {
     }
 
     fn draw_footer_button(&mut self, ui: &mut egui::Ui, rect: Rect, boton: BotonPie) {
+        // Los marcadores no tienen un glifo que se les parezca: se dibujan.
         let (glifo, respaldo, ayuda, abierto) = match boton {
-            BotonPie::Marcadores => (
-                ICON_BOOKMARKS,
-                "B",
-                Texto::AyudaMarcadores,
-                self.show_bookmarks,
-            ),
+            BotonPie::Marcadores => (' ', "", Texto::AyudaMarcadores, self.show_bookmarks),
             BotonPie::Historial => (ICON_HISTORY, "H", Texto::AyudaHistorial, self.show_history),
             BotonPie::Descargas => (
                 ICON_DOWNLOAD,
@@ -744,7 +729,7 @@ impl AscuaApp {
             ),
             BotonPie::Menu => (ICON_MENU, "≡", Texto::Menu, self.show_menu),
         };
-        let resp = ui.interact(rect, ui.id().with(("pie", glifo)), Sense::click());
+        let resp = ui.interact(rect, ui.id().with(("pie", respaldo)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(ayuda)));
         let mut color = TEXTO_PIE;
         let mut fondo = PIE;
@@ -773,7 +758,9 @@ impl AscuaApp {
                 },
             );
         }
-        if self.icons_loaded {
+        if boton == BotonPie::Marcadores {
+            dibujo::marcapaginas(pintor, rect.center(), color);
+        } else if self.icons_loaded {
             pintor.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,

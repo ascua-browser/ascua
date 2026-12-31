@@ -133,6 +133,49 @@ pub(crate) fn mas(painter: &egui::Painter, centro: Pos2, lado: f32, color: Color
     );
 }
 
+/// Antifaz de la navegación privada (la fuente de iconos no trae uno).
+pub(crate) fn antifaz(painter: &egui::Painter, centro: Pos2, color: Color32) {
+    let trazo = Stroke::new(1.2, color);
+    let contorno = [
+        vec2(-7.0, -2.0),
+        vec2(-5.0, -3.5),
+        vec2(-2.0, -3.0),
+        vec2(0.0, -2.0),
+        vec2(2.0, -3.0),
+        vec2(5.0, -3.5),
+        vec2(7.0, -2.0),
+        vec2(6.0, 2.0),
+        vec2(3.5, 3.5),
+        vec2(1.5, 2.5),
+        vec2(0.0, 1.0),
+        vec2(-1.5, 2.5),
+        vec2(-3.5, 3.5),
+        vec2(-6.0, 2.0),
+    ];
+    painter.add(egui::Shape::closed_line(
+        contorno.iter().map(|&d| centro + d).collect(),
+        trazo,
+    ));
+    for x in [-3.2, 3.2] {
+        painter.circle_filled(centro + vec2(x, -0.2), 1.2, color);
+    }
+}
+
+/// Cinta de marcapáginas.
+pub(crate) fn marcapaginas(painter: &egui::Painter, centro: Pos2, color: Color32) {
+    let puntos = [
+        vec2(-4.0, -6.0),
+        vec2(4.0, -6.0),
+        vec2(4.0, 6.0),
+        vec2(0.0, 2.8),
+        vec2(-4.0, 6.0),
+    ];
+    painter.add(egui::Shape::closed_line(
+        puntos.iter().map(|&d| centro + d).collect(),
+        Stroke::new(1.1, color),
+    ));
+}
+
 /// Punta de flecha de una sección: hacia abajo si está abierta.
 pub(crate) fn punta(painter: &egui::Painter, centro: Pos2, abierta: bool, color: Color32) {
     let puntos = if abierta {
