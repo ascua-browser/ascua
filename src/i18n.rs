@@ -337,7 +337,7 @@ fn espanol(texto: Texto) -> &'static str {
         T::Historial => "Historial",
         T::Descargas => "Descargas",
         T::Ajustes => "Ajustes",
-        T::AbrirEnPredeterminado => "Abrir en el navegador predeterminado",
+        T::AbrirEnPredeterminado => "Abrir en el predeterminado",
         T::Atras => "Atrás",
         T::Adelante => "Adelante",
         T::Recargar => "Recargar",
