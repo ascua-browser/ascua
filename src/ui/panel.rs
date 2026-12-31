@@ -100,7 +100,7 @@ impl AscuaApp {
     pub(crate) fn cabecera_panel(&mut self, ui: &mut egui::Ui, titulo: &str) -> bool {
         let ancho = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_CABECERA), Sense::hover());
-        let y = rect.center().y - 2.0;
+        let y = rect.center().y - 8.0;
         let galera = dibujo::linea(
             ui.painter(),
             titulo,
