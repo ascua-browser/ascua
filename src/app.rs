@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use crate::adblock::Adblock;
 use crate::diagnostico;
 use crate::downloads::{self, Descargas, Motivo};
+use crate::esquina::Esquina;
 use crate::i18n::{self, Texto, t};
 use crate::memoria;
 use crate::motor::{
@@ -119,6 +120,8 @@ pub(crate) struct AscuaApp {
     pub(crate) ancho_ventana: f32,
     /// Dónde quedó la barra de direcciones (para alinear las sugerencias).
     pub(crate) barra_rect: Option<egui::Rect>,
+    /// Máscara que redondea la esquina de la página.
+    pub(crate) esquina: Esquina,
 }
 
 impl eframe::App for AscuaApp {
@@ -187,6 +190,7 @@ impl eframe::App for AscuaApp {
         if let Some(motor) = &self.motor {
             motor.cancelar_todas_las_descargas();
         }
+        self.esquina.destruir();
     }
 }
 
@@ -325,6 +329,17 @@ impl AscuaApp {
         diagnostico::phase(13);
         self.tabs.set_bounds_active(bounds);
         self.tabs.set_active_visible(visible);
+        if let Some(hwnd) = self.hwnd {
+            let con_vista = self.tabs.active_tab().is_some_and(|t| t.live.is_some());
+            self.esquina.colocar(
+                hwnd,
+                bounds.izquierda,
+                bounds.arriba,
+                ppp,
+                FONDO,
+                visible && con_vista,
+            );
+        }
 
         diagnostico::phase(14);
         self.sync_engine_state(ui.ctx());
@@ -490,8 +505,15 @@ impl AscuaApp {
         if let Some(tab) = self.tabs.active_tab() {
             self.url_input = display_url(&tab.url);
         }
+        // Depuración: ASCUA_DEBUG_COLUMN=plegada|desplegada pisa el ajuste sin
+        // guardarlo.
+        self.columna_forzada = match std::env::var("ASCUA_DEBUG_COLUMN").as_deref() {
+            Ok("plegada") => Some(true),
+            Ok("desplegada") => Some(false),
+            _ => None,
+        };
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
-        // info | comandos | descargas abre ese panel una sola vez al arrancar (para revisarlo
+        // info | comandos | descargas | lista (la de la ventana estrecha) abre ese panel una sola vez al arrancar (para revisarlo
         // sin clics). Cualquier otro valor se ignora. Con `comandos`,
         // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
         // resultados filtrados sin teclado).
@@ -508,6 +530,7 @@ impl AscuaApp {
             "ajustes" => self.show_settings = true,
             "info" => self.show_site_info = true,
             "descargas" => self.show_downloads = true,
+            "lista" => self.lista_abierta = true,
             "comandos" => {
                 self.open_palette();
                 self.paleta.consulta = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();

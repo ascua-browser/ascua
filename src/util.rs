@@ -8,6 +8,13 @@ use std::time::Duration;
 use crate::adblock;
 use crate::motor;
 
+/// `<ancho>x<alto>` de `ASCUA_DEBUG_SIZE`.
+pub(crate) fn tamano_de_depuracion(texto: &str) -> Option<[f32; 2]> {
+    let (ancho, alto) = texto.split_once('x')?;
+    let medida = |v: &str| v.trim().parse::<u16>().ok().filter(|v| *v > 0);
+    Some([f32::from(medida(ancho)?), f32::from(medida(alto)?)])
+}
+
 /// Lo que se muestra en la barra para una URL de tab (vacío en la nueva pestaña).
 pub(crate) fn display_url(url: &str) -> String {
     if url == motor::NEWTAB_URL || url == motor::PRIVATE_NEWTAB_URL {
@@ -494,6 +501,14 @@ mod tests {
     fn url_from_input_vacio() {
         assert_eq!(buscar(""), None);
         assert_eq!(buscar("  \t\n "), None);
+    }
+
+    #[test]
+    fn tamano_de_depuracion_solo_con_dos_medidas() {
+        assert_eq!(tamano_de_depuracion("800x600"), Some([800.0, 600.0]));
+        for malo in ["", "800", "800x", "x600", "0x600", "-1x600", "800X600"] {
+            assert_eq!(tamano_de_depuracion(malo), None, "{malo}");
+        }
     }
 
     #[test]

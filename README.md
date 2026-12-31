@@ -23,7 +23,7 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Panel de información del sitio
 - Popups y `window.open` se abren como pestañas nuevas, no ventanas aparte
 - Recuperación ante crash del renderer (y recreación del engine si muere el browser process)
-- Pestañas en la barra de título
+- Pestañas en una columna lateral plegable (se pliega sola en ventanas estrechas), con la barra de direcciones integrada en la barra de título
 - Paleta de comandos (Ctrl+K)
 - Descargas con panel propio
 - Página de ajustes, con buscador configurable (DuckDuckGo por defecto; Google, Bing, Brave, Startpage o una URL propia)
@@ -58,6 +58,7 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | Ctrl+Shift+N | Nueva pestaña de incógnito |
 | Ctrl+K / Ctrl+Shift+P | Paleta de comandos |
 | Ctrl+J | Descargas |
+| Ctrl+Shift+L | Plegar o desplegar la columna de pestañas |
 | Ctrl+, | Ajustes |
 | Ctrl+R / F5 | Recargar |
 | Alt+← / Alt+→ | Atrás / adelante |
@@ -84,7 +85,9 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_LOG_URLS` | Con `1`, los registros guardan las direcciones completas de las pestañas normales (nunca las de las privadas). Sin ella guardan como mucho el host |
 | `ASCUA_DEBUG_URL` | Dirección que abre al arrancar la pestaña activa |
 | `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
-| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos` o `descargas` |
+| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas` o `lista` (la de pestañas en ventanas estrechas) |
+| `ASCUA_DEBUG_COLUMN` | `plegada` o `desplegada`: estado de la columna de pestañas, sin guardarlo |
+| `ASCUA_DEBUG_SIZE` | Tamaño inicial de la ventana en píxeles lógicos, como `800x600` |
 | `ASCUA_DEBUG_QUERY` | Texto inicial de la paleta cuando `ASCUA_DEBUG_OPEN=comandos` |
 | `ASCUA_DEBUG_DOWNLOAD_DIR` | Carpeta de descargas, por encima del ajuste |
 | `ASCUA_DEBUG_MAXIMIZED` | Con `1`, arranca maximizado |

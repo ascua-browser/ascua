@@ -8,6 +8,7 @@ mod app;
 mod diagnostico;
 mod downloads;
 mod entorno;
+mod esquina;
 mod fuzzy;
 mod i18n;
 mod instancias;
@@ -69,10 +70,16 @@ fn main() -> eframe::Result {
         );
     }
     // ASCUA_NATIVE_TITLEBAR=1: salida de emergencia, con la barra de título de
-    // Windows y la disposición anterior (ver ventana.rs).
+    // Windows encima de la franja (ver ventana.rs).
     let native_titlebar = std::env::var("ASCUA_NATIVE_TITLEBAR").is_ok_and(|v| v == "1");
+    // Depuración: ASCUA_DEBUG_SIZE=<ancho>x<alto>, tamaño inicial en píxeles
+    // lógicos.
+    let tamano = std::env::var("ASCUA_DEBUG_SIZE")
+        .ok()
+        .and_then(|v| util::tamano_de_depuracion(&v))
+        .unwrap_or([1200.0, 800.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1200.0, 800.0])
+        .with_inner_size(tamano)
         .with_title("Ascua")
         .with_icon(std::sync::Arc::new({
             let (rgba, width, height) = window_icon_rgba(128);
@@ -83,8 +90,8 @@ fn main() -> eframe::Result {
             }
         }));
     if !native_titlebar {
-        // Que siempre quepan los botones de ventana, la zona de arrastre y algo
-        // de fila de pestañas.
+        // Que siempre quepa la franja: contador, navegación, barra de
+        // direcciones y botones de ventana.
         viewport = viewport.with_min_inner_size([480.0, 240.0]);
     }
     let options = eframe::NativeOptions {
