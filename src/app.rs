@@ -216,6 +216,15 @@ impl AscuaApp {
                 self.env.auto_update(&self.settings),
                 self.env.sin_actualizaciones(),
             );
+            // Depuración: ASCUA_DEBUG_SCALE=1.25 pinta la interfaz a esa escala
+            // sin tocar la de Windows (la página sigue con la del sistema).
+            if let Some(escala) = std::env::var("ASCUA_DEBUG_SCALE")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|e| (0.5..=4.0).contains(e))
+            {
+                ui.ctx().set_pixels_per_point(escala);
+            }
             // Depuración: ASCUA_DEBUG_MAXIMIZED=1 maximiza al arrancar, por la
             // misma vía que el botón (pedirlo al crear la ventana la deja con el
             // tamaño inicial).

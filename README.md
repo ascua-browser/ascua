@@ -90,6 +90,7 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_SIZE` | Tamaño inicial de la ventana en píxeles lógicos, como `800x600` |
 | `ASCUA_DEBUG_QUERY` | Texto inicial de la paleta (`ASCUA_DEBUG_OPEN=comandos`) o de la búsqueda del historial (`historial`); con `menu-pestana`, número de la pestaña (desde 0) |
 | `ASCUA_DEBUG_DOWNLOAD_DIR` | Carpeta de descargas, por encima del ajuste |
+| `ASCUA_DEBUG_SCALE` | Escala de la interfaz, como `1.25`, sin tocar la de Windows (la página sigue con la del sistema) |
 | `ASCUA_DEBUG_MAXIMIZED` | Con `1`, arranca maximizado |
 | `ASCUA_DEBUG_WEBVIEW_ARGS` | Con `1`, se respeta `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (por ejemplo para `--remote-debugging-port`). Sin ella, Ascua quita al arrancar esa y las demás variables `WEBVIEW2_*` del cargador |
 
