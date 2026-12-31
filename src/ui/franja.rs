@@ -31,6 +31,20 @@ const ALTO_PILDORA: f32 = 32.0;
 const ANCHO_MAXIMO_PILDORA: f32 = 600.0;
 /// Alto de los botones de ventana, pegados al borde superior.
 const ALTO_BOTONES_VENTANA: f32 = 36.0;
+/// Ancho de la píldora que se protege cuando la columna se ensancha.
+const PILDORA_COMODA: f32 = 260.0;
+/// Lo que ocupan atrás, adelante y recargar, y los márgenes de la píldora.
+const ANCHO_NAVEGACION: f32 = 100.0;
+const MARGENES_PILDORA: f32 = 24.0;
+
+/// Dónde empieza la navegación: tras la columna, salvo que eso dejara la barra
+/// de direcciones sin sitio (un panel en una ventana estrecha); entonces se
+/// monta sobre ella. `derecha` es donde empiezan los botones de ventana.
+fn inicio_navegacion(ancho_columna: f32, derecha: f32) -> f32 {
+    (ancho_columna + 4.0)
+        .min(derecha - ANCHO_NAVEGACION - MARGENES_PILDORA - PILDORA_COMODA)
+        .max(ANCHO_PLEGADA + 4.0)
+}
 
 /// Identificador fijo del campo de direcciones, para saber si tiene el foco
 /// antes de dibujarlo.
@@ -145,15 +159,29 @@ impl AscuaApp {
         // Lo que no arrastra la ventana.
         let mut huecos: Vec<Rect> = Vec::new();
         let estrecha = modo == ModoColumna::Oculta;
+        let ancho_boton = if estrecha {
+            36.0
+        } else if franja.width() < UMBRAL_PLEGADA {
+            42.0
+        } else {
+            46.0
+        };
+        let botones_ventana = if self.custom_titlebar {
+            3.0 * ancho_boton
+        } else {
+            0.0
+        };
+        let derecha = franja.right() - botones_ventana;
 
         let mut x = match modo {
-            ModoColumna::Desplegada => {
-                self.draw_brand(ui, franja, ANCHO_COLUMNA, &mut huecos, pending);
-                franja.left() + ANCHO_COLUMNA + 4.0
-            }
-            ModoColumna::Panel => {
-                self.draw_brand(ui, franja, ANCHO_PANEL, &mut huecos, pending);
-                franja.left() + ANCHO_PANEL + 4.0
+            ModoColumna::Desplegada | ModoColumna::Panel => {
+                let columna = if modo == ModoColumna::Panel {
+                    ANCHO_PANEL
+                } else {
+                    ANCHO_COLUMNA
+                };
+                self.draw_brand(ui, franja, columna, &mut huecos, pending);
+                franja.left() + inicio_navegacion(columna, derecha - franja.left())
             }
             ModoColumna::Plegada => {
                 self.draw_folded_brand(ui, franja, &mut huecos);
@@ -216,22 +244,13 @@ impl AscuaApp {
             x = caja.right() + if estrecha { 0.0 } else { 2.0 };
         }
 
-        let mut derecha = franja.right();
         if self.custom_titlebar {
-            let ancho_boton = if estrecha {
-                36.0
-            } else if franja.width() < UMBRAL_PLEGADA {
-                42.0
-            } else {
-                46.0
-            };
             let area = Rect::from_min_max(
-                pos2(franja.right() - 3.0 * ancho_boton, franja.top()),
+                pos2(derecha, franja.top()),
                 pos2(franja.right(), franja.top() + ALTO_BOTONES_VENTANA),
             );
             self.draw_window_buttons(ui, area);
             huecos.push(area);
-            derecha = area.left();
         }
 
         let margen = if estrecha { 2.0 } else { 6.0 };
@@ -681,6 +700,22 @@ impl AscuaApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_panel_en_ventana_estrecha_no_aplasta_la_barra() {
+        // Con sitio, la navegación empieza donde acaba la columna.
+        assert_eq!(inicio_navegacion(ANCHO_PANEL, 1150.0), ANCHO_PANEL + 4.0);
+        assert_eq!(inicio_navegacion(ANCHO_COLUMNA, 774.0), ANCHO_COLUMNA + 4.0);
+        // A 640 px con un panel, la píldora conserva su ancho.
+        let derecha = 640.0 - 3.0 * 42.0;
+        let x = inicio_navegacion(ANCHO_PANEL, derecha);
+        assert_eq!(
+            derecha - x - ANCHO_NAVEGACION - MARGENES_PILDORA,
+            PILDORA_COMODA
+        );
+        // La marca sigue cabiendo delante.
+        assert!(x > 120.0);
+    }
 
     #[test]
     fn la_direccion_resalta_el_host() {
