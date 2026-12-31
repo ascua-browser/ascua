@@ -85,6 +85,46 @@ pub(crate) fn inicial_de_sitio(host: &str, titulo: &str) -> (char, [u8; 3]) {
     (letra, COLORES_SITIO[semilla as usize % COLORES_SITIO.len()])
 }
 
+/// Icono de un sitio en 16×16: su imagen (favicon o logo) o, sin ella, la
+/// inicial sobre su color.
+pub(crate) fn pintar_sitio(
+    pintor: &egui::Painter,
+    centro: egui::Pos2,
+    imagen: Option<&egui::TextureHandle>,
+    host: &str,
+    titulo: &str,
+    dormida: bool,
+) {
+    let caja = Rect::from_center_size(centro, vec2(LADO_ICONO, LADO_ICONO));
+    if let Some(tex) = imagen {
+        // Las dormidas, apagadas.
+        let tinte = if dormida {
+            Color32::from_white_alpha(107)
+        } else {
+            Color32::WHITE
+        };
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        pintor.image(tex.id(), caja, uv, tinte);
+        return;
+    }
+    let (letra, [r, g, b]) = inicial_de_sitio(host, titulo);
+    let mut fondo = Color32::from_rgb(r, g, b);
+    let mut tinta = BRAND_CARBON;
+    if dormida {
+        let gris = ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8;
+        fondo = mezcla(FONDO, Color32::from_gray(gris), 0.42);
+        tinta = FONDO;
+    }
+    pintor.rect_filled(caja, 4.0, fondo);
+    pintor.text(
+        centro,
+        egui::Align2::CENTER_CENTER,
+        letra,
+        egui::FontId::new(10.0, peso_negrita()),
+        tinta,
+    );
+}
+
 /// Datos de una pestaña, copiados para no tener `self.tabs` prestado al pintar.
 struct Fila {
     titulo: String,
@@ -504,41 +544,24 @@ impl AscuaApp {
 
     /// Antifaz si es privada; si no, el favicon o la inicial del sitio.
     fn draw_site_icon(&mut self, ui: &egui::Ui, centro: egui::Pos2, fila: &Fila) {
-        let pintor = ui.painter();
-        let caja = Rect::from_center_size(centro, vec2(LADO_ICONO, LADO_ICONO));
-        // Las dormidas, apagadas.
-        let tinte = if fila.dormida {
-            Color32::from_white_alpha(107)
-        } else {
-            Color32::WHITE
-        };
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         if fila.privada {
-            dibujo::antifaz(pintor, centro, TEXT_PRIVATE);
-        } else if let Some(tex) = &fila.favicon {
-            pintor.image(tex.id(), caja, uv, tinte);
-        } else if fila.interna
-            && let Some(tex) = self.logo_texture(ui.ctx())
-        {
-            pintor.image(tex.id(), caja, uv, tinte);
-        } else {
-            let (letra, [r, g, b]) = inicial_de_sitio(&fila.host, &fila.titulo);
-            let mut fondo = Color32::from_rgb(r, g, b);
-            let mut tinta = BRAND_CARBON;
-            if fila.dormida {
-                let gris = ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8;
-                fondo = mezcla(FONDO, Color32::from_gray(gris), 0.42);
-                tinta = FONDO;
-            }
-            pintor.rect_filled(caja, 4.0, fondo);
-            pintor.text(
-                centro,
-                egui::Align2::CENTER_CENTER,
-                letra,
-                egui::FontId::new(10.0, peso_negrita()),
-                tinta,
-            );
+            dibujo::antifaz(ui.painter(), centro, TEXT_PRIVATE);
+            return;
         }
+        let logo = if fila.favicon.is_none() && fila.interna {
+            self.logo_texture(ui.ctx())
+        } else {
+            None
+        };
+        let imagen = fila.favicon.as_ref().or(logo.as_ref());
+        pintar_sitio(
+            ui.painter(),
+            centro,
+            imagen,
+            &fila.host,
+            &fila.titulo,
+            fila.dormida,
+        );
     }
 
     fn draw_new_tab_row(&mut self, ui: &mut egui::Ui, plegada: bool, pending: &mut Vec<Action>) {

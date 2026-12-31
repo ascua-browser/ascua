@@ -13,12 +13,13 @@ use crate::i18n::{self, Idioma, Texto, t};
 use crate::motor;
 use crate::storage::Storage;
 use crate::tabs::{Tab, TabGroup};
+use crate::ui::columna::pintar_sitio;
 use crate::ui::dibujo;
 use crate::ui::theme::{
     AMBAR, BRASA, ICON_ADD, ICON_BACK, ICON_CLOSE, ICON_COLUMN, ICON_COMMANDS, ICON_DOWNLOAD,
     ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_REFRESH, ICON_SEARCH,
-    ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_TABS, INK, PALETA_BORDE, PALETA_FONDO,
-    SURFACE_FIELD, TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
+    ICON_SETTINGS, ICON_SHIELD, ICON_STAR, INK, PALETA_BORDE, PALETA_FONDO, SURFACE_FIELD,
+    TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
 };
 use crate::util::{es_busqueda, short_host, url_from_input};
 
@@ -554,6 +555,8 @@ impl AscuaApp {
         let mut elegida = enter.then_some(seleccion);
         let consulta = self.paleta.consulta.trim().to_owned();
         let con_iconos = self.icons_loaded;
+        let logo = self.logo_texture(ui.ctx());
+        let tabs = &self.tabs.tabs;
 
         let alto = (fondo - ui.cursor().top() - 11.0).max(0.0);
         egui::ScrollArea::vertical()
@@ -568,7 +571,14 @@ impl AscuaApp {
                         anterior = Some(fila.seccion);
                         dibujar_rotulo(ui, fila.seccion)
                     });
+                    let pestana = match fila.orden {
+                        Orden::ActivarPestana(n) => tabs.get(n),
+                        _ => None,
+                    };
                     let resp = dibujar_fila(ui, fila, i == seleccion, &consulta, con_iconos);
+                    if let Some(tab) = pestana.filter(|_| !fila.privada) {
+                        icono_de_pestana(ui, resp.rect, tab, logo.as_ref());
+                    }
                     // Solo si el ratón se mueve: parado no pisa al teclado.
                     if raton_movido && resp.hovered() {
                         seleccion = i;
@@ -643,9 +653,34 @@ fn dibujar_rotulo(ui: &mut egui::Ui, seccion: Seccion) -> Rect {
     rect
 }
 
+/// El favicon de la pestaña o la inicial de su sitio, como en la columna.
+fn icono_de_pestana(ui: &egui::Ui, fila: Rect, tab: &Tab, logo: Option<&egui::TextureHandle>) {
+    let interna = tab.url == motor::NEWTAB_URL || tab.url == motor::PRIVATE_NEWTAB_URL;
+    let host = if interna {
+        String::new()
+    } else {
+        short_host(&tab.url)
+    };
+    let imagen = tab.favicon.as_ref().or(logo.filter(|_| interna));
+    pintar_sitio(
+        ui.painter(),
+        pos2(fila.left() + 19.0, fila.center().y),
+        imagen,
+        &host,
+        tab.titulo_visible(i18n::idioma()),
+        false,
+    );
+}
+
+/// Las privadas y el comando que abre una llevan el antifaz, como en el menú.
+fn lleva_antifaz(fila: &Fila) -> bool {
+    fila.privada || fila.orden == Orden::NuevaPrivada
+}
+
 fn icono_de(fila: &Fila) -> char {
     match (&fila.orden, fila.seccion) {
-        (_, Seccion::Pestanas) => ICON_TABS,
+        // Encima va el icono del sitio: ver `icono_de_pestana`.
+        (_, Seccion::Pestanas) => ' ',
         (_, Seccion::Historial) => ICON_HISTORY,
         (_, Seccion::Marcadores) => ICON_STAR,
         (_, Seccion::Direccion) => ICON_ENTER,
@@ -701,9 +736,9 @@ fn dibujar_fila(
     }
     let y = rect.center().y;
     let color = if fila.privada { TEXT_PRIVATE } else { INK };
-    if fila.privada {
+    if lleva_antifaz(fila) {
         dibujo::antifaz(&pintor, pos2(rect.left() + 19.0, y), TEXT_PRIVATE);
-    } else {
+    } else if fila.seccion != Seccion::Pestanas {
         dibujo::glifo(
             &pintor,
             con_iconos,

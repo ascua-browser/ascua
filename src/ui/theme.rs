@@ -22,7 +22,6 @@ pub(crate) const ICON_EDIT: char = '\u{E70F}';
 pub(crate) const ICON_ENTER: char = '\u{E751}';
 pub(crate) const ICON_COMMANDS: char = '\u{E756}';
 pub(crate) const ICON_OPEN_OUT: char = '\u{E8A7}';
-pub(crate) const ICON_TABS: char = '\u{E8C8}';
 pub(crate) const ICON_FOLDER: char = '\u{E8B7}';
 pub(crate) const ICON_MOVE: char = '\u{E8DE}';
 pub(crate) const ICON_CHECK: char = '\u{E73E}';
