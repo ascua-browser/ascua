@@ -22,9 +22,9 @@ use crate::util::{es_busqueda, short_host, url_from_input};
 pub(crate) const ANCHO_PALETA: f32 = 720.0;
 const ALTO_FILA: f32 = 32.0;
 const ALTO_SECCION: f32 = 24.0;
-/// Unas trece, más media de propina: así asoma la primera pestaña bajo los
+/// Unas catorce, más media de propina: así asoma la primera pestaña bajo los
 /// comandos y se ve que la lista sigue.
-const FILAS_VISIBLES: f32 = 14.5;
+const FILAS_VISIBLES: f32 = 15.5;
 /// Coincidencias máximas de marcadores y de historial.
 const MAX_GUARDADAS: usize = 5;
 
@@ -78,6 +78,7 @@ pub(crate) enum Orden {
     Ajustes,
     Descargas,
     AlternarBloqueo,
+    AlternarColumna,
     NavegadorExterno,
     /// Instalar la versión descargada.
     Actualizar,
@@ -135,6 +136,12 @@ const COMANDOS: &[(Orden, Texto, &str, bool)] = &[
         true,
     ),
     (Orden::Ajustes, Texto::Ajustes, "Ctrl+,", false),
+    (
+        Orden::AlternarColumna,
+        Texto::AlternarColumna,
+        "Ctrl+Shift+L",
+        false,
+    ),
     (Orden::AlternarBloqueo, Texto::AlternarBloqueo, "", true),
     (
         Orden::NavegadorExterno,
@@ -398,6 +405,7 @@ impl AscuaApp {
             Orden::Ajustes => self.toggle_settings(),
             Orden::Descargas => self.toggle_downloads(),
             Orden::AlternarBloqueo => self.toggle_site_adblock(pending),
+            Orden::AlternarColumna => self.alternar_columna(),
             Orden::NavegadorExterno => pending.push(Action::OpenInDefaultBrowser),
             Orden::Actualizar => self.reiniciar_para_actualizar(ctx),
             Orden::ActivarPestana(i) => pending.push(Action::ActivateTab(i)),

@@ -75,6 +75,21 @@ impl AscuaApp {
         self.show_settings = false;
         self.show_downloads = false;
         self.paleta.abierta = false;
+        self.lista_abierta = false;
+    }
+
+    pub(crate) fn toggle_menu(&mut self) {
+        let abrir = !self.show_menu;
+        self.close_overlays();
+        self.show_menu = abrir;
+    }
+
+    /// Abre o cierra la lista de pestañas de la ventana estrecha.
+    pub(crate) fn toggle_tab_list(&mut self) {
+        let abrir = !self.lista_abierta;
+        self.close_overlays();
+        self.lista_abierta = abrir;
+        self.scroll_to_active = abrir;
     }
 
     /// Panel de información del sitio (candado): seguridad + permisos + cookies.

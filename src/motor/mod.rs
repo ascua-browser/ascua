@@ -19,7 +19,7 @@ mod webview2;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::HWND;
@@ -94,6 +94,8 @@ pub struct NuevaVista<'a> {
     /// El motor suma aquí las peticiones que bloquea.
     pub bloqueadas: Arc<AtomicU32>,
     pub favicon: FaviconSlot,
+    /// A `true` mientras la página de arriba se está cargando.
+    pub cargando: Arc<AtomicBool>,
     pub privada: bool,
     /// Id de la pestaña, que vuelve en los eventos que la afectan.
     pub pestana: u64,
@@ -135,6 +137,8 @@ pub enum Atajo {
     Reload,
     Back,
     Forward,
+    /// Plegar o desplegar la columna de pestañas.
+    ToggleColumn,
     GotoTab(usize),
 }
 
@@ -275,6 +279,15 @@ pub trait Vista {
     fn atras(&self);
     fn adelante(&self);
     fn recargar(&self);
+
+    /// Si hay a dónde volver y a dónde avanzar en el historial de la vista.
+    fn puede_retroceder(&self) -> bool {
+        true
+    }
+
+    fn puede_avanzar(&self) -> bool {
+        true
+    }
 
     /// Dirección actual; vacía si no se sabe.
     fn url(&self) -> String;

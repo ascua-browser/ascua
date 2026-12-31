@@ -17,6 +17,10 @@ impl AscuaApp {
         }) {
             self.toggle_palette();
         }
+        // Antes que Ctrl+L: egui deja pasar Mayús al comparar modificadores.
+        if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::L)) {
+            self.alternar_columna();
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::J)) {
             self.toggle_downloads();
         }
@@ -112,9 +116,9 @@ impl AscuaApp {
             }
         }
 
-        // Menús de pestaña y de grupo: los paneles cierran con Esc en
-        // `draw_overlay`.
-        if (self.tab_menu.is_some() || self.group_menu.is_some())
+        // Menús de pestaña y de grupo y la lista estrecha: los paneles cierran
+        // con Esc en `draw_overlay`.
+        if (self.tab_menu.is_some() || self.group_menu.is_some() || self.lista_abierta)
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.close_overlays();

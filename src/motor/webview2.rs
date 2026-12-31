@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -42,9 +42,9 @@ use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    StateChangedEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -419,6 +419,42 @@ thread_local! {
     static SOLO_DESCARGA: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// Direcciones que la próxima vez se descargan con el diálogo a la vista.
     static CON_AVISO: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Mantiene `cargando` mientras dura la navegación de la página.
+fn hook_carga(core: &ICoreWebView2, cargando: Arc<AtomicBool>) -> Result<(), webview2_com::Error> {
+    // La navegación en curso: el final de una que otra ha interrumpido no
+    // apaga el indicador.
+    let actual = Rc::new(Cell::new(0u64));
+    let mut token: i64 = 0;
+    let (en_curso, indicador) = (Rc::clone(&actual), Arc::clone(&cargando));
+    let empieza = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+            let mut id = 0u64;
+            // SAFETY: argumentos vivos durante el evento; `id` es local.
+            unsafe { args.NavigationId(&mut id)? };
+            en_curso.set(id);
+            indicador.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }));
+    let termina = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+            let mut id = 0u64;
+            // SAFETY: como arriba.
+            unsafe { args.NavigationId(&mut id)? };
+            if id == actual.get() {
+                cargando.store(false, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }));
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        core.add_NavigationStarting(&empieza, &mut token)?;
+        core.add_NavigationCompleted(&termina, &mut token)?;
+    }
+    Ok(())
 }
 
 /// Apunta que la pestaña llega a mostrar una página. Una navegación que acaba en
@@ -950,6 +986,7 @@ impl MotorWebView2 {
         adblock: Arc<Adblock>,
         blocked_counter: Arc<AtomicU32>,
         favicon_slot: FaviconSlot,
+        cargando: Arc<AtomicBool>,
         private: bool,
         tab_id: u64,
         navigate_to: Option<&str>,
@@ -995,6 +1032,7 @@ impl MotorWebView2 {
         self.hook_adblock(&core, Arc::clone(&adblock), blocked_counter, private)?;
         self.hook_cosmetics(&core, adblock)?;
         let _ = hook_favicon(&core, favicon_slot);
+        let _ = hook_carga(&core, cargando);
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
         let _ = hook_process_failed(&core, tab_id);
@@ -1160,6 +1198,7 @@ impl MotorWebView2 {
                     (true, false, 0x57) => Some(Atajo::CloseTab),            // Ctrl+W
                     (true, false, 0x09) if shift => Some(Atajo::PrevTab),    // Ctrl+Shift+Tab
                     (true, false, 0x09) => Some(Atajo::NextTab),             // Ctrl+Tab
+                    (true, false, 0x4C) if shift => Some(Atajo::ToggleColumn), // Ctrl+Shift+L
                     (true, false, 0x4C) => Some(Atajo::FocusBar),            // Ctrl+L
                     (true, false, 0x48) => Some(Atajo::History),             // Ctrl+H
                     (true, false, 0x4A) => Some(Atajo::Downloads),           // Ctrl+J
@@ -1392,6 +1431,7 @@ impl Motor for MotorWebView2 {
             nueva.adblock,
             nueva.bloqueadas,
             nueva.favicon,
+            nueva.cargando,
             nueva.privada,
             nueva.pestana,
             nueva.url,
@@ -1509,6 +1549,18 @@ impl Vista for VistaWebView2 {
 
     fn titulo(&self) -> String {
         document_title(&self.core)
+    }
+
+    fn puede_retroceder(&self) -> bool {
+        let mut puede = BOOL::default();
+        // SAFETY: vista viva; `puede` es local.
+        unsafe { self.core.CanGoBack(&mut puede).is_ok() && puede.as_bool() }
+    }
+
+    fn puede_avanzar(&self) -> bool {
+        let mut puede = BOOL::default();
+        // SAFETY: como arriba.
+        unsafe { self.core.CanGoForward(&mut puede).is_ok() && puede.as_bool() }
     }
 
     fn poner_zona(&self, zona: Zona) {

@@ -8,10 +8,6 @@ use crate::app::AscuaApp;
 use crate::i18n::{Texto, t};
 use crate::ui::theme::{BRAND_INK, SURFACE_TAB_ACTIVE};
 
-/// Ancho de cada botón de ventana, en píxeles lógicos.
-const BUTTON_WIDTH: f32 = 46.0;
-/// Ancho total de los tres botones.
-pub(crate) const BUTTONS_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
 const CLOSE_HOVER: egui::Color32 = egui::Color32::from_rgb(0xc4, 0x2b, 0x1c);
 /// Lado del dibujo de cada icono.
 const ICON_SIZE: f32 = 10.0;
@@ -45,10 +41,10 @@ impl WindowButton {
 }
 
 impl AscuaApp {
-    /// Dibuja los tres botones llenando `area` (pegada a la esquina superior
-    /// derecha de la ventana). `icon_y` es el centro de las pestañas: los iconos
-    /// van a su altura aunque el botón llegue hasta el borde superior.
-    pub(crate) fn draw_window_buttons(&mut self, ui: &mut egui::Ui, area: egui::Rect, icon_y: f32) {
+    /// Dibuja los tres botones repartiéndose `area`, pegada a la esquina
+    /// superior derecha de la ventana.
+    pub(crate) fn draw_window_buttons(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        let ancho = area.width() / 3.0;
         let maximized = self.hwnd.is_some_and(crate::ventana::maximizada);
         let middle = if maximized {
             WindowButton::Restore
@@ -58,8 +54,8 @@ impl AscuaApp {
         let buttons = [WindowButton::Minimize, middle, WindowButton::Close];
         for (n, button) in buttons.into_iter().enumerate() {
             let rect = egui::Rect::from_min_size(
-                egui::pos2(area.left() + n as f32 * BUTTON_WIDTH, area.top()),
-                egui::vec2(BUTTON_WIDTH, area.height()),
+                egui::pos2(area.left() + n as f32 * ancho, area.top()),
+                egui::vec2(ancho, area.height()),
             );
             // El id no depende del estado, para no perder el clic al alternar.
             let resp = ui.interact(
@@ -80,7 +76,7 @@ impl AscuaApp {
                 };
                 ui.painter().rect_filled(rect, 0.0, fill);
             }
-            paint_icon(ui, button, egui::pos2(rect.center().x, icon_y), color);
+            paint_icon(ui, button, rect.center(), color);
             if resp.on_hover_text(button.label()).clicked() {
                 ui.ctx().send_viewport_cmd(button.command());
             }

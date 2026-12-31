@@ -4,12 +4,12 @@ use eframe::egui;
 pub(crate) const ICON_BACK: char = '\u{E72B}';
 pub(crate) const ICON_FORWARD: char = '\u{E72A}';
 pub(crate) const ICON_REFRESH: char = '\u{E72C}';
-pub(crate) const ICON_ADD: char = '\u{E710}';
 pub(crate) const ICON_HISTORY: char = '\u{E81C}';
 pub(crate) const ICON_SHIELD: char = '\u{EA18}';
 pub(crate) const ICON_STAR: char = '\u{E734}';
 pub(crate) const ICON_STAR_FILLED: char = '\u{E735}';
-pub(crate) const ICON_FOLDER: char = '\u{E8B7}';
+/// Marcapáginas.
+pub(crate) const ICON_BOOKMARKS: char = '\u{E8A4}';
 pub(crate) const ICON_MENU: char = '\u{E700}';
 pub(crate) const ICON_LOCK: char = '\u{E72E}';
 pub(crate) const ICON_GLOBE: char = '\u{E774}';
@@ -26,12 +26,21 @@ pub(crate) fn load_fonts(ctx: &egui::Context) -> bool {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
 
-    fonts.font_data.insert(
-        "space-grotesk".to_owned(),
-        Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../assets/SpaceGrotesk.ttf"
-        ))),
-    );
+    // La fuente es variable: cada peso es la misma con otra coordenada `wght`.
+    // `from_static` no copia los bytes, los tres comparten los del ejecutable.
+    for (nombre, peso) in PESOS {
+        let tweak = egui::FontTweak {
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", peso)]),
+            ..Default::default()
+        };
+        fonts.font_data.insert(
+            nombre.to_owned(),
+            Arc::new(
+                egui::FontData::from_static(include_bytes!("../../assets/SpaceGrotesk.ttf"))
+                    .tweak(tweak),
+            ),
+        );
+    }
 
     // Carga la primera ruta que exista; devuelve true si cargó.
     fn load(fonts: &mut egui::FontDefinitions, name: &str, paths: &[&str]) -> bool {
@@ -91,7 +100,7 @@ pub(crate) fn load_fonts(ctx: &egui::Context) -> bool {
         .get(&egui::FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    let mut chain = vec!["space-grotesk".to_owned()];
+    let mut chain = Vec::new();
     if segoe {
         chain.push("segoe-ui".to_owned());
     }
@@ -105,10 +114,73 @@ pub(crate) fn load_fonts(ctx: &egui::Context) -> bool {
         chain.push("emoji".to_owned());
     }
     chain.extend(existing);
-    fonts.families.insert(egui::FontFamily::Proportional, chain);
+    // Una familia por peso, cada una con los mismos respaldos; la proporcional
+    // es la de 400.
+    for (nombre, _) in PESOS {
+        let mut cadena = vec![nombre.to_owned()];
+        cadena.extend(chain.iter().cloned());
+        let familia = if nombre == PESOS[0].0 {
+            egui::FontFamily::Proportional
+        } else {
+            egui::FontFamily::Name(nombre.into())
+        };
+        fonts.families.insert(familia, cadena);
+    }
 
     ctx.set_fonts(fonts);
     icons_loaded
+}
+
+const PESOS: [(&str, f32); 3] = [("sg-400", 400.0), ("sg-500", 500.0), ("sg-700", 700.0)];
+
+/// Space Grotesk 500 (título de la pestaña activa).
+pub(crate) fn peso_medio() -> egui::FontFamily {
+    egui::FontFamily::Name(PESOS[1].0.into())
+}
+
+/// Space Grotesk 700 (marca, cabeceras de grupo, contadores).
+pub(crate) fn peso_negrita() -> egui::FontFamily {
+    egui::FontFamily::Name(PESOS[2].0.into())
+}
+
+// Disposición «Lateral»: franja superior, columna de pestañas y pie.
+/// Fondo de la franja y de la columna; también el de la máscara de la esquina.
+pub(crate) const FONDO: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x0c, 0x0a);
+pub(crate) const INK: egui::Color32 = BRAND_INK;
+pub(crate) const AMBAR: egui::Color32 = BRAND_ACCENT;
+pub(crate) const BRASA: egui::Color32 = BRAND_PRIMARY;
+pub(crate) const BRASA_OSCURA: egui::Color32 = egui::Color32::from_rgb(0xd4, 0x2a, 0x12);
+pub(crate) const BRASA_CLARA: egui::Color32 = egui::Color32::from_rgb(0xff, 0xe2, 0xa0);
+pub(crate) const LINEA: egui::Color32 = BORDER;
+/// Título de las pestañas en reposo.
+pub(crate) const TEXTO_PESTANA: egui::Color32 = egui::Color32::from_rgb(0xbe, 0xb3, 0xa8);
+/// Iconos del pie.
+pub(crate) const TEXTO_PIE: egui::Color32 = egui::Color32::from_rgb(0xcf, 0xc5, 0xba);
+pub(crate) const TEXTO_MARCA: egui::Color32 = egui::Color32::from_rgb(0xb3, 0xa8, 0x9d);
+pub(crate) const PESTANA_ACTIVA_IZQ: egui::Color32 = egui::Color32::from_rgb(0x43, 0x28, 0x1a);
+pub(crate) const PESTANA_ACTIVA_DER: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1f, 0x18);
+pub(crate) const PESTANA_ENCIMA: egui::Color32 = egui::Color32::from_rgb(0x23, 0x1d, 0x19);
+pub(crate) const BOTON_X: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x30, 0x2a);
+pub(crate) const PIE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x15, 0x12);
+pub(crate) const PIE_ACTIVO: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x2a, 0x1d);
+pub(crate) const ANILLO_PISTA: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3d, 0x32);
+pub(crate) const BARRA_LISTA: egui::Color32 = egui::Color32::from_rgb(0x4d, 0x40, 0x37);
+pub(crate) const URL_FONDO: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x17, 0x14);
+pub(crate) const URL_BORDE: egui::Color32 = egui::Color32::from_rgb(0x30, 0x27, 0x1f);
+pub(crate) const ESCUDO_FONDO: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1e, 0x13);
+/// Opacidad del rojo del fondo de una pestaña privada.
+pub(crate) const TINTE_PRIVADA: f32 = 0.09;
+/// Opacidad del color del grupo en el fondo de su sección.
+pub(crate) const TINTE_GRUPO: f32 = 0.09;
+
+/// Mezcla en espacio sRGB, como `color-mix` de las maquetas.
+pub(crate) fn mezcla(fondo: egui::Color32, color: egui::Color32, parte: f32) -> egui::Color32 {
+    let c = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * parte).round() as u8;
+    egui::Color32::from_rgb(
+        c(fondo.r(), color.r()),
+        c(fondo.g(), color.g()),
+        c(fondo.b(), color.b()),
+    )
 }
 
 // Paleta de marca Ascua — "Brasa": carbón, naranja brasa y ámbar.
@@ -142,8 +214,8 @@ const HOVER_BORDER: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x5c, 0x1c);
 // Texto secundario.
 /// Texto atenuado: ayudas, contadores, iconos neutros.
 pub(crate) const TEXT_SOFT: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x8f, 0x84);
-/// Pestañas dormidas.
-pub(crate) const TEXT_DORMANT: egui::Color32 = egui::Color32::from_rgb(0x8a, 0x7f, 0x74);
+/// Pestañas dormidas y resumen del pie.
+pub(crate) const TEXT_DORMANT: egui::Color32 = egui::Color32::from_rgb(0x85, 0x7a, 0x6f);
 /// Título de pestañas privadas (rojo aclarado para que se lea como texto).
 pub(crate) const TEXT_PRIVATE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x6b, 0x55);
 
@@ -247,7 +319,7 @@ pub(crate) fn window_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
     png_rgba(include_bytes!("../../assets/icon-tile.png"), size).unwrap_or_else(|| solid_rgba(size))
 }
 
-/// Logo de la barra de herramientas (assets/icon.png, fondo transparente).
+/// Logo de la franja superior (assets/icon.png, fondo transparente).
 pub(crate) fn toolbar_logo_rgba(size: u32) -> (Vec<u8>, u32, u32) {
     png_rgba(include_bytes!("../../assets/icon.png"), size).unwrap_or_else(|| solid_rgba(size))
 }

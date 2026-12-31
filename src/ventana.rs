@@ -12,9 +12,10 @@
 //! - `WM_NCDESTROY`: retira la subclase.
 //!
 //! Salida de emergencia: `ASCUA_NATIVE_TITLEBAR=1` arranca sin subclase ni
-//! botones propios, con la barra de título nativa y la disposición anterior.
+//! botones propios, con la barra de título nativa encima de la franja.
 
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -38,14 +39,17 @@ const ID_SUBCLASE: usize = 0x4153_4355; // "ASCU"
 /// Píxeles que se dejan libres para que asome una barra de tareas oculta.
 const HUECO_BARRA_OCULTA: i32 = 2;
 
-/// Rectángulo arrastrable en píxeles físicos del área cliente
-/// (izquierda, arriba, derecha, abajo). Lo escribe la interfaz en cada cuadro.
-static ARRASTRE: [AtomicI32; 4] = [
-    AtomicI32::new(0),
-    AtomicI32::new(0),
-    AtomicI32::new(0),
-    AtomicI32::new(0),
-];
+/// Lo que arrastra la ventana. Lo escribe la interfaz en cada cuadro y lo lee
+/// la subclase, las dos en el hilo de la ventana.
+static ARRASTRE: Mutex<Arrastre> = Mutex::new(Arrastre {
+    zona: Area {
+        izquierda: 0,
+        arriba: 0,
+        derecha: 0,
+        abajo: 0,
+    },
+    huecos: Vec::new(),
+});
 /// Último DPI visto, para saber si winit redimensionó en `WM_DPICHANGED`.
 static DPI: AtomicU32 = AtomicU32::new(0);
 
@@ -74,12 +78,26 @@ impl Area {
     }
 }
 
+/// La franja superior y, dentro de ella, los controles que siguen siendo del
+/// ratón. En píxeles físicos del área cliente.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Arrastre {
+    pub(crate) zona: Area,
+    pub(crate) huecos: Vec<Area>,
+}
+
+impl Arrastre {
+    fn contiene(&self, x: i32, y: i32) -> bool {
+        self.zona.contiene(x, y) && !self.huecos.iter().any(|h| h.contiene(x, y))
+    }
+}
+
 /// Prueba de impacto de un punto que ya está dentro del área cliente.
 pub(crate) fn zona(
     ancho: i32,
     maximizada: bool,
     borde: i32,
-    arrastre: Area,
+    arrastre: &Arrastre,
     x: i32,
     y: i32,
 ) -> Zona {
@@ -100,27 +118,9 @@ pub(crate) fn zona(
     }
 }
 
-/// Ancho que les queda a las pestañas en la franja, sin contar el botón "+".
-pub(crate) fn ancho_pestanas(total: f32, botones: f32, arrastre_min: f32, mas: f32) -> f32 {
-    (total - botones - arrastre_min - mas).max(0.0)
-}
-
 /// Publica la zona arrastrable de este cuadro (píxeles físicos).
-pub(crate) fn fijar_arrastre(area: Area) {
-    let valores = [area.izquierda, area.arriba, area.derecha, area.abajo];
-    for (celda, v) in ARRASTRE.iter().zip(valores) {
-        celda.store(v, Ordering::Relaxed);
-    }
-}
-
-fn arrastre() -> Area {
-    let [i, a, d, b] = std::array::from_fn(|n| ARRASTRE[n].load(Ordering::Relaxed));
-    Area {
-        izquierda: i,
-        arriba: a,
-        derecha: d,
-        abajo: b,
-    }
+pub(crate) fn fijar_arrastre(arrastre: Arrastre) {
+    *ARRASTRE.lock().unwrap_or_else(PoisonError::into_inner) = arrastre;
 }
 
 pub(crate) fn maximizada(hwnd: HWND) -> bool {
@@ -292,7 +292,7 @@ unsafe extern "system" fn subclase(
                     cliente.right,
                     maximizada(hwnd),
                     grosor_borde(hwnd),
-                    arrastre(),
+                    &ARRASTRE.lock().unwrap_or_else(PoisonError::into_inner),
                     punto.x,
                     punto.y,
                 ) {
@@ -333,55 +333,56 @@ unsafe extern "system" fn subclase(
 mod tests {
     use super::*;
 
-    const LIBRE: Area = Area {
-        izquierda: 300,
-        arriba: 0,
-        derecha: 600,
-        abajo: 36,
-    };
+    const fn area(izquierda: i32, arriba: i32, derecha: i32, abajo: i32) -> Area {
+        Area {
+            izquierda,
+            arriba,
+            derecha,
+            abajo,
+        }
+    }
+
+    /// Franja de 1000×48 con un control entre 300 y 600.
+    fn libre() -> Arrastre {
+        Arrastre {
+            zona: area(0, 0, 1000, 48),
+            huecos: vec![area(300, 8, 600, 40)],
+        }
+    }
 
     fn en(maximizada: bool, x: i32, y: i32) -> Zona {
-        zona(1000, maximizada, 8, LIBRE, x, y)
+        zona(1000, maximizada, 8, &libre(), x, y)
     }
 
     #[test]
     fn borde_superior_solo_sin_maximizar() {
         assert_eq!(en(false, 100, 0), Zona::BordeSuperior);
         assert_eq!(en(false, 400, 7), Zona::BordeSuperior);
-        assert_eq!(en(false, 100, 8), Zona::Cliente);
-        assert_eq!(en(true, 100, 0), Zona::Cliente);
-        assert_eq!(en(true, 400, 0), Zona::Titulo);
+        assert_eq!(en(false, 100, 8), Zona::Titulo);
+        assert_eq!(en(true, 100, 0), Zona::Titulo);
     }
 
     #[test]
     fn esquinas_superiores() {
         assert_eq!(en(false, 0, 0), Zona::EsquinaSuperiorIzquierda);
         assert_eq!(en(false, 999, 3), Zona::EsquinaSuperiorDerecha);
-        // Maximizada, la esquina es del botón de cerrar.
-        assert_eq!(en(true, 999, 0), Zona::Cliente);
     }
 
     #[test]
-    fn titulo_solo_dentro_de_la_zona_libre() {
-        assert_eq!(en(false, 300, 20), Zona::Titulo);
-        assert_eq!(en(false, 599, 35), Zona::Titulo);
-        assert_eq!(en(false, 299, 20), Zona::Cliente);
-        assert_eq!(en(false, 600, 20), Zona::Cliente);
-        assert_eq!(en(false, 400, 36), Zona::Cliente);
+    fn titulo_en_la_franja_salvo_sobre_un_control() {
+        assert_eq!(en(false, 299, 20), Zona::Titulo);
+        assert_eq!(en(false, 300, 20), Zona::Cliente);
+        assert_eq!(en(false, 599, 39), Zona::Cliente);
+        assert_eq!(en(false, 600, 20), Zona::Titulo);
+        // Encima y debajo del control sigue siendo franja libre.
+        assert_eq!(en(false, 400, 40), Zona::Titulo);
+        // Bajo la franja manda la interfaz.
+        assert_eq!(en(false, 100, 48), Zona::Cliente);
     }
 
     #[test]
     fn sin_zona_libre_no_hay_titulo() {
-        let z = zona(1000, true, 8, Area::default(), 0, 0);
+        let z = zona(1000, true, 8, &Arrastre::default(), 0, 0);
         assert_eq!(z, Zona::Cliente);
-    }
-
-    #[test]
-    fn reparto_de_la_franja() {
-        assert_eq!(ancho_pestanas(1200.0, 138.0, 120.0, 40.0), 902.0);
-        assert_eq!(ancho_pestanas(298.0, 138.0, 120.0, 40.0), 0.0);
-        assert_eq!(ancho_pestanas(100.0, 138.0, 120.0, 40.0), 0.0);
-        // Con barra nativa no se reserva nada.
-        assert_eq!(ancho_pestanas(1200.0, 0.0, 0.0, 40.0), 1160.0);
     }
 }

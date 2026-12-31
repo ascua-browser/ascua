@@ -150,10 +150,11 @@ pub enum Key {
     Language,
     AutoUpdate,
     UpdateFilterLists,
+    ColumnCollapsed,
 }
 
 impl Key {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -165,6 +166,7 @@ impl Key {
         Self::Language,
         Self::AutoUpdate,
         Self::UpdateFilterLists,
+        Self::ColumnCollapsed,
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,6 +182,7 @@ impl Key {
             Self::Language => "language",
             Self::AutoUpdate => "auto_update",
             Self::UpdateFilterLists => "update_filter_lists",
+            Self::ColumnCollapsed => "column_collapsed",
         }
     }
 }
@@ -202,6 +205,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Descargar las listas de bloqueo cuando faltan o caducan (ver adblock.rs).
     pub update_filter_lists: bool,
+    /// Columna de pestañas plegada (solo iconos).
+    pub column_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -218,6 +223,7 @@ impl Default for Settings {
             language: AjusteIdioma::Auto,
             auto_update: true,
             update_filter_lists: true,
+            column_collapsed: false,
         }
     }
 }
@@ -257,6 +263,7 @@ impl Settings {
                 .unwrap_or(d.language),
             auto_update: flag(Key::AutoUpdate, d.auto_update),
             update_filter_lists: flag(Key::UpdateFilterLists, d.update_filter_lists),
+            column_collapsed: flag(Key::ColumnCollapsed, d.column_collapsed),
         }
     }
 
@@ -278,6 +285,7 @@ impl Settings {
             Key::Language => self.language.id().to_owned(),
             Key::AutoUpdate => self.auto_update.to_string(),
             Key::UpdateFilterLists => self.update_filter_lists.to_string(),
+            Key::ColumnCollapsed => self.column_collapsed.to_string(),
         }
     }
 
@@ -614,6 +622,7 @@ mod tests {
             language: AjusteIdioma::En,
             auto_update: false,
             update_filter_lists: false,
+            column_collapsed: true,
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();

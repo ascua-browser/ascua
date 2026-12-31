@@ -21,8 +21,9 @@ use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
+use crate::ui::disposicion::{self, ModoColumna, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
-use crate::ui::theme::BRAND_BG;
+use crate::ui::theme::FONDO;
 use crate::update::Actualizador;
 use crate::util::{
     adaptive_threshold, display_url, memory_load, quality_factor, refrescar_barra, url_from_input,
@@ -30,11 +31,22 @@ use crate::util::{
 
 const HOME_URL: &str = motor::NEWTAB_URL;
 
+/// Interfaz hija que llena un rectángulo de la disposición, sin salirse.
+fn region(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
+    let mut hijo = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    hijo.set_clip_rect(rect.intersect(ui.clip_rect()));
+    hijo
+}
+
 #[derive(Default)]
 pub(crate) struct AscuaApp {
     pub(crate) initialized: bool,
     pub(crate) icons_loaded: bool,
-    /// Pestañas en la barra de título, con botones de ventana propios.
+    /// Franja superior como barra de título, con botones de ventana propios.
     pub(crate) custom_titlebar: bool,
     pub(crate) motor: Option<Box<dyn Motor>>,
     pub(crate) storage: Option<Storage>,
@@ -83,8 +95,6 @@ pub(crate) struct AscuaApp {
     pub(crate) renderer_limit: String,
     pub(crate) perm_remember: bool,
     pub(crate) hover_hint: String,
-    /// Hueco libre a la derecha del botón "+", donde se dibuja la ayuda.
-    pub(crate) hint_rect: Option<egui::Rect>,
     pub(crate) suspend_after: Duration,
     pub(crate) adaptive: bool,
     pub(crate) adaptive_quality: bool,
@@ -98,19 +108,27 @@ pub(crate) struct AscuaApp {
     pub(crate) last_window_title: String,
     pub(crate) init_error: Option<String>,
     pub(crate) hwnd: Option<HWND>,
-    /// Aviso transitorio en la zona de ayuda (popup bloqueado, crash, etc.),
+    /// Aviso transitorio en la barra de direcciones (popup bloqueado, crash, etc.),
     /// con la hora en que se mostró para que se borre solo tras unos segundos.
     pub(crate) notice: Option<(String, Instant)>,
+    /// Lista de pestañas de la ventana estrecha, en el área de la página.
+    pub(crate) lista_abierta: bool,
+    /// `ASCUA_DEBUG_COLUMN`: pisa el ajuste de plegado hasta que se cambie.
+    pub(crate) columna_forzada: Option<bool>,
+    /// Ancho de la ventana en el último cuadro, en píxeles lógicos.
+    pub(crate) ancho_ventana: f32,
+    /// Dónde quedó la barra de direcciones (para alinear las sugerencias).
+    pub(crate) barra_rect: Option<egui::Rect>,
 }
 
 impl eframe::App for AscuaApp {
-    /// Color de fondo opaco (carbón de marca): evita que la ventana se
+    /// Color de fondo opaco (el de la franja y la columna): evita que la ventana se
     /// transparente al escritorio donde no dibuja egui (área del WebView).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [
-            BRAND_BG.r() as f32 / 255.0,
-            BRAND_BG.g() as f32 / 255.0,
-            BRAND_BG.b() as f32 / 255.0,
+            FONDO.r() as f32 / 255.0,
+            FONDO.g() as f32 / 255.0,
+            FONDO.b() as f32 / 255.0,
             1.0,
         ]
     }
@@ -121,7 +139,7 @@ impl eframe::App for AscuaApp {
 
         // Diagnóstico (watchdog en diagnostico.rs): fases del frame.
         //  1 init · 2 favicons · 3 memoria · 4 tick_suspend · 5 drenar eventos
-        //  6 atajos · 7 tabstrip · 8 menús · 9 toolbar · 10 hints/permisos/sugerencias
+        //  6 atajos · 7 columna · 8 franja · 9 bandas sobre la página
         //  11 overlay · 12 apply_actions · 13 bounds/visibilidad · 14 sync · 15 persistir
         //  20-23 dentro del motor (crear controller, hooks, navegar, TrySuspend)
         let depth = diagnostico::FRAME_DEPTH.fetch_add(1, Ordering::Relaxed) + 1;
@@ -233,45 +251,72 @@ impl AscuaApp {
         self.drain_engine_events(&mut pending);
         diagnostico::phase(6);
         self.collect_shortcuts(ui, &mut pending);
+        // Geometría de este cuadro; si hay panel o lista se decide después,
+        // con lo que se haya pulsado.
+        let ventana = ui.max_rect().size();
+        self.ancho_ventana = ventana.x;
+        let plegada = self.columna_plegada();
+        let geometria = disposicion::calcular(ventana, plegada, Default::default());
+        if geometria.columna.is_some() {
+            self.lista_abierta = false;
+        }
+        // La columna antes que la franja: su ayuda se escribe en la barra.
         diagnostico::phase(7);
-        self.draw_tabstrip(ui, &mut pending);
+        if let Some(rect) = geometria.columna {
+            let mut hijo = region(ui, rect);
+            let plegada = geometria.modo == ModoColumna::Plegada;
+            self.draw_column(&mut hijo, plegada, false, &mut pending);
+        }
         diagnostico::phase(8);
-        self.draw_tab_menu(ui, &mut pending);
-        self.draw_group_menu(ui, &mut pending);
+        self.draw_strip(
+            &mut region(ui, geometria.franja),
+            geometria.modo,
+            &mut pending,
+        );
+
         diagnostico::phase(9);
-        self.draw_toolbar(ui, &mut pending);
-        diagnostico::phase(10);
-        // Después de la toolbar, que es quien fija el hint de este frame.
-        self.draw_hint(ui);
-        self.draw_permission_prompt(ui);
-        self.draw_suggestions(ui, &mut pending);
+        let mut centro = region(ui, geometria.pagina);
+        self.draw_tab_menu(&mut centro, &mut pending);
+        self.draw_group_menu(&mut centro, &mut pending);
+        self.draw_group_name(&mut centro, &mut pending);
+        self.draw_permission_prompt(&mut centro);
+        self.draw_suggestions(&mut centro, &mut pending);
         if let Some(err) = &self.init_error {
-            ui.colored_label(egui::Color32::RED, err);
+            centro.colored_label(egui::Color32::RED, err);
         }
 
-        // Overlays a pantalla completa (menú, historial, marcadores): se dibujan
-        // en el flujo llenando el área de contenido, con el WebView oculto — así
-        // nunca los tapa nada y el tabstrip/toolbar siguen operativos.
-        let overlay_open = self.show_menu
+        // Los paneles y la lista estrecha llenan el área de la página, con el
+        // WebView oculto: así nada los tapa y la franja y la columna siguen
+        // operativas.
+        let panel = self.show_menu
             || self.show_history
             || self.show_bookmarks
             || self.show_site_info
             || self.show_settings
             || self.show_downloads
             || self.paleta.abierta;
-        if overlay_open {
+        let estado = disposicion::Estado {
+            panel,
+            lista: self.lista_abierta,
+        };
+        let visible = disposicion::calcular(ventana, plegada, estado).pagina_visible;
+        if panel {
             diagnostico::phase(11);
-            self.draw_overlay(ui, &mut pending);
+            self.draw_overlay(&mut centro, &mut pending);
         }
 
         // Área restante = ventana hija de la vista, en píxeles físicos.
-        let content = ui.available_rect_before_wrap();
+        let content = centro.available_rect_before_wrap();
+        if self.lista_abierta && !panel {
+            let mut hijo = region(&mut centro, content);
+            self.draw_column(&mut hijo, false, true, &mut pending);
+        }
         let ppp = ui.ctx().pixels_per_point();
         let bounds = Zona {
             izquierda: (content.left() * ppp).round() as i32,
             arriba: (content.top() * ppp).round() as i32,
             derecha: (content.right() * ppp).round() as i32,
-            abajo: (content.bottom() * ppp).round() as i32,
+            abajo: (content.bottom().max(content.top()) * ppp).round() as i32,
         };
 
         diagnostico::phase(12);
@@ -279,7 +324,7 @@ impl AscuaApp {
 
         diagnostico::phase(13);
         self.tabs.set_bounds_active(bounds);
-        self.tabs.set_active_visible(!overlay_open);
+        self.tabs.set_active_visible(visible);
 
         diagnostico::phase(14);
         self.sync_engine_state(ui.ctx());
@@ -324,16 +369,6 @@ pub(crate) enum Action {
 }
 
 impl AscuaApp {
-    pub(crate) fn icon(&self, glyph: char, fallback: &str) -> egui::RichText {
-        if self.icons_loaded {
-            egui::RichText::new(glyph.to_string())
-                .family(egui::FontFamily::Name("icons".into()))
-                .size(12.0)
-        } else {
-            egui::RichText::new(fallback.to_owned())
-        }
-    }
-
     /// Memoria que usa Ascua, en bytes. Se mide solo cuando alguien la pide
     /// (menú abierto o ayuda del logo) y como mucho cada 2 s.
     pub(crate) fn memoria_usada(&mut self) -> Option<u64> {
@@ -607,6 +642,7 @@ impl AscuaApp {
                 Atajo::Settings => self.toggle_settings(),
                 Atajo::Palette => self.toggle_palette(),
                 Atajo::Downloads => self.toggle_downloads(),
+                Atajo::ToggleColumn => self.alternar_columna(),
                 Atajo::Reload => pending.push(Action::Reload),
                 Atajo::Back => pending.push(Action::Back),
                 Atajo::Forward => pending.push(Action::Forward),
@@ -652,7 +688,25 @@ impl AscuaApp {
         }
     }
 
-    /// Muestra un aviso transitorio en la zona de ayuda (ver `draw_hint`).
+    pub(crate) fn columna_plegada(&self) -> bool {
+        self.columna_forzada
+            .unwrap_or(self.settings.column_collapsed)
+    }
+
+    /// Pliega o despliega la columna y lo recuerda. En una ventana estrecha se
+    /// pliega sola, así que no se cambia el ajuste sin que se vea.
+    pub(crate) fn alternar_columna(&mut self) {
+        if self.ancho_ventana > 0.0 && self.ancho_ventana < UMBRAL_PLEGADA {
+            self.set_notice(t(Texto::ColumnaAutomatica));
+            return;
+        }
+        let mut ajustes = self.settings.clone();
+        ajustes.column_collapsed = !self.columna_plegada();
+        self.columna_forzada = None;
+        self.commit_settings(ajustes, &[Key::ColumnCollapsed]);
+    }
+
+    /// Muestra un aviso transitorio en la barra de direcciones.
     pub(crate) fn set_notice(&mut self, msg: impl Into<String>) {
         self.notice = Some((msg.into(), Instant::now()));
     }
@@ -851,14 +905,19 @@ impl AscuaApp {
                 }
                 Action::SuspendTab(i) => self.tabs.suspend_tab(i),
                 Action::ResumeTab(i) => self.tabs.resume_tab(i),
+                // El menú sale encima de la lista estrecha: no la cierra.
                 Action::OpenTabMenu(i) => {
                     let abrir = self.tab_menu != Some(i);
+                    let lista = self.lista_abierta;
                     self.close_overlays();
+                    self.lista_abierta = lista;
                     self.tab_menu = abrir.then_some(i);
                 }
                 Action::OpenGroupMenu(gid) => {
                     let abrir = self.group_menu != Some(gid);
+                    let lista = self.lista_abierta;
                     self.close_overlays();
+                    self.lista_abierta = lista;
                     self.group_menu = abrir.then_some(gid);
                 }
                 Action::CloseDownloadTab(id) => {

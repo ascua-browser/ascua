@@ -1,7 +1,7 @@
 //! TabManager: vec de tabs, activa, ciclo de vida de controllers.
 //! Restauración lazy: una tab restaurada no crea controller hasta activarse.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ pub struct Tab {
     pub blocked: Arc<AtomicU32>,
     /// Bytes PNG del favicon dejados por el handler de WebView2 (los decodifica la UI).
     pub favicon_png: FaviconSlot,
+    /// Si la página se está cargando (lo escribe el motor).
+    pub cargando: Arc<AtomicBool>,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
     /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
@@ -73,6 +75,7 @@ impl Tab {
             group: None,
             blocked: Arc::new(AtomicU32::new(0)),
             favicon_png: Arc::new(Mutex::new(None)),
+            cargando: Arc::new(AtomicBool::new(false)),
             favicon: None,
             last_active: Instant::now(),
             suspended: false,
@@ -94,6 +97,7 @@ impl Tab {
             adblock: Arc::clone(adblock),
             bloqueadas: Arc::clone(&self.blocked),
             favicon: Arc::clone(&self.favicon_png),
+            cargando: Arc::clone(&self.cargando),
             privada: self.private,
             pestana: self.id,
         }
@@ -401,6 +405,7 @@ impl TabManager {
                 vista.cerrar();
             }
             tab.suspended = false;
+            tab.cargando.store(false, Ordering::Relaxed);
         }
     }
 

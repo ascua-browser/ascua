@@ -95,6 +95,10 @@ textos! {
     NuevaPrivada,
     NavegacionPrivada,
     AyudaNuevaPestana,
+    PlegarColumna,
+    DesplegarColumna,
+    AlternarColumna,
+    ColumnaAutomatica,
     CerrarPestana,
     NombreDelGrupo,
     Aceptar,
@@ -278,6 +282,10 @@ fn espanol(texto: Texto) -> &'static str {
         T::NuevaPrivada => "Nueva pestaña privada",
         T::NavegacionPrivada => "Navegación privada",
         T::AyudaNuevaPestana => "Nueva pestaña (Ctrl+T)",
+        T::PlegarColumna => "Plegar la columna de pestañas",
+        T::DesplegarColumna => "Desplegar la columna de pestañas",
+        T::AlternarColumna => "Plegar o desplegar la columna",
+        T::ColumnaAutomatica => "La columna se pliega sola en ventanas estrechas",
         T::CerrarPestana => "Cerrar pestaña",
         T::NombreDelGrupo => "Nombre del grupo:",
         T::Aceptar => "OK",
@@ -473,6 +481,10 @@ fn ingles(texto: Texto) -> &'static str {
         T::NuevaPrivada => "New private tab",
         T::NavegacionPrivada => "Private browsing",
         T::AyudaNuevaPestana => "New tab (Ctrl+T)",
+        T::PlegarColumna => "Collapse the tab column",
+        T::DesplegarColumna => "Expand the tab column",
+        T::AlternarColumna => "Collapse or expand the sidebar",
+        T::ColumnaAutomatica => "The column folds by itself in narrow windows",
         T::CerrarPestana => "Close tab",
         T::NombreDelGrupo => "Group name:",
         T::Aceptar => "OK",
@@ -826,6 +838,27 @@ pub fn pestanas_suspendidas(idioma: Idioma, n: u64) -> String {
     format!("{n} {palabras}")
 }
 
+/// Línea de resumen del pie de la columna.
+pub fn resumen_pestanas(idioma: Idioma, abiertas: u64, suspendidas: u64) -> String {
+    let (una, otra) = match idioma {
+        Idioma::Es => (
+            plural(abiertas, "pestaña", "pestañas"),
+            plural(suspendidas, "suspendida", "suspendidas"),
+        ),
+        Idioma::En => (plural(abiertas, "tab", "tabs"), "sleeping"),
+    };
+    format!("{abiertas} {una} · {suspendidas} {otra}")
+}
+
+/// Varias descargas en curso a la vez.
+pub fn n_descargas(idioma: Idioma, n: u64) -> String {
+    let palabra = match idioma {
+        Idioma::Es => plural(n, "descarga", "descargas"),
+        Idioma::En => plural(n, "download", "downloads"),
+    };
+    format!("{n} {palabra}")
+}
+
 pub fn pestanas_inactivas(idioma: Idioma, n: u64) -> String {
     let palabras = match idioma {
         Idioma::Es => plural(n, "pestaña inactiva", "pestañas inactivas"),
@@ -1143,5 +1176,21 @@ mod tests {
                 assert!(texto.contains("x.zip"), "{texto}");
             }
         }
+    }
+
+    #[test]
+    fn resumen_del_pie_y_descargas() {
+        assert_eq!(
+            resumen_pestanas(Idioma::Es, 30, 9),
+            "30 pestañas · 9 suspendidas"
+        );
+        assert_eq!(
+            resumen_pestanas(Idioma::Es, 1, 1),
+            "1 pestaña · 1 suspendida"
+        );
+        assert_eq!(resumen_pestanas(Idioma::En, 1, 0), "1 tab · 0 sleeping");
+        assert_eq!(n_descargas(Idioma::En, 3), "3 downloads");
+        assert_eq!(porcentaje(Idioma::Es, 43), "43 %");
+        assert_eq!(porcentaje(Idioma::En, 43), "43%");
     }
 }

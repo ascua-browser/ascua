@@ -217,8 +217,6 @@ pub struct Descarga {
     pub estado: Estado,
     /// Interrumpida que WebView2 permite continuar.
     pub reanudable: bool,
-    /// Iniciada en esta sesión.
-    pub de_sesion: bool,
     /// El motor la ha visto parada con todos los bytes.
     pub sin_terminar: bool,
     /// De una pestaña de incógnito.
@@ -279,7 +277,6 @@ impl Descargas {
                 recibidos: received_bytes,
                 estado: Estado::from_id(&state, reason),
                 reanudable: false,
-                de_sesion: false,
                 sin_terminar: false,
                 privada: false,
             });
@@ -329,7 +326,6 @@ impl Descargas {
                         recibidos: 0,
                         estado: Estado::EnCurso,
                         reanudable: false,
-                        de_sesion: true,
                         sin_terminar: false,
                         privada,
                     },
@@ -416,10 +412,6 @@ impl Descargas {
         if let Some(storage) = storage {
             let _ = storage.clear_downloads();
         }
-    }
-
-    pub fn hay_de_sesion(&self) -> bool {
-        self.lista.iter().any(|d| d.de_sesion)
     }
 
     /// Avance conjunto de lo que está en marcha: `None` si no hay nada,
@@ -989,8 +981,7 @@ mod tests {
             despues
                 .lista
                 .iter()
-                .all(|d| d.estado.motivo() == Some(MOTIVO_CIERRE) && !d.de_sesion)
+                .all(|d| d.estado.motivo() == Some(MOTIVO_CIERRE))
         );
-        assert!(!despues.hay_de_sesion());
     }
 }
