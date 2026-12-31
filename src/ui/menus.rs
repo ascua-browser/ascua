@@ -1,5 +1,5 @@
-//! Menús de pestaña y de grupo y nombre de grupo (dentro de la columna, en
-//! lugar de la lista) y las bandas que van encima de la página, empujándola:
+//! Menús de pestaña y de grupo y nombre de grupo (una tarjeta en la columna,
+//! junto a la fila que la abrió) y las bandas que van encima de la página, empujándola:
 //! permisos y sugerencias. Así la ventana nativa del WebView nunca las tapa.
 
 use eframe::egui;
@@ -7,12 +7,13 @@ use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::app::{Action, AscuaApp};
 use crate::i18n::{self, Texto, t};
-use crate::tabs;
+use crate::tabs::{self, TabGroup};
 use crate::ui::dibujo;
-use crate::ui::panel::{ALTO_CABECERA, boton, fila_accion};
+use crate::ui::panel::{boton, fila_clicable};
 use crate::ui::theme::{
-    BRASA, ICON_CLOSE, INK, LINEA_PANEL, PESTANA_ENCIMA, TEXT_PRIVATE, TEXT_SOFT, URL_BORDE,
-    URL_FONDO, field_outline, peso_negrita,
+    BRASA, FONDO, ICON_ADD, ICON_CLOSE, ICON_EDIT, ICON_MOVE, ICON_PLAY, ICON_REMOVE, ICON_SLEEP,
+    ICON_UNDO, INK, LINEA_PANEL, PALETA_BORDE, PALETA_FONDO, PESTANA_ENCIMA, TEXT_PRIVATE,
+    TEXT_SOFT, URL_BORDE, URL_FONDO, field_outline, peso_negrita,
 };
 
 const ALTO_SUGERENCIA: f32 = 30.0;
@@ -26,52 +27,361 @@ pub(crate) fn sugerencias_que_caben(alto: f32) -> usize {
     (libre / ALTO_SUGERENCIA).floor().max(1.0) as usize
 }
 
+/// Ancho máximo de la tarjeta de un menú contextual.
+const ANCHO_TARJETA: f32 = 260.0;
+const ALTO_TITULO: f32 = 30.0;
+const ALTO_OPCION: f32 = 30.0;
+const ALTO_ROTULO: f32 = 22.0;
+const ALTO_COLORES: f32 = 34.0;
+const ALTO_SEPARADOR: f32 = 9.0;
+/// Margen interior de la tarjeta.
+const RELLENO: f32 = 6.0;
+/// Alto del contenido del editor de nombre: campo, hueco y botones.
+const ALTO_EDITOR: f32 = 68.0;
+
+/// Lo que hace una fila de un menú contextual.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum OrdenMenu {
+    Suspender,
+    Reanudar,
+    Mover(u32),
+    NuevoGrupo,
+    Sacar,
+    Cerrar,
+    Renombrar,
+    Plegar,
+    Deshacer,
+}
+
+/// Una línea de la tarjeta, de arriba abajo.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Entrada {
+    Accion(OrdenMenu, Texto),
+    /// Grupo de destino, con su nombre y su color.
+    Grupo(u32, String, [u8; 3]),
+    Rotulo(Texto),
+    /// Las muestras de color, con la vigente marcada.
+    Colores([u8; 3]),
+    Separador,
+}
+
+impl Entrada {
+    fn alto(&self) -> f32 {
+        match self {
+            Self::Accion(..) | Self::Grupo(..) => ALTO_OPCION,
+            Self::Rotulo(_) => ALTO_ROTULO,
+            Self::Colores(_) => ALTO_COLORES,
+            Self::Separador => ALTO_SEPARADOR,
+        }
+    }
+}
+
+/// Menú de una pestaña. `suspendida` es `None` si no se puede suspender ni
+/// reanudar (la activa, o una sin cargar).
+pub(crate) fn entradas_pestana(
+    suspendida: Option<bool>,
+    grupo: Option<u32>,
+    grupos: &[TabGroup],
+) -> Vec<Entrada> {
+    let mut lista = Vec::new();
+    if let Some(suspendida) = suspendida {
+        lista.push(if suspendida {
+            Entrada::Accion(OrdenMenu::Reanudar, Texto::Reanudar)
+        } else {
+            Entrada::Accion(OrdenMenu::Suspender, Texto::Suspender)
+        });
+        lista.push(Entrada::Separador);
+    }
+    lista.push(Entrada::Rotulo(Texto::MoverAGrupo));
+    lista.extend(
+        grupos
+            .iter()
+            .filter(|g| Some(g.id) != grupo)
+            .map(|g| Entrada::Grupo(g.id, g.name.clone(), g.color)),
+    );
+    lista.push(Entrada::Accion(OrdenMenu::NuevoGrupo, Texto::NuevoGrupo));
+    if grupo.is_some() {
+        lista.push(Entrada::Accion(OrdenMenu::Sacar, Texto::QuitarDelGrupo));
+    }
+    lista.push(Entrada::Separador);
+    lista.push(Entrada::Accion(OrdenMenu::Cerrar, Texto::CerrarPestana));
+    lista
+}
+
+/// Menú de un grupo.
+pub(crate) fn entradas_grupo(grupo: &TabGroup) -> Vec<Entrada> {
+    let plegar = if grupo.collapsed {
+        Texto::DesplegarGrupo
+    } else {
+        Texto::PlegarGrupo
+    };
+    vec![
+        Entrada::Accion(OrdenMenu::Renombrar, Texto::Renombrar),
+        Entrada::Colores(grupo.color),
+        Entrada::Accion(OrdenMenu::Plegar, plegar),
+        Entrada::Separador,
+        Entrada::Accion(OrdenMenu::Deshacer, Texto::DeshacerGrupo),
+    ]
+}
+
+/// Dónde va la tarjeta dentro de `zona`: bajo la fila que la abrió; si no cabe,
+/// encima; y si tampoco, pegada al borde de abajo. Nunca se sale de la zona.
+pub(crate) fn colocar_tarjeta(ancla: Option<Rect>, alto: f32, zona: Rect) -> Rect {
+    let alto = alto.min(zona.height()).max(0.0);
+    let ancho = (zona.width() - 4.0).clamp(0.0, ANCHO_TARJETA);
+    let arriba = ancla.map_or(zona.top(), |fila| {
+        let debajo = fila.bottom() + 3.0;
+        let encima = fila.top() - 3.0 - alto;
+        if debajo + alto <= zona.bottom() || encima < zona.top() {
+            debajo
+        } else {
+            encima
+        }
+    });
+    let arriba = arriba.min(zona.bottom() - alto).max(zona.top());
+    Rect::from_min_size(pos2(zona.left() + 2.0, arriba), vec2(ancho, alto))
+}
+
 impl AscuaApp {
-    /// Lo contextual que esté abierto, llenando `zona` de la columna.
+    /// Lo contextual que esté abierto: una tarjeta sobre la lista de `zona`,
+    /// que se atenúa. Pinchar fuera de la tarjeta o pulsar Escape la cierra.
     pub(crate) fn draw_contextual(
         &mut self,
         ui: &mut egui::Ui,
         zona: Rect,
         pending: &mut Vec<Action>,
     ) {
-        let interior = zona.shrink2(vec2(2.0, 4.0));
+        let entradas = if self.editing_group.is_some() {
+            Some(Vec::new())
+        } else if let Some(idx) = self.tab_menu {
+            self.tabs.tabs.get(idx).map(|tab| {
+                let puede = idx != self.tabs.active && tab.live.is_some();
+                entradas_pestana(puede.then_some(tab.suspended), tab.group, &self.tabs.groups)
+            })
+        } else {
+            self.group_menu
+                .and_then(|id| self.tabs.group(id))
+                .map(entradas_grupo)
+        };
+        let Some(entradas) = entradas else {
+            self.cerrar_contextual();
+            return;
+        };
+
+        let velo = ui.interact(zona, ui.id().with("velo-contextual"), Sense::click());
+        ui.painter()
+            .rect_filled(zona, 0.0, FONDO.gamma_multiply(0.6));
+
+        let contenido = if self.editing_group.is_some() {
+            ALTO_EDITOR
+        } else {
+            entradas.iter().map(Entrada::alto).sum()
+        };
+        let caja = colocar_tarjeta(
+            self.ancla_menu,
+            ALTO_TITULO + contenido + 2.0 * RELLENO,
+            zona,
+        );
+        // Para que los huecos de la tarjeta no dejen pasar el clic al velo.
+        ui.interact(caja, ui.id().with("tarjeta-contextual"), Sense::click());
+        let sombra = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(130),
+        };
+        ui.painter().add(sombra.as_shape(caja, 12));
+        ui.painter().rect(
+            caja,
+            12.0,
+            PALETA_FONDO,
+            Stroke::new(1.0, PALETA_BORDE),
+            StrokeKind::Inside,
+        );
+
+        let interior = caja.shrink(RELLENO);
         let mut hijo = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(interior)
                 .id_salt("contextual")
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        hijo.set_clip_rect(zona.intersect(ui.clip_rect()));
+        hijo.set_clip_rect(interior.intersect(ui.clip_rect()));
+        hijo.spacing_mut().item_spacing = vec2(6.0, 0.0);
+        self.cabecera_contextual(&mut hijo);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut hijo, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 1.0);
+                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
                 if self.editing_group.is_some() {
                     self.draw_group_name(ui, pending);
-                } else if self.tab_menu.is_some() {
-                    self.draw_tab_menu(ui, pending);
                 } else {
-                    self.draw_group_menu(ui, pending);
+                    for entrada in &entradas {
+                        self.draw_entrada(ui, entrada, pending);
+                    }
                 }
             });
+
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if velo.clicked() || velo.secondary_clicked() || escape {
+            self.cerrar_contextual();
+        }
     }
 
-    /// Título de un menú contextual y su ✕.
-    fn cabecera_contextual(&mut self, ui: &mut egui::Ui, titulo: &str) -> bool {
+    pub(crate) fn cerrar_contextual(&mut self) {
+        self.tab_menu = None;
+        self.group_menu = None;
+        self.editing_group = None;
+    }
+
+    /// Título de la tarjeta (con el color del grupo, si es de uno) y su ✕.
+    fn cabecera_contextual(&mut self, ui: &mut egui::Ui) {
+        let (titulo, color) = if self.editing_group.is_some() {
+            (t(Texto::NombreDelGrupo).to_owned(), None)
+        } else if let Some(tab) = self.tab_menu.and_then(|i| self.tabs.tabs.get(i)) {
+            (tab.titulo_visible(i18n::idioma()).to_owned(), None)
+        } else if let Some(g) = self.group_menu.and_then(|id| self.tabs.group(id)) {
+            (i18n::titulo_grupo(i18n::idioma(), &g.name), Some(g.color))
+        } else {
+            return;
+        };
         let ancho = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_CABECERA), Sense::hover());
-        let y = rect.center().y;
+        let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_TITULO), Sense::hover());
+        let y = rect.center().y - 1.0;
+        let mut x = rect.left() + 8.0;
+        if let Some([r, g, b]) = color {
+            ui.painter()
+                .circle_filled(pos2(x + 5.0, y), 5.0, Color32::from_rgb(r, g, b));
+            x += 17.0;
+        }
         let galera = dibujo::linea(
             ui.painter(),
-            titulo,
+            &titulo,
             peso_negrita(),
             13.0,
             INK,
-            ancho - 38.0,
+            rect.right() - 28.0 - x,
         );
-        dibujo::a_la_izquierda(ui.painter(), rect.left() + 10.0, y, galera, INK);
-        let caja = Rect::from_center_size(pos2(rect.right() - 13.0, y), vec2(22.0, 22.0));
-        self.boton_icono(ui, caja, "cerrar-menu", ICON_CLOSE, 8.0, Texto::CerrarMenu)
+        dibujo::a_la_izquierda(ui.painter(), x, y, galera, INK);
+        let caja = Rect::from_center_size(pos2(rect.right() - 12.0, y), vec2(22.0, 22.0));
+        if self.boton_icono(ui, caja, "cerrar-menu", ICON_CLOSE, 8.0, Texto::CerrarMenu) {
+            self.cerrar_contextual();
+        }
+    }
+
+    fn draw_entrada(&mut self, ui: &mut egui::Ui, entrada: &Entrada, pending: &mut Vec<Action>) {
+        let con_iconos = self.icons_loaded;
+        let orden = match entrada {
+            Entrada::Accion(orden, texto) => {
+                let color = if *orden == OrdenMenu::Cerrar {
+                    TEXT_PRIVATE
+                } else {
+                    INK
+                };
+                let (rect, pulsada) = opcion(ui, t(*texto), *orden, color);
+                let centro = pos2(rect.left() + 16.0, rect.center().y);
+                let tono = if *orden == OrdenMenu::Cerrar {
+                    TEXT_PRIVATE
+                } else {
+                    TEXT_SOFT
+                };
+                match orden {
+                    OrdenMenu::Plegar => {
+                        let plegado = *texto == Texto::DesplegarGrupo;
+                        dibujo::punta(ui.painter(), centro, plegado, tono);
+                    }
+                    _ => dibujo::glifo(
+                        ui.painter(),
+                        con_iconos,
+                        centro,
+                        icono_de(*orden),
+                        12.0,
+                        tono,
+                    ),
+                }
+                pulsada.then_some(*orden)
+            }
+            Entrada::Grupo(id, nombre, [r, g, b]) => {
+                let (rect, pulsada) = opcion(ui, nombre, ("grupo", *id), INK);
+                let centro = pos2(rect.left() + 16.0, rect.center().y);
+                ui.painter()
+                    .circle_filled(centro, 5.0, Color32::from_rgb(*r, *g, *b));
+                pulsada.then_some(OrdenMenu::Mover(*id))
+            }
+            Entrada::Rotulo(texto) => {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ALTO_ROTULO), Sense::hover());
+                let galera = dibujo::linea(
+                    ui.painter(),
+                    t(*texto),
+                    egui::FontFamily::Proportional,
+                    11.5,
+                    TEXT_SOFT,
+                    rect.width() - 16.0,
+                );
+                dibujo::a_la_izquierda(
+                    ui.painter(),
+                    rect.left() + 9.0,
+                    rect.center().y + 2.0,
+                    galera,
+                    TEXT_SOFT,
+                );
+                None
+            }
+            Entrada::Colores(actual) => {
+                self.draw_colores(ui, *actual, pending);
+                None
+            }
+            Entrada::Separador => {
+                linea(ui);
+                None
+            }
+        };
+        let Some(orden) = orden else { return };
+        if let Some(idx) = self.tab_menu {
+            pending.extend(match orden {
+                OrdenMenu::Suspender => Some(Action::SuspendTab(idx)),
+                OrdenMenu::Reanudar => Some(Action::ResumeTab(idx)),
+                OrdenMenu::Mover(grupo) => Some(Action::AddToGroup(idx, grupo)),
+                OrdenMenu::NuevoGrupo => Some(Action::NewGroup(idx)),
+                OrdenMenu::Sacar => Some(Action::UngroupTab(idx)),
+                OrdenMenu::Cerrar => Some(Action::CloseTab(idx)),
+                OrdenMenu::Renombrar | OrdenMenu::Plegar | OrdenMenu::Deshacer => None,
+            });
+        } else if let Some(gid) = self.group_menu {
+            pending.extend(match orden {
+                OrdenMenu::Renombrar => Some(Action::BeginRenameGroup(gid)),
+                OrdenMenu::Plegar => Some(Action::ToggleGroup(gid)),
+                OrdenMenu::Deshacer => Some(Action::DeleteGroup(gid)),
+                _ => None,
+            });
+        }
+        self.tab_menu = None;
+        self.group_menu = None;
+    }
+
+    fn draw_colores(&mut self, ui: &mut egui::Ui, actual: [u8; 3], pending: &mut Vec<Action>) {
+        let Some(gid) = self.group_menu else { return };
+        let (fila, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ALTO_COLORES), Sense::hover());
+        for (n, c) in tabs::GROUP_COLORS.iter().enumerate() {
+            let centro = pos2(fila.left() + 16.0 + n as f32 * 28.0, fila.center().y);
+            let rect = Rect::from_center_size(centro, vec2(24.0, 24.0));
+            let resp = ui.interact(rect, ui.id().with(("color", n)), Sense::click());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(Texto::Color))
+            });
+            let muestra = Color32::from_rgb(c[0], c[1], c[2]);
+            ui.painter().circle_filled(centro, 8.0, muestra);
+            if *c == actual || resp.hovered() || resp.has_focus() {
+                ui.painter()
+                    .circle_stroke(centro, 11.0, Stroke::new(1.5, INK));
+            }
+            if resp.clicked() {
+                pending.push(Action::RecolorGroup(gid, *c));
+                self.group_menu = None;
+            }
+        }
     }
 
     /// Editor del nombre de un grupo.
@@ -79,10 +389,7 @@ impl AscuaApp {
         let Some(gid) = self.editing_group else {
             return;
         };
-        if self.cabecera_contextual(ui, t(Texto::NombreDelGrupo)) {
-            self.editing_group = None;
-            return;
-        }
+        ui.add_space(2.0);
         let campo = ui.add(
             egui::TextEdit::singleline(&mut self.group_name_buf)
                 .desired_width(ui.available_width())
@@ -103,101 +410,6 @@ impl AscuaApp {
                 self.editing_group = None;
             }
         });
-    }
-
-    fn draw_tab_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let Some(idx) = self.tab_menu else { return };
-        let Some(tab) = self.tabs.tabs.get(idx) else {
-            self.tab_menu = None;
-            return;
-        };
-        let is_active = idx == self.tabs.active;
-        let loaded = tab.live.is_some();
-        let suspended = tab.suspended;
-        let cur_group = tab.group;
-        let titulo = tab.titulo_visible(i18n::idioma()).to_owned();
-        let groups = self.tabs.groups_snapshot();
-        let mut close = self.cabecera_contextual(ui, &titulo);
-
-        if !is_active && loaded && !suspended && fila_accion(ui, t(Texto::Suspender), INK) {
-            pending.push(Action::SuspendTab(idx));
-            close = true;
-        }
-        if !is_active && loaded && suspended && fila_accion(ui, t(Texto::Reanudar), INK) {
-            pending.push(Action::ResumeTab(idx));
-            close = true;
-        }
-        if fila_accion(ui, t(Texto::NuevoGrupo), INK) {
-            pending.push(Action::NewGroup(idx));
-            close = true;
-        }
-        for g in &groups {
-            let color = Color32::from_rgb(g.color[0], g.color[1], g.color[2]);
-            if Some(g.id) != cur_group
-                && fila_accion(ui, &format!("→ {}", g.name), color.lerp_to_gamma(INK, 0.55))
-            {
-                pending.push(Action::AddToGroup(idx, g.id));
-                close = true;
-            }
-        }
-        if cur_group.is_some() && fila_accion(ui, t(Texto::QuitarDelGrupo), INK) {
-            pending.push(Action::UngroupTab(idx));
-            close = true;
-        }
-        linea(ui);
-        if fila_accion(ui, t(Texto::CerrarPestana), TEXT_PRIVATE) {
-            pending.push(Action::CloseTab(idx));
-            close = true;
-        }
-        if close {
-            self.tab_menu = None;
-        }
-    }
-
-    /// Menú de grupo (renombrar, color, deshacer).
-    fn draw_group_menu(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let Some(gid) = self.group_menu else { return };
-        let Some(group) = self.tabs.group(gid) else {
-            self.group_menu = None;
-            return;
-        };
-        let titulo = i18n::titulo_grupo(i18n::idioma(), &group.name);
-        let actual = group.color;
-        let mut close = self.cabecera_contextual(ui, &titulo);
-        if fila_accion(ui, t(Texto::Renombrar), INK) {
-            pending.push(Action::BeginRenameGroup(gid));
-            close = true;
-        }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(10.0);
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for (n, c) in tabs::GROUP_COLORS.iter().enumerate() {
-                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                let resp = ui.interact(rect, ui.id().with(("color", n)), Sense::click());
-                resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(Texto::Color))
-                });
-                let muestra = Color32::from_rgb(c[0], c[1], c[2]);
-                ui.painter().circle_filled(rect.center(), 8.0, muestra);
-                if *c == actual || resp.hovered() || resp.has_focus() {
-                    ui.painter()
-                        .circle_stroke(rect.center(), 11.0, Stroke::new(1.5, INK));
-                }
-                if resp.clicked() {
-                    pending.push(Action::RecolorGroup(gid, *c));
-                    close = true;
-                }
-            }
-        });
-        linea(ui);
-        if fila_accion(ui, t(Texto::DeshacerGrupo), INK) {
-            pending.push(Action::DeleteGroup(gid));
-            close = true;
-        }
-        if close {
-            self.group_menu = None;
-        }
     }
 
     /// Prompt de permiso (ubicación, cámara, micro, notificaciones): banda bajo
@@ -348,8 +560,43 @@ impl AscuaApp {
     }
 }
 
+fn icono_de(orden: OrdenMenu) -> char {
+    match orden {
+        OrdenMenu::Suspender => ICON_SLEEP,
+        OrdenMenu::Reanudar => ICON_PLAY,
+        OrdenMenu::Mover(_) | OrdenMenu::Plegar => ICON_MOVE,
+        OrdenMenu::NuevoGrupo => ICON_ADD,
+        OrdenMenu::Sacar => ICON_REMOVE,
+        OrdenMenu::Cerrar => ICON_CLOSE,
+        OrdenMenu::Renombrar => ICON_EDIT,
+        OrdenMenu::Deshacer => ICON_UNDO,
+    }
+}
+
+/// Fila de la tarjeta: hueco para el icono y texto.
+fn opcion(ui: &mut egui::Ui, texto: &str, id: impl egui::AsIdSalt, color: Color32) -> (Rect, bool) {
+    let (rect, resp) = fila_clicable(ui, ALTO_OPCION, id, texto, PESTANA_ENCIMA);
+    let galera = dibujo::linea(
+        ui.painter(),
+        texto,
+        egui::FontFamily::Proportional,
+        13.0,
+        color,
+        rect.width() - 40.0,
+    );
+    dibujo::a_la_izquierda(
+        ui.painter(),
+        rect.left() + 32.0,
+        rect.center().y,
+        galera,
+        color,
+    );
+    (rect, resp.clicked())
+}
+
 fn linea(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.0), Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ALTO_SEPARADOR), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
         rect.center().y,
@@ -360,6 +607,78 @@ fn linea(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grupo(id: u32, plegado: bool) -> TabGroup {
+        TabGroup {
+            id,
+            name: format!("G{id}"),
+            color: [1, 2, 3],
+            collapsed: plegado,
+        }
+    }
+
+    fn ordenes(entradas: &[Entrada]) -> Vec<OrdenMenu> {
+        entradas
+            .iter()
+            .filter_map(|e| match e {
+                Entrada::Accion(orden, _) => Some(*orden),
+                Entrada::Grupo(id, ..) => Some(OrdenMenu::Mover(*id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn el_menu_de_pestana_solo_ofrece_lo_que_se_puede_hacer() {
+        use OrdenMenu::{Cerrar, Mover, NuevoGrupo, Reanudar, Sacar, Suspender};
+        let grupos = [grupo(1, false), grupo(2, false)];
+        // La activa: ni suspender ni reanudar, y sin grupo no hay de dónde sacarla.
+        assert_eq!(
+            ordenes(&entradas_pestana(None, None, &grupos)),
+            [Mover(1), Mover(2), NuevoGrupo, Cerrar]
+        );
+        assert_eq!(
+            ordenes(&entradas_pestana(Some(false), Some(1), &grupos)),
+            [Suspender, Mover(2), NuevoGrupo, Sacar, Cerrar]
+        );
+        assert_eq!(
+            ordenes(&entradas_pestana(Some(true), None, &[])),
+            [Reanudar, NuevoGrupo, Cerrar]
+        );
+    }
+
+    #[test]
+    fn el_menu_de_grupo_pliega_o_despliega() {
+        let texto = |g: &TabGroup| {
+            entradas_grupo(g).into_iter().find_map(|e| match e {
+                Entrada::Accion(OrdenMenu::Plegar, texto) => Some(texto),
+                _ => None,
+            })
+        };
+        assert_eq!(texto(&grupo(1, false)), Some(Texto::PlegarGrupo));
+        assert_eq!(texto(&grupo(1, true)), Some(Texto::DesplegarGrupo));
+    }
+
+    #[test]
+    fn la_tarjeta_sigue_a_su_fila_sin_salirse() {
+        let zona = Rect::from_min_max(pos2(8.0, 50.0), pos2(240.0, 650.0));
+        let fila = |arriba: f32| Some(Rect::from_min_size(pos2(8.0, arriba), vec2(232.0, 34.0)));
+        // Debajo de la fila.
+        assert_eq!(colocar_tarjeta(fila(100.0), 200.0, zona).top(), 137.0);
+        // Sin sitio debajo, encima.
+        assert_eq!(colocar_tarjeta(fila(560.0), 200.0, zona).bottom(), 557.0);
+        // Sin sitio en ningún lado, pegada abajo.
+        assert_eq!(colocar_tarjeta(fila(300.0), 400.0, zona).bottom(), 650.0);
+        // Una fila desplazada fuera de la vista no la saca de la zona.
+        for arriba in [-500.0, 2000.0] {
+            assert!(zona.contains_rect(colocar_tarjeta(fila(arriba), 200.0, zona)));
+        }
+        // Más alta que la zona: la ocupa entera.
+        assert_eq!(colocar_tarjeta(None, 900.0, zona).height(), 600.0);
+        // En la lista a todo lo ancho no se estira.
+        let ancha = Rect::from_min_max(pos2(0.0, 48.0), pos2(600.0, 500.0));
+        assert_eq!(colocar_tarjeta(None, 100.0, ancha).width(), ANCHO_TARJETA);
+    }
 
     #[test]
     fn las_sugerencias_dejan_pagina_a_la_vista() {

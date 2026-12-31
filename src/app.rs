@@ -82,6 +82,8 @@ pub(crate) struct AscuaApp {
     pub(crate) favicon_seq: u64,
     pub(crate) tab_menu: Option<usize>,
     pub(crate) group_menu: Option<u32>,
+    /// Fila de la columna a la que acompaña el menú contextual.
+    pub(crate) ancla_menu: Option<egui::Rect>,
     pub(crate) show_menu: bool,
     pub(crate) show_site_info: bool,
     pub(crate) show_settings: bool,
@@ -517,10 +519,11 @@ impl AscuaApp {
         };
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
         // info | comandos | descargas | lista (la de la ventana estrecha) |
-        // menu-pestana | menu-grupo abre eso una sola vez al arrancar (para
-        // revisarlo sin clics). Cualquier otro valor se ignora. Con `comandos`,
-        // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
-        // resultados filtrados sin teclado) o el de la búsqueda del historial.
+        // menu-pestana | menu-grupo | nombre-grupo abre eso una sola vez al
+        // arrancar (para revisarlo sin clics). Cualquier otro valor se ignora.
+        // ASCUA_DEBUG_QUERY es el texto inicial de la paleta (`comandos`) o de la
+        // búsqueda del historial, y con `menu-pestana` el número de la pestaña
+        // (desde 0).
         if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
             self.open_panel(&panel);
         }
@@ -539,8 +542,26 @@ impl AscuaApp {
             "info" => self.show_site_info = true,
             "descargas" => self.show_downloads = true,
             "lista" => self.lista_abierta = true,
-            "menu-pestana" => self.tab_menu = Some(self.tabs.active),
-            "menu-grupo" => self.group_menu = self.tabs.groups.first().map(|g| g.id),
+            // Con la ventana estrecha, los menús van sobre la lista.
+            "menu-pestana" => {
+                self.lista_abierta = true;
+                let pedida = std::env::var("ASCUA_DEBUG_QUERY")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|i| *i < self.tabs.tabs.len());
+                self.tab_menu = Some(pedida.unwrap_or(self.tabs.active));
+            }
+            "menu-grupo" => {
+                self.lista_abierta = true;
+                self.group_menu = self.tabs.groups.first().map(|g| g.id);
+            }
+            "nombre-grupo" => {
+                self.lista_abierta = true;
+                if let Some(g) = self.tabs.groups.first() {
+                    self.editing_group = Some(g.id);
+                    self.group_name_buf = g.name.clone();
+                }
+            }
             "comandos" => {
                 self.open_palette();
                 self.paleta.consulta = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();

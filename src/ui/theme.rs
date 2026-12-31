@@ -29,6 +29,11 @@ pub(crate) const ICON_CHECK: char = '\u{E73E}';
 pub(crate) const ICON_WARNING: char = '\u{E7BA}';
 pub(crate) const ICON_SPEED: char = '\u{E916}';
 pub(crate) const ICON_COLUMN: char = '\u{E89F}';
+/// Luna: suspender.
+pub(crate) const ICON_SLEEP: char = '\u{E708}';
+pub(crate) const ICON_PLAY: char = '\u{E768}';
+pub(crate) const ICON_REMOVE: char = '\u{E738}';
+pub(crate) const ICON_UNDO: char = '\u{E7A7}';
 
 /// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, y una
 /// cadena de respaldo del sistema para cubrir lo que la marca no trae: símbolos,

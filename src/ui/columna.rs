@@ -152,10 +152,13 @@ impl AscuaApp {
         );
         if let Some(panel) = panel {
             self.draw_side_panel(ui, zona_lista, panel, pending);
-        } else if self.hay_contextual() {
-            self.draw_contextual(ui, zona_lista, pending);
         } else {
+            // La fila que abrió el menú deja dicho dónde está.
+            self.ancla_menu = None;
             self.draw_list(ui, zona_lista, plegada, en_pagina, pending);
+            if self.hay_contextual() {
+                self.draw_contextual(ui, zona_lista, pending);
+            }
         }
     }
 
@@ -256,6 +259,9 @@ impl AscuaApp {
         }
         if resp.secondary_clicked() {
             pending.push(Action::OpenGroupMenu(id));
+        }
+        if self.group_menu == Some(id) || self.editing_group == Some(id) {
+            self.ancla_menu = Some(cabecera);
         }
         let pintor = ui.painter().clone();
         let y = cabecera.center().y;
@@ -359,6 +365,9 @@ impl AscuaApp {
             Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
         let aspa = con_aspa.then(|| ui.interact(caja_x, id.with("cerrar"), Sense::click()));
 
+        if self.tab_menu == Some(i) {
+            self.ancla_menu = Some(rect);
+        }
         if fila.activa && lista.llevar_a_la_activa {
             ui.scroll_to_rect(rect, None);
         }
