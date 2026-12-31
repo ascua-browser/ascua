@@ -14,11 +14,12 @@ use crate::i18n::{self, Texto, t};
 use crate::motor;
 use crate::tabs::TabGroup;
 use crate::ui::dibujo;
+use crate::ui::panel::desplazable;
 use crate::ui::theme::{
-    AMBAR, ANILLO_PISTA, BARRA_LISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA,
-    BRASA_OSCURA, FONDO, ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA, PESTANA_ACTIVA_DER,
-    PESTANA_ACTIVA_IZQ, PESTANA_ENCIMA, PIE, PIE_ACTIVO, TEXT_DORMANT, TEXT_PRIVATE, TEXT_SOFT,
-    TEXTO_PESTANA, TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA, mezcla, peso_medio, peso_negrita,
+    AMBAR, ANILLO_PISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA, BRASA_OSCURA, FONDO,
+    ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA, PESTANA_ACTIVA_DER, PESTANA_ACTIVA_IZQ,
+    PESTANA_ENCIMA, PIE, PIE_ACTIVO, TEXT_DORMANT, TEXT_PRIVATE, TEXT_SOFT, TEXTO_PESTANA,
+    TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA, mezcla, peso_medio, peso_negrita,
 };
 use crate::util::short_host;
 
@@ -28,7 +29,6 @@ const HUECO_FILAS: f32 = 2.0;
 /// Margen a los lados de la columna desplegada y plegada.
 const MARGEN: f32 = 8.0;
 const MARGEN_PLEGADA: f32 = 7.0;
-const ALTO_DEGRADADO: f32 = 46.0;
 const LADO_ICONO: f32 = 16.0;
 /// Colores de la inicial de los sitios sin favicon.
 const COLORES_SITIO: [[u8; 3]; 8] = [
@@ -144,12 +144,19 @@ impl AscuaApp {
             pos2(area.left() + margen, area.top() + 4.0),
             pos2(area.right() - margen, area.bottom() - MARGEN),
         );
-        let pie = self.draw_footer(ui, interior, plegada);
+        let panel = self.panel_lateral();
+        let pie = self.draw_footer(ui, interior, plegada, panel.is_some());
         let zona_lista = Rect::from_min_max(
             interior.min,
             pos2(interior.right(), pie.max(interior.top())),
         );
-        self.draw_list(ui, zona_lista, plegada, en_pagina, pending);
+        if let Some(panel) = panel {
+            self.draw_side_panel(ui, zona_lista, panel, pending);
+        } else if self.hay_contextual() {
+            self.draw_contextual(ui, zona_lista, pending);
+        } else {
+            self.draw_list(ui, zona_lista, plegada, en_pagina, pending);
+        }
     }
 
     fn draw_list(
@@ -195,54 +202,23 @@ impl AscuaApp {
         };
         let elementos = agrupar(&lista.filas.iter().map(|f| f.grupo).collect::<Vec<_>>());
 
-        let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(zona));
-        let salida = egui::ScrollArea::vertical()
-            .id_salt(("pestanas", plegada, en_pagina))
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
-            .show(&mut hijo, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, HUECO_FILAS);
-                for elemento in &elementos {
-                    match elemento {
-                        Elemento::Suelta(i) => {
-                            let ancho = ui.available_width();
-                            let (rect, _) =
-                                ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
-                            self.draw_row(ui, rect, &lista, *i, 0.0, pending);
-                        }
-                        Elemento::Grupo(id, tabs) => {
-                            self.draw_group(ui, &lista, *id, tabs, pending);
-                        }
+        desplazable(ui, zona, ("pestanas", plegada, en_pagina), FONDO, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, HUECO_FILAS);
+            for elemento in &elementos {
+                match elemento {
+                    Elemento::Suelta(i) => {
+                        let ancho = ui.available_width();
+                        let (rect, _) =
+                            ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
+                        self.draw_row(ui, rect, &lista, *i, 0.0, pending);
+                    }
+                    Elemento::Grupo(id, tabs) => {
+                        self.draw_group(ui, &lista, *id, tabs, pending);
                     }
                 }
-                self.draw_new_tab_row(ui, plegada, pending);
-            });
-
-        let sobra = salida.content_size.y - salida.inner_rect.height();
-        if sobra <= 0.5 {
-            return;
-        }
-        let caja = salida.inner_rect;
-        let desplazado = salida.state.offset.y;
-        if sobra - desplazado > 0.5 {
-            let velo = Rect::from_min_max(
-                pos2(caja.left(), caja.bottom() - ALTO_DEGRADADO),
-                caja.right_bottom(),
-            );
-            dibujo::degradado(
-                ui.painter(),
-                velo,
-                CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(FONDO.r(), FONDO.g(), FONDO.b(), 0),
-                FONDO,
-                true,
-            );
-        }
-        let alto = (caja.height() * caja.height() / salida.content_size.y).max(24.0);
-        let arriba = caja.top() + (caja.height() - alto) * (desplazado / sobra).clamp(0.0, 1.0);
-        let barra = Rect::from_min_size(pos2(caja.right() + 3.0, arriba), vec2(3.0, alto));
-        ui.painter().rect_filled(barra, 1.5, BARRA_LISTA);
+            }
+            self.draw_new_tab_row(ui, plegada, pending);
+        });
     }
 
     fn draw_group(
@@ -600,7 +576,13 @@ impl AscuaApp {
 
     /// Pie de la columna, de abajo arriba: botones, descarga en curso y resumen.
     /// Devuelve hasta dónde puede llegar la lista.
-    fn draw_footer(&mut self, ui: &mut egui::Ui, interior: Rect, plegada: bool) -> f32 {
+    fn draw_footer(
+        &mut self,
+        ui: &mut egui::Ui,
+        interior: Rect,
+        plegada: bool,
+        solo_botones: bool,
+    ) -> f32 {
         const CELDA: egui::Vec2 = vec2(36.0, 30.0);
         let alto = if plegada {
             // Cuatro botones en vertical, con 6 de margen y 4 entre ellos.
@@ -627,7 +609,7 @@ impl AscuaApp {
             };
             self.draw_footer_button(ui, Rect::from_center_size(centro, CELDA), boton);
         }
-        if plegada {
+        if plegada || solo_botones {
             return caja.top() - 6.0;
         }
 

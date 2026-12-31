@@ -273,6 +273,14 @@ textos! {
     PrivadaNoConserva,
     PrivadaBloquea,
     PrivadaNoOculta,
+    // Paneles de la columna, ajustes y paleta.
+    Hoy,
+    Ayer,
+    SinCarpetas,
+    ColumnaDePestanas,
+    PlegarColumnaAjuste,
+    IrALaPestana,
+    EtiquetaPrivada,
 }
 
 fn espanol(texto: Texto) -> &'static str {
@@ -471,6 +479,13 @@ fn espanol(texto: Texto) -> &'static str {
         T::PrivadaNoOculta => {
             "No te oculta de tu red, tu proveedor de internet ni los sitios que visitas."
         }
+        T::Hoy => "Hoy",
+        T::Ayer => "Ayer",
+        T::SinCarpetas => "No hay otras carpetas",
+        T::ColumnaDePestanas => "Columna de pestañas",
+        T::PlegarColumnaAjuste => "Plegar la columna (solo iconos)",
+        T::IrALaPestana => "Ir a la pestaña",
+        T::EtiquetaPrivada => "privada",
     }
 }
 
@@ -667,6 +682,13 @@ fn ingles(texto: Texto) -> &'static str {
             "It doesn't hide you from your network, your internet provider or the sites you \
              visit."
         }
+        T::Hoy => "Today",
+        T::Ayer => "Yesterday",
+        T::SinCarpetas => "No other folders",
+        T::ColumnaDePestanas => "Tab column",
+        T::PlegarColumnaAjuste => "Collapse the column (icons only)",
+        T::IrALaPestana => "Switch to tab",
+        T::EtiquetaPrivada => "private",
     }
 }
 
@@ -838,6 +860,53 @@ pub fn pestanas_suspendidas(idioma: Idioma, n: u64) -> String {
     format!("{n} {palabras}")
 }
 
+/// Fila que mueve un marcador a una carpeta.
+pub fn mover_a(idioma: Idioma, carpeta: &str) -> String {
+    match idioma {
+        Idioma::Es => format!("Mover a {carpeta}"),
+        Idioma::En => format!("Move to {carpeta}"),
+    }
+}
+
+/// Rótulo de un día del historial; el año solo si no es el actual.
+pub fn fecha_dia(idioma: Idioma, dia: u32, mes: u32, anio: Option<i32>) -> String {
+    const ES: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    const EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let i = (mes.clamp(1, 12) - 1) as usize;
+    match (idioma, anio) {
+        (Idioma::Es, None) => format!("{dia} de {}", ES[i]),
+        (Idioma::Es, Some(anio)) => format!("{dia} de {} de {anio}", ES[i]),
+        (Idioma::En, None) => format!("{} {dia}", EN[i]),
+        (Idioma::En, Some(anio)) => format!("{} {dia}, {anio}", EN[i]),
+    }
+}
+
 /// Línea de resumen del pie de la columna.
 pub fn resumen_pestanas(idioma: Idioma, abiertas: u64, suspendidas: u64) -> String {
     let (una, otra) = match idioma {
@@ -847,7 +916,11 @@ pub fn resumen_pestanas(idioma: Idioma, abiertas: u64, suspendidas: u64) -> Stri
         ),
         Idioma::En => (plural(abiertas, "tab", "tabs"), "sleeping"),
     };
-    format!("{abiertas} {una} · {suspendidas} {otra}")
+    if suspendidas == 0 {
+        format!("{abiertas} {una}")
+    } else {
+        format!("{abiertas} {una} · {suspendidas} {otra}")
+    }
 }
 
 /// Varias descargas en curso a la vez.
@@ -1188,7 +1261,9 @@ mod tests {
             resumen_pestanas(Idioma::Es, 1, 1),
             "1 pestaña · 1 suspendida"
         );
-        assert_eq!(resumen_pestanas(Idioma::En, 1, 0), "1 tab · 0 sleeping");
+        assert_eq!(resumen_pestanas(Idioma::En, 1, 0), "1 tab");
+        assert_eq!(resumen_pestanas(Idioma::Es, 8, 0), "8 pestañas");
+        assert_eq!(resumen_pestanas(Idioma::En, 2, 1), "2 tabs · 1 sleeping");
         assert_eq!(n_descargas(Idioma::En, 3), "3 downloads");
         assert_eq!(porcentaje(Idioma::Es, 43), "43 %");
         assert_eq!(porcentaje(Idioma::En, 43), "43%");

@@ -14,7 +14,9 @@ use crate::app::{Action, AscuaApp};
 use crate::i18n::{self, Texto, t};
 use crate::memoria;
 use crate::ui::dibujo;
-use crate::ui::disposicion::{ANCHO_COLUMNA, ANCHO_PLEGADA, ModoColumna, UMBRAL_PLEGADA};
+use crate::ui::disposicion::{
+    ANCHO_COLUMNA, ANCHO_PANEL, ANCHO_PLEGADA, ModoColumna, UMBRAL_PLEGADA,
+};
 use crate::ui::theme::{
     AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_BACK, ICON_FORWARD, ICON_GLOBE, ICON_INFO,
     ICON_LOCK, ICON_REFRESH, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK, PESTANA_ENCIMA,
@@ -146,8 +148,12 @@ impl AscuaApp {
 
         let mut x = match modo {
             ModoColumna::Desplegada => {
-                self.draw_brand(ui, franja, &mut huecos, pending);
+                self.draw_brand(ui, franja, ANCHO_COLUMNA, &mut huecos, pending);
                 franja.left() + ANCHO_COLUMNA + 4.0
+            }
+            ModoColumna::Panel => {
+                self.draw_brand(ui, franja, ANCHO_PANEL, &mut huecos, pending);
+                franja.left() + ANCHO_PANEL + 4.0
             }
             ModoColumna::Plegada => {
                 self.draw_folded_brand(ui, franja, &mut huecos);
@@ -259,6 +265,7 @@ impl AscuaApp {
         &mut self,
         ui: &mut egui::Ui,
         franja: Rect,
+        ancho_columna: f32,
         huecos: &mut Vec<Rect>,
         pending: &mut Vec<Action>,
     ) {
@@ -291,15 +298,25 @@ impl AscuaApp {
         let marca = ui.painter().layout_job(marca);
         dibujo::a_la_izquierda(ui.painter(), logo.right() + 9.0, y, marca, TEXTO_MARCA);
 
+        // Un panel ensancha la columna también cuando está plegada: el botón
+        // dice lo que hará, y sin sitio para desplegar no sale.
+        if franja.width() < UMBRAL_PLEGADA {
+            return;
+        }
+        let texto = if self.columna_plegada() {
+            Texto::DesplegarColumna
+        } else {
+            Texto::PlegarColumna
+        };
         let caja = Rect::from_center_size(
-            pos2(franja.left() + ANCHO_COLUMNA - 24.0, y),
+            pos2(franja.left() + ancho_columna - 24.0, y),
             vec2(26.0, 26.0),
         );
-        let (resp, _) = boton(ui, caja, t(Texto::PlegarColumna), false);
+        let (resp, _) = boton(ui, caja, t(texto), false);
         let color = if resp.hovered() { INK } else { TEXT_SOFT };
         dibujo::icono_columna(ui.painter(), caja.center(), color);
         if resp.hovered() {
-            self.hover_hint = format!("{} (Ctrl+Shift+L)", t(Texto::PlegarColumna));
+            self.hover_hint = format!("{} (Ctrl+Shift+L)", t(texto));
         }
         if resp.clicked() {
             self.alternar_columna();

@@ -1,9 +1,9 @@
 //! Funciones libres sin estado de interfaz.
 
-use crate::i18n::{self, Idioma};
-use crate::memoria;
 use std::net::Ipv6Addr;
 use std::time::Duration;
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 use crate::adblock;
 use crate::motor;
@@ -22,6 +22,57 @@ pub(crate) fn display_url(url: &str) -> String {
     } else {
         url.to_owned()
     }
+}
+
+/// Fecha y hora locales de un instante.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct Fecha {
+    pub(crate) anio: i32,
+    pub(crate) mes: u32,
+    pub(crate) dia: u32,
+    pub(crate) hora: u32,
+    pub(crate) minuto: u32,
+}
+
+/// Segundos desde 1970 en la hora local de Windows (con su horario de verano de
+/// entonces). Si Windows no sabe convertirlo, la fecha a cero.
+pub(crate) fn fecha_local(epoch: i64) -> Fecha {
+    // FILETIME: intervalos de 100 ns desde 1601.
+    let tics = epoch.saturating_add(11_644_473_600).max(0) as u64 * 10_000_000;
+    let fichero = FILETIME {
+        dwLowDateTime: tics as u32,
+        dwHighDateTime: (tics >> 32) as u32,
+    };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: todos los punteros son a estructuras locales.
+    let hecho = unsafe {
+        FileTimeToSystemTime(&fichero, &mut utc)
+            .and_then(|()| SystemTimeToTzSpecificLocalTime(None, &utc, &mut local))
+    };
+    if hecho.is_err() {
+        return Fecha::default();
+    }
+    Fecha {
+        anio: local.wYear.into(),
+        mes: local.wMonth.into(),
+        dia: local.wDay.into(),
+        hora: local.wHour.into(),
+        minuto: local.wMinute.into(),
+    }
+}
+
+/// Días de calendario de `antes` a `despues`.
+pub(crate) fn dias_entre(antes: &Fecha, despues: &Fecha) -> i64 {
+    // Número de día juliano: los meses se cuentan desde marzo.
+    let numero = |f: &Fecha| {
+        let (anio, mes) = if f.mes > 2 {
+            (i64::from(f.anio), i64::from(f.mes) - 3)
+        } else {
+            (i64::from(f.anio) - 1, i64::from(f.mes) + 9)
+        };
+        365 * anio + anio / 4 - anio / 100 + anio / 400 + (153 * mes + 2) / 5 + i64::from(f.dia)
+    };
+    numero(despues) - numero(antes)
 }
 
 /// Si la barra debe mostrar la URL de la página. Con el foco puesto solo se
@@ -201,26 +252,6 @@ pub(crate) fn adaptive_threshold(base: Duration, load: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Línea de estado del menú: pestañas sin WebView y memoria que usa Ascua (si
-/// se pudo medir) y, aparte para colorearlo, el aviso de memoria del equipo.
-pub(crate) fn suspended_summary(
-    idioma: Idioma,
-    suspended: usize,
-    usada: Option<u64>,
-    mem_load: u32,
-) -> (String, Option<String>) {
-    let mut linea = i18n::pestanas_suspendidas(idioma, suspended as u64);
-    if let Some(bytes) = usada {
-        let memoria = memoria::formatear(idioma, bytes);
-        linea = format!("{linea} · {}", i18n::memoria_ascua(idioma, &memoria));
-    }
-    let aviso = memoria::aviso_equipo(mem_load).map(|carga| i18n::memoria_equipo(idioma, carga));
-    if aviso.is_some() {
-        linea.push_str(" · ");
-    }
-    (linea, aviso)
-}
-
 /// Host corto de una URL para mostrar (sin esquema ni www).
 pub(crate) fn short_host(url: &str) -> String {
     adblock::host_of(url)
@@ -274,23 +305,28 @@ mod tests {
     }
 
     #[test]
-    fn resumen_de_suspendidas_concuerda_en_numero() {
-        let medida = Some(550 * 1024 * 1024);
-        assert_eq!(
-            suspended_summary(Idioma::Es, 1, medida, 89),
-            ("1 pestaña suspendida · Ascua usa 550 MB".to_owned(), None)
-        );
-        assert_eq!(
-            suspended_summary(Idioma::Es, 0, medida, 92),
-            (
-                "0 pestañas suspendidas · Ascua usa 550 MB · ".to_owned(),
-                Some("Memoria del equipo al 92 %".to_owned())
-            )
-        );
-        // Sin medida no se inventa una cifra.
-        assert_eq!(
-            suspended_summary(Idioma::En, 2, None, 5),
-            ("2 sleeping tabs".to_owned(), None)
+    fn dias_de_calendario_entre_fechas() {
+        let f = |anio, mes, dia| Fecha {
+            anio,
+            mes,
+            dia,
+            ..Default::default()
+        };
+        assert_eq!(dias_entre(&f(2026, 12, 31), &f(2026, 12, 31)), 0);
+        assert_eq!(dias_entre(&f(2026, 12, 31), &f(2027, 1, 1)), 1);
+        assert_eq!(dias_entre(&f(2026, 2, 28), &f(2026, 3, 1)), 1);
+        assert_eq!(dias_entre(&f(2028, 2, 28), &f(2028, 3, 1)), 2);
+        assert_eq!(dias_entre(&f(2025, 12, 31), &f(2026, 12, 31)), 365);
+    }
+
+    #[test]
+    fn la_hora_local_sale_de_la_de_windows() {
+        // A mediodía UTC, la fecha local es la misma o la de al lado.
+        let fecha = fecha_local(1_798_718_400);
+        assert_eq!(fecha.anio, 2026);
+        assert!(
+            fecha.mes == 12 && (30..=31).contains(&fecha.dia),
+            "{fecha:?}"
         );
     }
 

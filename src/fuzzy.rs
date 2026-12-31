@@ -31,6 +31,59 @@ fn normalizar(texto: &str) -> Vec<char> {
     letras
 }
 
+/// Tramos (en bytes) de `candidate` que hay que resaltar para `query`: la
+/// palabra entera si aparece seguida (mejor empezando palabra) y, si no, sus
+/// letras sueltas en orden. Vacío si no coincide.
+pub(crate) fn resaltado(query: &str, candidate: &str) -> Vec<std::ops::Range<usize>> {
+    let query = normalizar(query.trim());
+    if query.is_empty() {
+        return Vec::new();
+    }
+    // Letras normalizadas con el tramo del original del que sale cada una.
+    let mut letras: Vec<(char, usize, usize)> = Vec::new();
+    for (i, c) in candidate.char_indices() {
+        let fin = i + c.len_utf8();
+        let mut uno = [0; 4];
+        match normalizar(c.encode_utf8(&mut uno)).first() {
+            Some(&n) => letras.push((n, i, fin)),
+            // Tilde suelta: va con la letra anterior.
+            None => {
+                if let Some(anterior) = letras.last_mut() {
+                    anterior.2 = fin;
+                    if c == '\u{303}' && anterior.0 == 'n' {
+                        anterior.0 = 'ñ';
+                    }
+                }
+            }
+        }
+    }
+    let seguidas = |j: usize| {
+        letras.len() >= j + query.len() && query.iter().zip(&letras[j..]).all(|(q, l)| *q == l.0)
+    };
+    let de_palabra = |j: usize| j == 0 || !letras[j - 1].0.is_alphanumeric();
+    let inicio = (0..letras.len())
+        .find(|&j| seguidas(j) && de_palabra(j))
+        .or_else(|| (0..letras.len()).find(|&j| seguidas(j)));
+    if let Some(j) = inicio {
+        return std::iter::once(letras[j].1..letras[j + query.len() - 1].2).collect();
+    }
+    let mut tramos: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut buscadas = query.iter().peekable();
+    for &(letra, desde, hasta) in &letras {
+        if buscadas.peek() == Some(&&letra) {
+            buscadas.next();
+            match tramos.last_mut() {
+                Some(t) if t.end == desde => t.end = hasta,
+                _ => tramos.push(desde..hasta),
+            }
+        }
+    }
+    if buscadas.peek().is_some() {
+        tramos.clear();
+    }
+    tramos
+}
+
 /// Puntuación de `query` dentro de `candidate`, o None si sus letras no
 /// aparecen en orden. Sin distinguir mayúsculas ni tildes.
 ///
@@ -173,5 +226,19 @@ mod tests {
     fn consulta_vacia_coincide_con_todo_igual() {
         assert_eq!(fuzzy_score("", "Ajustes"), Some(0));
         assert_eq!(fuzzy_score("", ""), Some(0));
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn resalta_la_palabra_o_las_letras() {
+        assert_eq!(resaltado("web", "Motores Web en Rust"), [8..11]);
+        // Mejor la que empieza palabra, aunque venga después.
+        assert_eq!(resaltado("re", "Tres redes"), [5..7]);
+        assert_eq!(resaltado("re", "Sobre Rust"), [3..5]);
+        // Sin tildes, con los índices del original.
+        assert_eq!(resaltado("cion", "Canción"), [3..8]);
+        assert_eq!(resaltado("mr", "Motores Rust"), [0..1, 4..5]);
+        assert!(resaltado("zz", "Motores").is_empty());
+        assert!(resaltado("", "Motores").is_empty());
     }
 }

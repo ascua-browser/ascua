@@ -77,7 +77,11 @@ impl AscuaApp {
                 ui.painter().rect_filled(rect, 0.0, fill);
             }
             paint_icon(ui, button, rect.center(), color);
-            if resp.on_hover_text(button.label()).clicked() {
+            // En la barra de direcciones: un globo caería sobre la página.
+            if resp.hovered() {
+                self.hover_hint = button.label().to_owned();
+            }
+            if resp.clicked() {
                 ui.ctx().send_viewport_cmd(button.command());
             }
         }

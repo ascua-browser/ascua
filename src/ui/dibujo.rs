@@ -33,6 +33,28 @@ pub(crate) fn a_la_izquierda(
     painter.galley(pos2(x, y - alto / 2.0), galley, color);
 }
 
+/// Glifo de la fuente de iconos del sistema; sin ella, un punto.
+pub(crate) fn glifo(
+    painter: &egui::Painter,
+    con_iconos: bool,
+    centro: Pos2,
+    glifo: char,
+    tamano: f32,
+    color: Color32,
+) {
+    if con_iconos {
+        painter.text(
+            centro,
+            egui::Align2::CENTER_CENTER,
+            glifo,
+            egui::FontId::new(tamano, egui::FontFamily::Name("icons".into())),
+            color,
+        );
+    } else {
+        painter.circle_filled(centro, 2.0, color);
+    }
+}
+
 /// Degradado lineal de `desde` a `hasta` sobre un rectángulo de esquinas
 /// redondeadas, a lo ancho o a lo alto.
 pub(crate) fn degradado(

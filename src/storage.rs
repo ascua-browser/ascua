@@ -622,18 +622,23 @@ impl Storage {
             .collect()
     }
 
-    /// Historial para el panel: term vacío = recientes; con term filtra por url/título.
-    pub fn history_list(&self, term: &str, limit: usize) -> Vec<(String, String)> {
+    /// Historial para el panel: term vacío = recientes; con term filtra por
+    /// url/título. Cada entrada, con la hora (epoch) de su última visita.
+    pub fn history_list(&self, term: &str, limit: usize) -> Vec<(String, String, i64)> {
         // Con term vacío el LIKE '%%' matchea todo → recientes.
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT url, title FROM history
+            "SELECT url, title, last_visit_at FROM history
              WHERE url LIKE '%' || ?1 || '%' ESCAPE '\\' OR title LIKE '%' || ?1 || '%' ESCAPE '\\'
              ORDER BY last_visit_at DESC LIMIT ?2",
         ) else {
             return Vec::new();
         };
         let rows = stmt.query_map(params![escapar_like(term), limit as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         });
         match rows {
             Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
@@ -681,6 +686,12 @@ fn parse_hex_color(s: &str) -> [u8; 3] {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// El historial del panel, sin las horas.
+    fn listado(s: &Storage, term: &str, limit: usize) -> Vec<(String, String)> {
+        let filas = s.history_list(term, limit);
+        filas.into_iter().map(|(u, t, _)| (u, t)).collect()
+    }
 
     #[test]
     fn descargas_ida_y_vuelta_interrupcion_y_vaciado() {
@@ -1011,7 +1022,7 @@ mod tests {
         s.record_visit("https://a.com", "").unwrap();
         assert_eq!(contar_visitas(&s, "https://a.com"), 3);
         // El título vacío no pisa el anterior.
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "A nueva")]);
+        assert_eq!(listado(&s, "", 10), [par("https://a.com", "A nueva")]);
     }
 
     #[test]
@@ -1019,10 +1030,10 @@ mod tests {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
         s.update_title("https://a.com", "   ").unwrap();
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "A")]);
+        assert_eq!(listado(&s, "", 10), [par("https://a.com", "A")]);
         s.update_title("https://a.com", "Nuevo").unwrap();
         s.update_title("https://no-visitada.com", "X").unwrap();
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "Nuevo")]);
+        assert_eq!(listado(&s, "", 10), [par("https://a.com", "Nuevo")]);
     }
 
     #[test]
@@ -1030,7 +1041,7 @@ mod tests {
         let s = db();
         s.record_visit("https://a.com", "A").unwrap();
         s.record_visit("https://a.com", "   ").unwrap();
-        assert_eq!(s.history_list("", 10), [par("https://a.com", "A")]);
+        assert_eq!(listado(&s, "", 10), [par("https://a.com", "A")]);
     }
 
     #[test]
@@ -1045,7 +1056,7 @@ mod tests {
             fechar_visita(&s, url, fecha);
         }
         assert_eq!(
-            s.history_list("", 2),
+            listado(&s, "", 2),
             [
                 par("https://dos.com", "Segundo"),
                 par("https://tres.com", "Tercero")
@@ -1053,14 +1064,14 @@ mod tests {
         );
         // Filtra por título o por url.
         assert_eq!(
-            s.history_list("Primero", 10),
+            listado(&s, "Primero", 10),
             [par("https://uno.com", "Primero")]
         );
         assert_eq!(
-            s.history_list("tres", 10),
+            listado(&s, "tres", 10),
             [par("https://tres.com", "Tercero")]
         );
-        assert!(s.history_list("nada", 10).is_empty());
+        assert!(listado(&s, "nada", 10).is_empty());
     }
 
     #[test]
@@ -1129,10 +1140,10 @@ mod tests {
         s.record_visit("https://a.com", "A").unwrap();
         assert!(s.autocomplete("%", 10).is_empty());
         assert!(s.autocomplete("_", 10).is_empty());
-        assert!(s.history_list("a_com", 10).is_empty());
+        assert!(listado(&s, "a_com", 10).is_empty());
         s.record_visit("https://b.com/x_y%20", r"C:\tmp").unwrap();
         assert_eq!(s.autocomplete("x_y%", 10).len(), 1);
-        assert_eq!(s.history_list(r"C:\tmp", 10).len(), 1);
+        assert_eq!(listado(&s, r"C:\tmp", 10).len(), 1);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -22,7 +23,7 @@ use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
-use crate::ui::disposicion::{self, ModoColumna, UMBRAL_PLEGADA};
+use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::FONDO;
 use crate::update::Actualizador;
@@ -61,6 +62,15 @@ pub(crate) struct AscuaApp {
     pub(crate) suggestion_selected: Option<usize>,
     pub(crate) show_history: bool,
     pub(crate) history_query: String,
+    /// En el próximo frame: poner el foco en la búsqueda del historial.
+    pub(crate) history_focus: bool,
+    /// Carpetas de marcadores cerradas en el panel.
+    pub(crate) carpetas_plegadas: HashSet<i64>,
+    /// Marcador que está eligiendo carpeta de destino.
+    pub(crate) moviendo_marcador: Option<i64>,
+    /// Sección de ajustes resaltada y la que hay que llevar a la vista.
+    pub(crate) seccion_ajustes: usize,
+    pub(crate) ir_a_seccion: Option<usize>,
     pub(crate) show_bookmarks: bool,
     pub(crate) adding_folder: bool,
     pub(crate) folder_name_buf: String,
@@ -255,12 +265,11 @@ impl AscuaApp {
         self.drain_engine_events(&mut pending);
         diagnostico::phase(6);
         self.collect_shortcuts(ui, &mut pending);
-        // Geometría de este cuadro; si hay panel o lista se decide después,
-        // con lo que se haya pulsado.
+        // Geometría con lo que hay abierto al empezar el cuadro.
         let ventana = ui.max_rect().size();
         self.ancho_ventana = ventana.x;
         let plegada = self.columna_plegada();
-        let geometria = disposicion::calcular(ventana, plegada, Default::default());
+        let geometria = disposicion::calcular(ventana, plegada, self.estado_disposicion());
         if geometria.columna.is_some() {
             self.lista_abierta = false;
         }
@@ -280,38 +289,28 @@ impl AscuaApp {
 
         diagnostico::phase(9);
         let mut centro = region(ui, geometria.pagina);
-        self.draw_tab_menu(&mut centro, &mut pending);
-        self.draw_group_menu(&mut centro, &mut pending);
-        self.draw_group_name(&mut centro, &mut pending);
         self.draw_permission_prompt(&mut centro);
         self.draw_suggestions(&mut centro, &mut pending);
         if let Some(err) = &self.init_error {
             centro.colored_label(egui::Color32::RED, err);
         }
 
-        // Los paneles y la lista estrecha llenan el área de la página, con el
-        // WebView oculto: así nada los tapa y la franja y la columna siguen
-        // operativas.
-        let panel = self.show_menu
-            || self.show_history
-            || self.show_bookmarks
-            || self.show_site_info
-            || self.show_settings
-            || self.show_downloads
-            || self.paleta.abierta;
-        let estado = disposicion::Estado {
-            panel,
-            lista: self.lista_abierta,
-        };
-        let visible = disposicion::calcular(ventana, plegada, estado).pagina_visible;
-        if panel {
+        // Lo que se haya pulsado este cuadro puede cambiar lo que se ve.
+        let ahora = disposicion::calcular(ventana, plegada, self.estado_disposicion());
+        if ahora.modo != geometria.modo {
+            ui.ctx().request_repaint();
+        }
+        let visible = ahora.pagina_visible;
+        // Lo que sustituye a la página se dibuja en su área con el WebView
+        // oculto: así nada lo tapa y la franja y la columna siguen operativas.
+        if self.estado_disposicion().sustituye_pagina {
             diagnostico::phase(11);
             self.draw_overlay(&mut centro, &mut pending);
         }
 
         // Área restante = ventana hija de la vista, en píxeles físicos.
         let content = centro.available_rect_before_wrap();
-        if self.lista_abierta && !panel {
+        if geometria.columna.is_none() && ahora.columna_en_pagina {
             let mut hijo = region(&mut centro, content);
             self.draw_column(&mut hijo, false, true, &mut pending);
         }
@@ -471,10 +470,14 @@ impl AscuaApp {
             tab.group = *group;
             self.tabs.tabs.push(tab);
         }
+        // Las sesiones antiguas podían guardar un grupo repartido.
+        self.tabs.active = active.min(restored.len() - 1);
+        self.tabs.compactar();
+        let active = self.tabs.active;
         // Depuración: ASCUA_DEBUG_URL es la dirección que abre al arrancar la
         // pestaña que quedaría activa (para probar sin teclado). Con
         // ASCUA_DEBUG_PRIVATE=1 se abre en una pestaña privada nueva.
-        let mut inicial = active.min(restored.len() - 1);
+        let mut inicial = active;
         if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
             && !url.is_empty()
         {
@@ -513,8 +516,9 @@ impl AscuaApp {
             _ => None,
         };
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
-        // info | comandos | descargas | lista (la de la ventana estrecha) abre ese panel una sola vez al arrancar (para revisarlo
-        // sin clics). Cualquier otro valor se ignora. Con `comandos`,
+        // info | comandos | descargas | lista (la de la ventana estrecha) |
+        // menu-pestana | menu-grupo abre eso una sola vez al arrancar (para
+        // revisarlo sin clics). Cualquier otro valor se ignora. Con `comandos`,
         // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
         // resultados filtrados sin teclado).
         if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
@@ -531,6 +535,8 @@ impl AscuaApp {
             "info" => self.show_site_info = true,
             "descargas" => self.show_downloads = true,
             "lista" => self.lista_abierta = true,
+            "menu-pestana" => self.tab_menu = Some(self.tabs.active),
+            "menu-grupo" => self.group_menu = self.tabs.groups.first().map(|g| g.id),
             "comandos" => {
                 self.open_palette();
                 self.paleta.consulta = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();
@@ -619,10 +625,9 @@ impl AscuaApp {
         let open = !self.show_settings;
         self.close_overlays();
         self.show_settings = open;
-        if open && let Some(hwnd) = self.hwnd {
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
+        if open {
+            self.seccion_ajustes = 0;
+            self.foco_propio();
         }
     }
 
@@ -644,20 +649,13 @@ impl AscuaApp {
     fn drain_accels(&mut self, pending: &mut Vec<Action>) {
         let Some(motor) = &self.motor else { return };
         let accels = motor.atajos();
-        let n_tabs = self.tabs.tabs.len();
         for accel in accels {
             match accel {
                 Atajo::NewTab => pending.push(Action::NewTab),
                 Atajo::NewPrivate => pending.push(Action::NewPrivateTab),
                 Atajo::CloseTab => pending.push(Action::CloseTab(self.tabs.active)),
-                Atajo::NextTab if n_tabs > 0 => {
-                    pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
-                }
-                Atajo::PrevTab if n_tabs > 0 => {
-                    pending.push(Action::ActivateTab(
-                        (self.tabs.active + n_tabs - 1) % n_tabs,
-                    ));
-                }
+                Atajo::NextTab => pending.extend(self.tabs.vecina(true).map(Action::ActivateTab)),
+                Atajo::PrevTab => pending.extend(self.tabs.vecina(false).map(Action::ActivateTab)),
                 Atajo::FocusBar => self.request_bar_focus(),
                 Atajo::History => self.toggle_history(),
                 Atajo::Bookmark => pending.push(Action::ToggleBookmark),
@@ -670,12 +668,8 @@ impl AscuaApp {
                 Atajo::Back => pending.push(Action::Back),
                 Atajo::Forward => pending.push(Action::Forward),
                 Atajo::GotoTab(n) => {
-                    let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
-                    if idx < n_tabs {
-                        pending.push(Action::ActivateTab(idx));
-                    }
+                    pending.extend(self.tabs.en_posicion(n).map(Action::ActivateTab));
                 }
-                _ => {}
             }
         }
     }
@@ -749,10 +743,9 @@ impl AscuaApp {
         let open = !self.show_history;
         self.close_overlays();
         self.show_history = open;
-        if open && let Some(hwnd) = self.hwnd {
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
+        if open {
+            self.history_focus = true;
+            self.foco_propio();
         }
     }
 
@@ -760,10 +753,8 @@ impl AscuaApp {
         let open = !self.show_bookmarks;
         self.close_overlays();
         self.show_bookmarks = open;
-        if open && let Some(hwnd) = self.hwnd {
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
+        if open {
+            self.foco_propio();
         }
     }
 
@@ -823,6 +814,7 @@ impl AscuaApp {
                     self.scroll_to_active = true;
                 }
                 Action::ActivateTab(i) => {
+                    self.tabs.mostrar(i);
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.activate(i, motor.as_ref(), bounds, ab);
                     }
@@ -832,6 +824,7 @@ impl AscuaApp {
                 Action::Navigate => {
                     self.navigate_from_input();
                     self.close_suggestions();
+                    self.mostrar_pagina_estrecha();
                 }
                 Action::NavigateTo(url) => {
                     if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
@@ -839,6 +832,7 @@ impl AscuaApp {
                     }
                     self.url_input = url;
                     self.close_suggestions();
+                    self.mostrar_pagina_estrecha();
                 }
                 Action::Back => {
                     if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
@@ -1032,6 +1026,14 @@ impl AscuaApp {
                 .activate(self.tabs.active, motor.as_ref(), bounds, ab);
         }
         self.set_notice(t(Texto::MotorReiniciado));
+    }
+
+    /// En una ventana estrecha los paneles tapan la página: al navegar desde
+    /// ellos o desde la barra, cerrarlos.
+    fn mostrar_pagina_estrecha(&mut self) {
+        if self.ancho_ventana < UMBRAL_OCULTA {
+            self.close_overlays();
+        }
     }
 
     fn navigate_from_input(&self) {

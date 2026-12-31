@@ -7,6 +7,8 @@ use eframe::egui::{Rect, Vec2, pos2};
 pub(crate) const ALTO_FRANJA: f32 = 48.0;
 pub(crate) const ANCHO_COLUMNA: f32 = 248.0;
 pub(crate) const ANCHO_PLEGADA: f32 = 56.0;
+/// Con un panel abierto en ella (menú, descargas, historial o marcadores).
+pub(crate) const ANCHO_PANEL: f32 = 308.0;
 /// Con menos ancho, la columna se muestra plegada diga lo que diga el ajuste.
 pub(crate) const UMBRAL_PLEGADA: f32 = 900.0;
 /// Con menos ancho, la columna desaparece.
@@ -17,14 +19,20 @@ pub(crate) enum ModoColumna {
     #[default]
     Desplegada,
     Plegada,
+    /// Ensanchada porque enseña un panel.
+    Panel,
     Oculta,
 }
 
 /// Lo que, además del tamaño y del ajuste, cambia lo que se ve.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Estado {
-    /// Hay un panel (menú, historial…) ocupando el área de la página.
+    /// Menú, descargas, historial o marcadores: van en la columna.
     pub(crate) panel: bool,
+    /// Ajustes, paleta o información del sitio: sustituyen a la página.
+    pub(crate) sustituye_pagina: bool,
+    /// Menú de pestaña o de grupo: plegada, la columna no basta para leerlo.
+    pub(crate) contextual: bool,
     /// Se ha abierto la lista de pestañas de la ventana estrecha.
     pub(crate) lista: bool,
 }
@@ -35,10 +43,10 @@ pub(crate) struct Disposicion {
     pub(crate) franja: Rect,
     /// `None` con la columna oculta.
     pub(crate) columna: Option<Rect>,
-    /// Área de la página: la ocupan también los paneles y la lista estrecha.
+    /// Área de la página: la ocupan también lo que la sustituye.
     pub(crate) pagina: Rect,
-    /// La lista de pestañas ocupa el área de la página.
-    pub(crate) lista_en_pagina: bool,
+    /// La columna (lista o panel) ocupa el área de la página.
+    pub(crate) columna_en_pagina: bool,
     pub(crate) pagina_visible: bool,
 }
 
@@ -56,10 +64,17 @@ pub(crate) fn modo(ancho: f32, plegada: bool) -> ModoColumna {
 pub(crate) fn calcular(ventana: Vec2, plegada: bool, estado: Estado) -> Disposicion {
     let ancho = ventana.x.max(0.0);
     let alto = ventana.y.max(0.0);
-    let modo = modo(ancho, plegada);
+    let base = modo(ancho, plegada);
+    let modo = match base {
+        ModoColumna::Oculta => base,
+        _ if estado.panel => ModoColumna::Panel,
+        ModoColumna::Plegada if estado.contextual => ModoColumna::Desplegada,
+        _ => base,
+    };
     let ancho_columna = match modo {
         ModoColumna::Desplegada => ANCHO_COLUMNA,
         ModoColumna::Plegada => ANCHO_PLEGADA,
+        ModoColumna::Panel => ANCHO_PANEL,
         ModoColumna::Oculta => 0.0,
     }
     .min(ancho);
@@ -68,14 +83,14 @@ pub(crate) fn calcular(ventana: Vec2, plegada: bool, estado: Estado) -> Disposic
     let columna = (modo != ModoColumna::Oculta)
         .then(|| Rect::from_min_max(pos2(0.0, alto_franja), pos2(ancho_columna, alto)));
     let pagina = Rect::from_min_max(pos2(ancho_columna, alto_franja), pos2(ancho, alto));
-    let lista_en_pagina = estado.lista && modo == ModoColumna::Oculta;
+    let columna_en_pagina = modo == ModoColumna::Oculta && (estado.lista || estado.panel);
     Disposicion {
         modo,
         franja,
         columna,
         pagina,
-        lista_en_pagina,
-        pagina_visible: !estado.panel && !lista_en_pagina,
+        columna_en_pagina,
+        pagina_visible: !estado.sustituye_pagina && !columna_en_pagina,
     }
 }
 
@@ -128,16 +143,73 @@ mod tests {
         }
     }
 
+    fn con(ancho: f32, plegada: bool, estado: Estado) -> Disposicion {
+        calcular(vec2(ancho, 600.0), plegada, estado)
+    }
+
+    const PANEL: Estado = Estado {
+        panel: true,
+        sustituye_pagina: false,
+        contextual: false,
+        lista: false,
+    };
+
     #[test]
-    fn la_pagina_se_oculta_con_un_panel_o_con_la_lista_estrecha() {
-        let con =
-            |ancho, panel, lista| calcular(vec2(ancho, 600.0), false, Estado { panel, lista });
-        assert!(con(1000.0, false, false).pagina_visible);
-        assert!(!con(1000.0, true, false).pagina_visible);
-        let estrecha = con(480.0, false, true);
-        assert!(estrecha.lista_en_pagina && !estrecha.pagina_visible);
+    fn un_panel_ensancha_la_columna_y_estrecha_la_pagina() {
+        for (ancho, plegada) in [(1280.0, false), (1280.0, true), (700.0, false)] {
+            let d = con(ancho, plegada, PANEL);
+            assert_eq!(d.modo, ModoColumna::Panel);
+            assert_eq!(d.columna.map(|c| c.width()), Some(ANCHO_PANEL));
+            assert_eq!(d.pagina.left(), ANCHO_PANEL);
+            assert!(d.pagina_visible && !d.columna_en_pagina);
+            // Al cerrarlo vuelve a como estaba.
+            assert_eq!(
+                con(ancho, plegada, Estado::default()),
+                en_600(ancho, plegada)
+            );
+        }
+    }
+
+    fn en_600(ancho: f32, plegada: bool) -> Disposicion {
+        calcular(vec2(ancho, 600.0), plegada, Estado::default())
+    }
+
+    #[test]
+    fn en_ventana_estrecha_el_panel_y_la_lista_ocupan_la_pagina() {
+        let lista = Estado {
+            lista: true,
+            ..Default::default()
+        };
+        for estado in [PANEL, lista] {
+            let d = con(480.0, false, estado);
+            assert_eq!(d.columna, None);
+            assert!(d.columna_en_pagina && !d.pagina_visible);
+        }
         // Con sitio para la columna, la lista estrecha no cuenta.
-        let ancha = con(1000.0, false, true);
-        assert!(!ancha.lista_en_pagina && ancha.pagina_visible);
+        let ancha = con(1000.0, false, lista);
+        assert!(!ancha.columna_en_pagina && ancha.pagina_visible);
+    }
+
+    #[test]
+    fn lo_que_sustituye_a_la_pagina_no_mueve_la_columna() {
+        let estado = Estado {
+            sustituye_pagina: true,
+            ..Default::default()
+        };
+        let d = con(1280.0, false, estado);
+        assert_eq!(d.modo, ModoColumna::Desplegada);
+        assert!(!d.pagina_visible);
+    }
+
+    #[test]
+    fn el_menu_contextual_despliega_la_columna_plegada() {
+        let estado = Estado {
+            contextual: true,
+            ..Default::default()
+        };
+        assert_eq!(con(1280.0, true, estado).modo, ModoColumna::Desplegada);
+        assert_eq!(con(700.0, false, estado).modo, ModoColumna::Desplegada);
+        assert_eq!(con(1280.0, false, estado).modo, ModoColumna::Desplegada);
+        assert_eq!(con(480.0, false, estado).modo, ModoColumna::Oculta);
     }
 }

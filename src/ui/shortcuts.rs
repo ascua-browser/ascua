@@ -5,7 +5,6 @@ use crate::app::{Action, AscuaApp};
 impl AscuaApp {
     /// Atajos cuando el foco está en la UI egui (barra, paneles).
     pub(crate) fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
-        let n_tabs = self.tabs.tabs.len();
         let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
             self.toggle_settings();
@@ -86,13 +85,11 @@ impl AscuaApp {
         if close_tab {
             pending.push(Action::CloseTab(self.tabs.active));
         }
-        if prev_tab && n_tabs > 0 {
-            pending.push(Action::ActivateTab(
-                (self.tabs.active + n_tabs - 1) % n_tabs,
-            ));
+        if prev_tab {
+            pending.extend(self.tabs.vecina(false).map(Action::ActivateTab));
         }
-        if next_tab && n_tabs > 0 {
-            pending.push(Action::ActivateTab((self.tabs.active + 1) % n_tabs));
+        if next_tab {
+            pending.extend(self.tabs.vecina(true).map(Action::ActivateTab));
         }
         if focus_bar {
             self.request_bar_focus();
@@ -110,18 +107,19 @@ impl AscuaApp {
             pending.push(Action::Forward);
         }
         if let Some(n) = goto_n {
-            let idx = if n == 8 { n_tabs.saturating_sub(1) } else { n };
-            if idx < n_tabs {
-                pending.push(Action::ActivateTab(idx));
-            }
+            pending.extend(self.tabs.en_posicion(n).map(Action::ActivateTab));
         }
 
-        // Menús de pestaña y de grupo y la lista estrecha: los paneles cierran
-        // con Esc en `draw_overlay`.
-        if (self.tab_menu.is_some() || self.group_menu.is_some() || self.lista_abierta)
+        // Menús de pestaña y de grupo, la lista estrecha y los paneles de la
+        // columna: lo que sustituye a la página cierra con Esc en `draw_overlay`.
+        // Con sugerencias abiertas, Esc es primero para ellas.
+        let en_columna =
+            self.hay_contextual() || self.lista_abierta || self.panel_lateral().is_some();
+        if en_columna
+            && !self.suggestions_open
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.close_overlays();
+            self.escape_en_columna();
         }
 
         // Navegación del dropdown de sugerencias
@@ -147,6 +145,17 @@ impl AscuaApp {
             if escape {
                 self.close_suggestions();
             }
+        }
+    }
+
+    /// Esc deshace primero lo que se esté editando y después cierra.
+    fn escape_en_columna(&mut self) {
+        if self.adding_folder || self.editing_folder.is_some() || self.moviendo_marcador.is_some() {
+            self.adding_folder = false;
+            self.editing_folder = None;
+            self.moviendo_marcador = None;
+        } else {
+            self.close_overlays();
         }
     }
 }

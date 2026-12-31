@@ -1,30 +1,33 @@
-//! Paleta de comandos (Ctrl+K / Ctrl+Shift+P): un campo y una lista con los
-//! comandos, las pestañas abiertas, marcadores, historial y la dirección escrita.
+//! Paleta de comandos (Ctrl+K / Ctrl+Shift+P): un campo y una lista con las
+//! pestañas abiertas, los comandos, marcadores, historial y la dirección escrita.
 
 use std::collections::HashSet;
 
 use eframe::egui;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
-use crate::fuzzy::{fuzzy_score, fuzzy_score_strict};
+use crate::fuzzy::{fuzzy_score, fuzzy_score_strict, resaltado};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::motor;
 use crate::storage::Storage;
-use crate::tabs::Tab;
+use crate::tabs::{Tab, TabGroup};
+use crate::ui::dibujo;
 use crate::ui::theme::{
-    BRAND_INK, BRAND_PRIMARY, SURFACE_TAB_ACTIVE, TEXT_PRIVATE, TEXT_SOFT, field_outline,
+    AMBAR, BRASA, ICON_ADD, ICON_BACK, ICON_CLOSE, ICON_COLUMN, ICON_COMMANDS, ICON_DOWNLOAD,
+    ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_REFRESH, ICON_SEARCH,
+    ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_TABS, INK, PALETA_BORDE, PALETA_FONDO,
+    SURFACE_FIELD, TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
 };
 use crate::util::{es_busqueda, short_host, url_from_input};
 
-/// Ancho máximo de la columna.
-pub(crate) const ANCHO_PALETA: f32 = 720.0;
+/// Ancho máximo de la caja.
+const ANCHO_PALETA: f32 = 680.0;
 const ALTO_FILA: f32 = 32.0;
-const ALTO_SECCION: f32 = 24.0;
-/// Unas catorce, más media de propina: así asoma la primera pestaña bajo los
-/// comandos y se ve que la lista sigue.
-const FILAS_VISIBLES: f32 = 15.5;
+const ALTO_SECCION: f32 = 26.0;
+/// Hueco hasta el borde de la página por arriba.
+const ARRIBA: f32 = 44.0;
 /// Coincidencias máximas de marcadores y de historial.
 const MAX_GUARDADAS: usize = 5;
 
@@ -44,8 +47,8 @@ pub(crate) struct Paleta {
 /// Sección de la lista, en el orden en que se muestran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Seccion {
-    Comandos,
     Pestanas,
+    Comandos,
     Marcadores,
     Historial,
     Direccion,
@@ -103,6 +106,7 @@ pub(crate) struct Fila {
 /// Datos de los que sale la lista.
 pub(crate) struct Fuentes<'a> {
     pub(crate) tabs: &'a [Tab],
+    pub(crate) grupos: &'a [TabGroup],
     pub(crate) activa: usize,
     pub(crate) storage: Option<&'a Storage>,
     pub(crate) buscador: &'a str,
@@ -249,8 +253,6 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             });
         }
     }
-    let mut filas: Vec<Fila> = por_puntuacion(comandos).collect();
-
     // Páginas ya listadas, para no repetirlas más abajo.
     let mut vistas: HashSet<String> = HashSet::new();
 
@@ -270,10 +272,23 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             let etiqueta = t.titulo_visible(fuentes.idioma).to_owned();
             let puntos = mejor(consulta, [&etiqueta, &host])?;
             vistas.insert(clave(&t.url).to_owned());
+            // Delante del host, lo que la distingue: su grupo o que es privada.
+            let marca = if t.private {
+                Some(i18n::en_idioma(fuentes.idioma, Texto::EtiquetaPrivada))
+            } else {
+                t.group
+                    .and_then(|g| fuentes.grupos.iter().find(|x| x.id == g))
+                    .map(|g| g.name.as_str())
+            };
+            let detalle = match marca {
+                Some(marca) if host.is_empty() => marca.to_owned(),
+                Some(marca) => format!("{marca} · {host}"),
+                None => host,
+            };
             Some(Fila {
                 seccion: Seccion::Pestanas,
                 etiqueta,
-                detalle: host,
+                detalle,
                 atajo: "",
                 privada: t.private,
                 orden: Orden::ActivarPestana(i),
@@ -281,7 +296,8 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             })
         })
         .collect();
-    filas.extend(por_puntuacion(pestanas));
+    let mut filas: Vec<Fila> = por_puntuacion(pestanas).collect();
+    filas.extend(por_puntuacion(comandos));
 
     if consulta.is_empty() {
         return filas;
@@ -366,11 +382,7 @@ impl AscuaApp {
             ..Default::default()
         };
         // Si el foco estaba en la página, el teclado sigue en el WebView.
-        if let Some(hwnd) = self.hwnd {
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
-        }
+        self.foco_propio();
     }
 
     fn filas_paleta(&self) -> Vec<Fila> {
@@ -379,6 +391,7 @@ impl AscuaApp {
             &self.paleta.consulta,
             &Fuentes {
                 tabs: &self.tabs.tabs,
+                grupos: &self.tabs.groups,
                 activa: self.tabs.active,
                 storage: self.storage.as_ref(),
                 buscador: self.settings.search_template(),
@@ -413,9 +426,15 @@ impl AscuaApp {
         }
     }
 
-    /// Contenido del panel; el marco, Esc y el WebView oculto los pone
+    /// La caja centrada sobre fondo carbón; Esc y el WebView oculto los pone
     /// `draw_overlay`.
-    pub(crate) fn overlay_palette(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
+    pub(crate) fn overlay_palette(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: Rect,
+        pending: &mut Vec<Action>,
+    ) {
+        velo(ui.painter(), area);
         // Antes de dibujar el campo, para que no se quede él con las teclas.
         let (abajo, arriba, enter) = ui.input_mut(|i| {
             (
@@ -425,22 +444,90 @@ impl AscuaApp {
             )
         });
 
-        let campo = ui.add(
+        let margen = if area.width() < 520.0 { 8.0 } else { 24.0 };
+        let ancho = (area.width() - 2.0 * margen).clamp(0.0, ANCHO_PALETA);
+        let sobre = ARRIBA.min(area.height() * 0.06);
+        let hueco = Rect::from_min_size(
+            pos2(area.center().x - ancho / 2.0, area.top() + sobre),
+            vec2(ancho, (area.height() - sobre - 8.0).max(0.0)),
+        );
+        let mut hijo = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(hueco)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::Frame::new()
+            .fill(PALETA_FONDO)
+            .stroke(Stroke::new(1.0, PALETA_BORDE))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(10))
+            .shadow(egui::Shadow {
+                offset: [0, 18],
+                blur: 48,
+                spread: 0,
+                color: Color32::from_black_alpha(140),
+            })
+            .show(&mut hijo, |ui| {
+                ui.set_width((ancho - 22.0).max(0.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.contenido_paleta(ui, (abajo, arriba, enter), hueco.bottom(), pending);
+            });
+    }
+
+    fn campo_paleta(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        ui.painter().rect(
+            rect,
+            9.0,
+            SURFACE_FIELD,
+            Stroke::new(1.0, BRASA),
+            StrokeKind::Inside,
+        );
+        dibujo::glifo(
+            ui.painter(),
+            self.icons_loaded,
+            pos2(rect.left() + 22.0, rect.center().y),
+            ICON_SEARCH,
+            14.0,
+            AMBAR,
+        );
+        ui.painter().text(
+            pos2(rect.right() - 14.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "Esc",
+            egui::FontId::monospace(11.0),
+            TEXT_SOFT,
+        );
+        let caja = Rect::from_min_max(
+            pos2(rect.left() + 42.0, rect.center().y - 11.0),
+            pos2(rect.right() - 50.0, rect.center().y + 11.0),
+        );
+        let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(caja));
+        hijo.add(
             egui::TextEdit::singleline(&mut self.paleta.consulta)
-                .desired_width(ui.available_width())
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(caja.width())
                 .font(egui::FontId::proportional(16.0))
-                .margin(egui::Margin::symmetric(12, 10))
                 // Tab no saca el foco del campo.
                 .lock_focus(true)
                 .hint_text(t(Texto::PistaPaleta)),
-        );
+        )
+    }
+
+    fn contenido_paleta(
+        &mut self,
+        ui: &mut egui::Ui,
+        (abajo, arriba, enter): (bool, bool, bool),
+        fondo: f32,
+        pending: &mut Vec<Action>,
+    ) {
+        let campo = self.campo_paleta(ui);
         // También tras pinchar en un hueco, que deja el foco sin dueño.
         if self.paleta.enfocar || ui.memory(|m| m.focused().is_none()) {
             self.paleta.enfocar = false;
             campo.request_focus();
         }
-        field_outline(ui, &campo);
-        ui.add_space(8.0);
         if campo.changed() {
             self.paleta.seleccion = None;
             self.paleta.desplazar = true;
@@ -465,11 +552,13 @@ impl AscuaApp {
         let mut movida = abajo || arriba;
         let raton_movido = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         let mut elegida = enter.then_some(seleccion);
+        let consulta = self.paleta.consulta.trim().to_owned();
+        let con_iconos = self.icons_loaded;
 
-        // Las filas visibles más dos rótulos, sin pasar del hueco disponible.
-        let alto = (FILAS_VISIBLES * ALTO_FILA + 2.0 * ALTO_SECCION).min(ui.available_height());
+        let alto = (fondo - ui.cursor().top() - 11.0).max(0.0);
         egui::ScrollArea::vertical()
             .max_height(alto)
+            .min_scrolled_height(alto)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -479,7 +568,7 @@ impl AscuaApp {
                         anterior = Some(fila.seccion);
                         dibujar_rotulo(ui, fila.seccion)
                     });
-                    let resp = dibujar_fila(ui, fila, i == seleccion);
+                    let resp = dibujar_fila(ui, fila, i == seleccion, &consulta, con_iconos);
                     // Solo si el ratón se mueve: parado no pisa al teclado.
                     if raton_movido && resp.hovered() {
                         seleccion = i;
@@ -506,85 +595,176 @@ impl AscuaApp {
     }
 }
 
-/// Nombre atenuado de la sección (o solo un hueco si no lleva).
-fn dibujar_rotulo(ui: &mut egui::Ui, seccion: Seccion) -> egui::Rect {
-    let alto = if seccion.titulo().is_some() {
-        ALTO_SECCION
-    } else {
-        8.0
+/// Carbón con un resplandor de brasa arriba.
+fn velo(pintor: &egui::Painter, area: Rect) {
+    let esquina = egui::CornerRadius {
+        nw: 10,
+        ..Default::default()
     };
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), alto), egui::Sense::hover());
-    if let Some(titulo) = seccion.titulo() {
-        ui.painter().text(
-            rect.left_bottom() + egui::vec2(12.0, -4.0),
-            egui::Align2::LEFT_BOTTOM,
-            t(titulo),
-            egui::FontId::proportional(11.5),
-            TEXT_SOFT,
-        );
+    pintor.rect_filled(area, esquina, VELO_BORDE);
+    const PASOS: u32 = 32;
+    let centro = pos2(area.center().x, area.top());
+    let (rx, ry) = (area.width() * 0.45, area.height() * 0.8);
+    let mut malla = egui::Mesh::default();
+    malla.colored_vertex(centro, VELO_CENTRO);
+    for i in 0..=PASOS {
+        let a = std::f32::consts::PI * i as f32 / PASOS as f32;
+        malla.colored_vertex(centro + vec2(a.cos() * rx, a.sin() * ry), VELO_BORDE);
+    }
+    for i in 1..=PASOS {
+        malla.add_triangle(0, i, i + 1);
+    }
+    pintor.add(egui::Shape::mesh(malla));
+}
+
+/// Nombre atenuado de la sección, o la raya que separa la fila de la dirección.
+fn dibujar_rotulo(ui: &mut egui::Ui, seccion: Seccion) -> Rect {
+    let titulo = seccion.titulo();
+    let alto = if titulo.is_some() { ALTO_SECCION } else { 15.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), alto), Sense::hover());
+    match titulo {
+        Some(titulo) => {
+            ui.painter().text(
+                rect.left_bottom() + vec2(12.0, -3.0),
+                egui::Align2::LEFT_BOTTOM,
+                t(titulo),
+                egui::FontId::proportional(11.5),
+                TEXT_SOFT,
+            );
+        }
+        None => {
+            ui.painter().hline(
+                rect.x_range(),
+                rect.center().y,
+                Stroke::new(1.0, PALETA_BORDE),
+            );
+        }
     }
     rect
 }
 
-fn dibujar_fila(ui: &mut egui::Ui, fila: &Fila, seleccionada: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ALTO_FILA),
-        egui::Sense::click(),
-    );
+fn icono_de(fila: &Fila) -> char {
+    match (&fila.orden, fila.seccion) {
+        (_, Seccion::Pestanas) => ICON_TABS,
+        (_, Seccion::Historial) => ICON_HISTORY,
+        (_, Seccion::Marcadores) => ICON_STAR,
+        (_, Seccion::Direccion) => ICON_ENTER,
+        (Orden::NuevaPestana, _) => ICON_ADD,
+        (Orden::NuevaPrivada, _) => ICON_ADD,
+        (Orden::CerrarPestana, _) => ICON_CLOSE,
+        (Orden::Recargar | Orden::Actualizar, _) => ICON_REFRESH,
+        (Orden::Atras, _) => ICON_BACK,
+        (Orden::Adelante, _) => ICON_FORWARD,
+        (Orden::Historial, _) => ICON_HISTORY,
+        (Orden::Descargas, _) => ICON_DOWNLOAD,
+        (Orden::Marcadores | Orden::AlternarMarcador, _) => ICON_STAR,
+        (Orden::Ajustes, _) => ICON_SETTINGS,
+        (Orden::AlternarColumna, _) => ICON_COLUMN,
+        (Orden::AlternarBloqueo, _) => ICON_SHIELD,
+        (Orden::NavegadorExterno, _) => ICON_OPEN_OUT,
+        (Orden::ActivarPestana(_) | Orden::Abrir(_), _) => ICON_COMMANDS,
+    }
+}
+
+fn dibujar_fila(
+    ui: &mut egui::Ui,
+    fila: &Fila,
+    seleccionada: bool,
+    consulta: &str,
+    con_iconos: bool,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ALTO_FILA), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            seleccionada,
+            fila.etiqueta.clone(),
+        )
+    });
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let pintor = ui.painter().clone();
+    let mut color_icono = TEXT_SOFT;
     if seleccionada {
-        pintor.rect_filled(rect, 0.0, SURFACE_TAB_ACTIVE);
-        pintor.rect_filled(
-            egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
-            0.0,
-            BRAND_PRIMARY,
+        dibujo::degradado(
+            &pintor,
+            rect,
+            egui::CornerRadius::same(8),
+            mezcla(PALETA_FONDO, BRASA, 0.26),
+            mezcla(PALETA_FONDO, BRASA, 0.06),
+            false,
+        );
+        color_icono = AMBAR;
+    }
+    let y = rect.center().y;
+    let color = if fila.privada { TEXT_PRIVATE } else { INK };
+    if fila.privada {
+        dibujo::antifaz(&pintor, pos2(rect.left() + 19.0, y), TEXT_PRIVATE);
+    } else {
+        dibujo::glifo(
+            &pintor,
+            con_iconos,
+            pos2(rect.left() + 19.0, y),
+            icono_de(fila),
+            12.0,
+            color_icono,
         );
     }
 
-    let atajo = pintor.layout_no_wrap(
-        fila.atajo.to_owned(),
-        egui::FontId::proportional(12.0),
-        TEXT_SOFT,
-    );
-    let ancho_atajo = atajo.size().x;
+    // A la derecha, el atajo o lo que hará Enter.
+    let derecha = match fila.seccion {
+        Seccion::Pestanas if seleccionada => t(Texto::IrALaPestana),
+        Seccion::Direccion => "Enter",
+        _ => fila.atajo,
+    };
+    let derecha =
+        pintor.layout_no_wrap(derecha.to_owned(), egui::FontId::monospace(11.0), TEXT_SOFT);
+    let ancho_derecha = derecha.size().x;
     pintor.galley(
-        egui::pos2(
-            rect.right() - 12.0 - ancho_atajo,
-            rect.center().y - atajo.size().y / 2.0,
+        pos2(
+            rect.right() - 12.0 - ancho_derecha,
+            y - derecha.size().y / 2.0,
         ),
-        atajo,
+        derecha,
         TEXT_SOFT,
     );
 
     let mut texto = egui::text::LayoutJob::default();
-    let color = if fila.privada {
-        TEXT_PRIVATE
-    } else {
-        BRAND_INK
-    };
     // Centrados entre sí: con dos tamaños, alinear por abajo descuadra.
-    let formato = |tamano, color| egui::TextFormat {
+    let formato = |tamano, color, familia: egui::FontFamily| egui::TextFormat {
         valign: egui::Align::Center,
-        ..egui::TextFormat::simple(egui::FontId::proportional(tamano), color)
+        ..egui::TextFormat::simple(egui::FontId::new(tamano, familia), color)
     };
+    let normal = || egui::FontFamily::Proportional;
     // Los títulos pueden traer saltos de línea; aquí va todo en una.
-    texto.append(
-        &fila.etiqueta.replace(['\n', '\r'], " "),
-        0.0,
-        formato(14.0, color),
-    );
-    texto.append(&fila.detalle, 10.0, formato(12.0, TEXT_SOFT));
-    texto.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - ancho_atajo - 40.0);
+    let etiqueta = fila.etiqueta.replace(['\n', '\r'], " ");
+    let tramos = if fila.seccion == Seccion::Direccion {
+        Vec::new()
+    } else {
+        resaltado(consulta, &etiqueta)
+    };
+    let mut hecho = 0;
+    for tramo in tramos {
+        texto.append(
+            &etiqueta[hecho..tramo.start],
+            0.0,
+            formato(14.0, color, normal()),
+        );
+        texto.append(
+            &etiqueta[tramo.clone()],
+            0.0,
+            formato(14.0, AMBAR, peso_negrita()),
+        );
+        hecho = tramo.end;
+    }
+    texto.append(&etiqueta[hecho..], 0.0, formato(14.0, color, normal()));
+    texto.append(&fila.detalle, 10.0, formato(12.0, TEXT_SOFT, normal()));
+    texto.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - ancho_derecha - 60.0);
     let galera = pintor.layout_job(texto);
-    pintor.galley(
-        egui::pos2(rect.left() + 12.0, rect.center().y - galera.size().y / 2.0),
-        galera,
-        BRAND_INK,
-    );
+    dibujo::a_la_izquierda(&pintor, rect.left() + 38.0, y, galera, INK);
     resp
 }
 
@@ -611,6 +791,7 @@ mod tests {
             consulta,
             &Fuentes {
                 tabs,
+                grupos: &[],
                 activa: 0,
                 storage,
                 buscador: DUCKDUCKGO_TEMPLATE,
@@ -643,11 +824,11 @@ mod tests {
                 .iter()
                 .all(|f| matches!(f.seccion, Seccion::Comandos | Seccion::Pestanas))
         );
-        // Todos los comandos, en su orden, y después las dos pestañas.
+        // Las dos pestañas y después todos los comandos, en su orden.
         assert_eq!(lista.len(), COMANDOS.len() + 2);
-        assert_eq!(lista[0].orden, Orden::NuevaPestana);
-        assert_eq!(lista[COMANDOS.len()].orden, Orden::ActivarPestana(0));
-        assert_eq!(lista[COMANDOS.len() + 1].orden, Orden::ActivarPestana(1));
+        assert_eq!(lista[0].orden, Orden::ActivarPestana(0));
+        assert_eq!(lista[1].orden, Orden::ActivarPestana(1));
+        assert_eq!(lista[2].orden, Orden::NuevaPestana);
     }
 
     #[test]
@@ -728,10 +909,13 @@ mod tests {
             pestana("https://b.es/", "Documentos", false),
         ];
         assert_eq!(elegida(&filas("do", &tabs, None)), "Documentos");
-        // A igualdad gana la de más arriba: el comando.
+        // A igualdad gana la de más arriba: la pestaña.
         let tabs = vec![pestana("https://a.es/", "Ajustes", false)];
         let lista = filas("ajus", &tabs, None);
-        assert_eq!(lista[seleccion_inicial(&lista)].orden, Orden::Ajustes);
+        assert_eq!(
+            lista[seleccion_inicial(&lista)].orden,
+            Orden::ActivarPestana(0)
+        );
         // Una coincidencia de más abajo gana a una peor de más arriba.
         let tabs = vec![pestana("https://a.es/", "Historias", false)];
         let storage = Storage::in_memory().unwrap();
@@ -798,6 +982,7 @@ mod tests {
             "",
             &Fuentes {
                 tabs: &tabs,
+                grupos: &[],
                 activa: 0,
                 storage: None,
                 buscador: DUCKDUCKGO_TEMPLATE,
@@ -817,6 +1002,7 @@ mod tests {
                 consulta,
                 &Fuentes {
                     tabs: &tabs,
+                    grupos: &[],
                     activa: 0,
                     storage: None,
                     buscador: DUCKDUCKGO_TEMPLATE,
@@ -843,6 +1029,7 @@ mod tests {
                 consulta,
                 &Fuentes {
                     tabs: &tabs,
+                    grupos: &[],
                     activa: 0,
                     storage: None,
                     buscador: DUCKDUCKGO_TEMPLATE,
@@ -852,7 +1039,7 @@ mod tests {
                 },
             )
         };
-        assert_eq!(lista("")[0].etiqueta, "New tab");
+        assert_eq!(lista("")[2].etiqueta, "New tab");
         assert_eq!(lista("sett")[0].orden, Orden::Ajustes);
         assert_eq!(elegida(&lista("zzzz")), "Search “zzzz”");
         assert_eq!(
@@ -872,6 +1059,35 @@ mod tests {
         ] {
             assert!(lista.iter().all(|f| f.orden != orden), "{orden:?}");
         }
-        assert_eq!(lista.last().unwrap().etiqueta, "Nueva pestaña");
+        assert_eq!(lista[0].etiqueta, "Nueva pestaña");
+        assert_eq!(lista[0].seccion, Seccion::Pestanas);
+    }
+
+    #[test]
+    fn la_pestana_dice_su_grupo_o_que_es_privada() {
+        let grupo = TabGroup {
+            id: 7,
+            name: "Trabajo".to_owned(),
+            color: [0; 3],
+            collapsed: false,
+        };
+        let mut agrupada = pestana("https://a.es/", "Tablero", false);
+        agrupada.group = Some(7);
+        let tabs = vec![agrupada, pestana("https://b.es/", "Precios", true)];
+        let lista = construir_filas(
+            "",
+            &Fuentes {
+                tabs: &tabs,
+                grupos: &[grupo],
+                activa: 1,
+                storage: None,
+                buscador: DUCKDUCKGO_TEMPLATE,
+                externo: false,
+                actualizacion: None,
+                idioma: Idioma::Es,
+            },
+        );
+        assert_eq!(lista[0].detalle, "Trabajo · a.es");
+        assert_eq!(lista[1].detalle, "privada · b.es");
     }
 }

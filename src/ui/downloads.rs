@@ -1,16 +1,21 @@
-//! Panel "Descargas" y las órdenes que salen de él.
+//! Panel "Descargas" de la columna y las órdenes que salen de él.
 
 use std::path::Path;
 
 use eframe::egui;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::app::AscuaApp;
 use crate::downloads::{Descarga, Estado, es_peligroso, linea_estado};
 use crate::i18n::{self, Texto, t};
 use crate::motor::AvisoSeguridad;
 use crate::shell;
-use crate::ui::theme::{BORDER, BRAND_HOT, BRAND_PRIMARY, SURFACE_RAISED, TEXT_SOFT};
+use crate::ui::dibujo;
+use crate::ui::disposicion::UMBRAL_OCULTA;
+use crate::ui::panel::{boton, desplazable, resto};
+use crate::ui::theme::{
+    AMBAR, BRAND_HOT, BRASA_OSCURA, FONDO, HUECO_ICONO, ICON_CHECK, ICON_CLOSE, ICON_DOWNLOAD,
+    ICON_WARNING, LINEA_PANEL, SURFACE_RAISED, TEXT_PRIVATE, TEXT_SOFT, VERDE, peso_medio,
+};
 use crate::util::short_host;
 
 /// Lo que se ha pulsado en una fila.
@@ -32,42 +37,41 @@ impl AscuaApp {
         let open = !self.show_downloads;
         self.close_overlays();
         self.show_downloads = open;
-        if open && let Some(hwnd) = self.hwnd {
-            unsafe {
-                let _ = SetFocus(Some(hwnd));
-            }
+        if open {
+            self.foco_propio();
         }
     }
 
-    pub(crate) fn overlay_downloads(&mut self, ui: &mut egui::Ui) {
-        if Self::overlay_header(ui, t(Texto::Descargas)) {
+    pub(crate) fn panel_downloads(&mut self, ui: &mut egui::Ui) {
+        if self.cabecera_panel(ui, t(Texto::Descargas)) {
             self.show_downloads = false;
         }
-        ui.scope(|ui| {
-            outline_buttons(ui);
-            // Siempre activo: desactivado perdía el contorno.
-            if ui.button(t(Texto::VaciarLista)).clicked() {
-                self.descargas.vaciar(self.storage.as_ref());
-            }
-        });
-        ui.add_space(10.0);
+        // Siempre activo: desactivado perdía el contorno.
+        if boton(ui, true, t(Texto::VaciarLista), false).clicked() {
+            self.descargas.vaciar(self.storage.as_ref());
+        }
+        ui.add_space(8.0);
 
         let mut orden: Option<(u64, Orden)> = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.descargas.lista.is_empty() {
-                    ui.add_space(20.0);
-                    ui.weak(t(Texto::SinDescargas));
+        let zona = resto(ui);
+        desplazable(ui, zona, "descargas", FONDO, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if self.descargas.lista.is_empty() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(t(Texto::SinDescargas)).color(TEXT_SOFT));
+            }
+            let con_iconos = self.icons_loaded;
+            for d in &self.descargas.lista {
+                let confirmando = self.descargas.confirmar == Some(d.clave);
+                let pulsada = ui
+                    .push_id(d.clave, |ui| tarjeta(ui, d, confirmando, con_iconos))
+                    .inner;
+                if let Some(o) = pulsada {
+                    orden = Some((d.clave, o));
                 }
-                for d in &self.descargas.lista {
-                    let confirmando = self.descargas.confirmar == Some(d.clave);
-                    if let Some(o) = fila(ui, d, confirmando) {
-                        orden = Some((d.clave, o));
-                    }
-                    ui.add_space(8.0);
-                }
-            });
+                ui.add_space(8.0);
+            }
+        });
         if let Some((clave, orden)) = orden {
             self.ordenar_descarga(clave, orden);
             ui.ctx().request_repaint();
@@ -126,8 +130,10 @@ impl AscuaApp {
 
 impl AscuaApp {
     fn ver_aviso(&mut self, clave: u64, motor: Option<u64>, privada: bool) {
-        // El diálogo es de la vista: hay que volver a la página.
-        self.show_downloads = false;
+        // El diálogo es de la vista: en ventana estrecha hay que volver a ella.
+        if self.ancho_ventana < UMBRAL_OCULTA {
+            self.show_downloads = false;
+        }
         let Some(tab) = self.tabs.active_tab() else {
             return;
         };
@@ -154,104 +160,142 @@ impl AscuaApp {
     }
 }
 
-/// Una descarga: nombre, origen y estado, barra de avance y acciones.
-fn fila(ui: &mut egui::Ui, d: &Descarga, confirmando: bool) -> Option<Orden> {
+/// Una descarga: icono, nombre, origen y estado, barra de avance y acciones.
+fn tarjeta(ui: &mut egui::Ui, d: &Descarga, confirmando: bool, con_iconos: bool) -> Option<Orden> {
     let mut orden = None;
     let completada = d.estado == Estado::Completada;
     let existe = completada && Path::new(&d.ruta).is_file();
     egui::Frame::new()
         .fill(SURFACE_RAISED)
-        .corner_radius(7)
-        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(egui::RichText::new(d.nombre()).size(15.0)).truncate());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
+                icono(ui, d, con_iconos);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(d.nombre())
+                                .size(13.0)
+                                .family(peso_medio()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(egui::Label::new(estado(d, existe)).wrap());
 
-            let mut estado = linea_estado(i18n::idioma(), &d.estado, d.recibidos, d.total);
-            if d.retenida() {
-                estado = t(Texto::PendienteConfirmacion).to_owned();
-            }
-            if completada && !existe {
-                estado.push_str(" · ");
-                estado.push_str(t(Texto::ArchivoNoEncontrado));
-            }
-            let color = match d.estado {
-                Estado::Interrumpida(_) => BRAND_HOT,
-                _ => TEXT_SOFT,
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{}  ·", short_host(&d.url)))
-                        .size(12.5)
-                        .color(TEXT_SOFT),
-                );
-                ui.label(egui::RichText::new(estado).size(12.5).color(color));
-            });
-
-            if d.estado.activa() {
-                barra(ui, d);
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                outline_buttons(ui);
-                let mut boton = |ui: &mut egui::Ui, activo: bool, texto: &str, o: Orden| {
-                    if ui.add_enabled(activo, egui::Button::new(texto)).clicked() {
-                        orden = Some(o);
+                    if d.estado.activa() {
+                        ui.add_space(5.0);
+                        barra(ui, d);
                     }
-                };
-                match d.estado {
-                    Estado::EnCurso => {
-                        boton(ui, true, t(Texto::Pausar), Orden::Pausar);
-                        boton(ui, true, t(Texto::Cancelar), Orden::Cancelar);
-                        if d.puede_pedir_confirmacion() {
-                            boton(ui, true, t(Texto::VerAviso), Orden::VerAviso);
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                        let mut accion =
+                            |ui: &mut egui::Ui, activo: bool, texto: Texto, o: Orden| {
+                                if boton(ui, activo, t(texto), true).clicked() {
+                                    orden = Some(o);
+                                }
+                            };
+                        match d.estado {
+                            Estado::EnCurso => {
+                                accion(ui, true, Texto::Pausar, Orden::Pausar);
+                                accion(ui, true, Texto::Cancelar, Orden::Cancelar);
+                                if d.puede_pedir_confirmacion() {
+                                    accion(ui, true, Texto::VerAviso, Orden::VerAviso);
+                                }
+                            }
+                            Estado::Pausada => {
+                                accion(ui, true, Texto::Reanudar, Orden::Reanudar);
+                                accion(ui, true, Texto::Cancelar, Orden::Cancelar);
+                            }
+                            Estado::Interrumpida(_) if d.reanudable => {
+                                accion(ui, true, Texto::Reanudar, Orden::Reanudar);
+                            }
+                            Estado::Completada => {
+                                accion(ui, existe, Texto::Abrir, Orden::Abrir);
+                                accion(ui, existe, Texto::MostrarEnCarpeta, Orden::Mostrar);
+                            }
+                            Estado::Cancelada | Estado::Interrumpida(_) => {}
                         }
-                    }
-                    Estado::Pausada => {
-                        boton(ui, true, t(Texto::Reanudar), Orden::Reanudar);
-                        boton(ui, true, t(Texto::Cancelar), Orden::Cancelar);
-                    }
-                    Estado::Interrumpida(_) if d.reanudable => {
-                        boton(ui, true, t(Texto::Reanudar), Orden::Reanudar);
-                    }
-                    Estado::Completada => {
-                        boton(ui, existe, t(Texto::Abrir), Orden::Abrir);
-                        boton(ui, existe, t(Texto::MostrarEnCarpeta), Orden::Mostrar);
-                    }
-                    Estado::Cancelada | Estado::Interrumpida(_) => {}
-                }
-                if !d.estado.activa() {
-                    boton(ui, true, t(Texto::QuitarDeLista), Orden::Quitar);
-                }
-            });
+                        if !d.estado.activa() {
+                            accion(ui, true, Texto::QuitarDeLista, Orden::Quitar);
+                        }
+                    });
 
-            if confirmando && existe {
-                ui.add_space(4.0);
-                ui.colored_label(BRAND_HOT, t(Texto::AvisoPeligroso));
-                ui.horizontal(|ui| {
-                    outline_buttons(ui);
-                    if ui.button(t(Texto::AbrirDeTodosModos)).clicked() {
-                        orden = Some(Orden::ConfirmarApertura);
-                    }
-                    if ui.button(t(Texto::NoAbrir)).clicked() {
-                        orden = Some(Orden::DescartarApertura);
+                    if confirmando && existe {
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(t(Texto::AvisoPeligroso))
+                                    .size(12.0)
+                                    .color(BRAND_HOT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                            if boton(ui, true, t(Texto::AbrirDeTodosModos), true).clicked() {
+                                orden = Some(Orden::ConfirmarApertura);
+                            }
+                            if boton(ui, true, t(Texto::NoAbrir), true).clicked() {
+                                orden = Some(Orden::DescartarApertura);
+                            }
+                        });
                     }
                 });
-            }
+            });
         });
     orden
 }
 
-/// Sobre el fondo de la fila, un botón sin contorno no se distingue del texto.
-fn outline_buttons(ui: &mut egui::Ui) {
-    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+/// Flecha mientras baja, marca al terminar y aviso si falló.
+fn icono(ui: &mut egui::Ui, d: &Descarga, con_iconos: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+    let (glifo, color) = match d.estado {
+        Estado::Completada => (ICON_CHECK, VERDE),
+        Estado::Interrumpida(_) => (ICON_WARNING, TEXT_PRIVATE),
+        Estado::Cancelada => (ICON_CLOSE, TEXT_SOFT),
+        Estado::EnCurso | Estado::Pausada => (ICON_DOWNLOAD, AMBAR),
+    };
+    ui.painter().rect_filled(rect, 8.0, HUECO_ICONO);
+    dibujo::glifo(ui.painter(), con_iconos, rect.center(), glifo, 12.0, color);
+}
+
+/// «host · estado», con el estado en rojo si se interrumpió.
+fn estado(d: &Descarga, existe: bool) -> egui::text::LayoutJob {
+    let mut texto = linea_estado(i18n::idioma(), &d.estado, d.recibidos, d.total);
+    if d.retenida() {
+        texto = t(Texto::PendienteConfirmacion).to_owned();
+    }
+    if d.estado == Estado::Completada && !existe {
+        texto.push_str(" · ");
+        texto.push_str(t(Texto::ArchivoNoEncontrado));
+    }
+    let color = match d.estado {
+        Estado::Interrumpida(_) => TEXT_PRIVATE,
+        _ => TEXT_SOFT,
+    };
+    let fuente = egui::FontId::proportional(12.0);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{} · ", short_host(&d.url)),
+        0.0,
+        egui::TextFormat::simple(fuente.clone(), TEXT_SOFT),
+    );
+    job.append(&texto, 0.0, egui::TextFormat::simple(fuente, color));
+    job
 }
 
 /// Barra fina de avance; si no se conoce el total, un tramo que va y viene.
 fn barra(ui: &mut egui::Ui, d: &Descarga) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, BORDER);
+    ui.painter().rect_filled(rect, 2.0, LINEA_PANEL);
     let (inicio, fin) = match d.total.filter(|t| *t > 0) {
         Some(total) => (0.0, d.recibidos.min(total) as f32 / total as f32),
         None => {
@@ -272,5 +316,12 @@ fn barra(ui: &mut egui::Ui, d: &Descarga) {
         egui::pos2(rect.left() + rect.width() * inicio, rect.top()),
         egui::pos2(rect.left() + rect.width() * fin, rect.bottom()),
     );
-    ui.painter().rect_filled(tramo, 2.0, BRAND_PRIMARY);
+    dibujo::degradado(
+        ui.painter(),
+        tramo,
+        egui::CornerRadius::same(2),
+        BRASA_OSCURA,
+        AMBAR,
+        false,
+    );
 }

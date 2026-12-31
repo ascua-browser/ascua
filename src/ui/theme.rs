@@ -14,6 +14,21 @@ pub(crate) const ICON_GLOBE: char = '\u{E774}';
 pub(crate) const ICON_INFO: char = '\u{E946}';
 /// Flecha hacia abajo sobre una bandeja.
 pub(crate) const ICON_DOWNLOAD: char = '\u{E896}';
+pub(crate) const ICON_ADD: char = '\u{E710}';
+pub(crate) const ICON_CLOSE: char = '\u{E711}';
+pub(crate) const ICON_SETTINGS: char = '\u{E713}';
+pub(crate) const ICON_SEARCH: char = '\u{E721}';
+pub(crate) const ICON_EDIT: char = '\u{E70F}';
+pub(crate) const ICON_ENTER: char = '\u{E751}';
+pub(crate) const ICON_COMMANDS: char = '\u{E756}';
+pub(crate) const ICON_OPEN_OUT: char = '\u{E8A7}';
+pub(crate) const ICON_TABS: char = '\u{E8C8}';
+pub(crate) const ICON_FOLDER: char = '\u{E8B7}';
+pub(crate) const ICON_MOVE: char = '\u{E8DE}';
+pub(crate) const ICON_CHECK: char = '\u{E73E}';
+pub(crate) const ICON_WARNING: char = '\u{E7BA}';
+pub(crate) const ICON_SPEED: char = '\u{E916}';
+pub(crate) const ICON_COLUMN: char = '\u{E89F}';
 
 /// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, y una
 /// cadena de respaldo del sistema para cubrir lo que la marca no trae: símbolos,
@@ -165,6 +180,25 @@ pub(crate) const BARRA_LISTA: egui::Color32 = egui::Color32::from_rgb(0x4d, 0x40
 pub(crate) const URL_FONDO: egui::Color32 = egui::Color32::from_rgb(0x1c, 0x17, 0x14);
 pub(crate) const URL_BORDE: egui::Color32 = egui::Color32::from_rgb(0x30, 0x27, 0x1f);
 pub(crate) const ESCUDO_FONDO: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1e, 0x13);
+// Paneles, ajustes y paleta.
+pub(crate) const BOTON_FONDO: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x23, 0x1e);
+pub(crate) const BOTON_PANEL_ENCIMA: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x30, 0x2a);
+pub(crate) const BOTON_PANEL_BORDE: egui::Color32 = egui::Color32::from_rgb(0x4a, 0x3f, 0x36);
+pub(crate) const LINEA_PANEL: egui::Color32 = egui::Color32::from_rgb(0x2d, 0x25, 0x1f);
+pub(crate) const MENU_DESTACADO: egui::Color32 = egui::Color32::from_rgb(0x32, 0x24, 0x19);
+/// Fondo del icono de una descarga.
+pub(crate) const HUECO_ICONO: egui::Color32 = egui::Color32::from_rgb(0x16, 0x12, 0x0f);
+pub(crate) const VERDE: egui::Color32 = egui::Color32::from_rgb(0x9e, 0xce, 0x6a);
+pub(crate) const AJUSTES_FONDO: egui::Color32 = egui::Color32::from_rgb(0x18, 0x14, 0x11);
+pub(crate) const AJUSTES_NAV: egui::Color32 = egui::Color32::from_rgb(0x14, 0x11, 0x10);
+pub(crate) const AJUSTES_LINEA: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x26, 0x21);
+pub(crate) const AJUSTES_ACTIVA: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x22, 0x1a);
+pub(crate) const AJUSTES_TARJETA: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x1a, 0x16);
+pub(crate) const PALETA_FONDO: egui::Color32 = egui::Color32::from_rgb(0x21, 0x1b, 0x17);
+pub(crate) const PALETA_BORDE: egui::Color32 = egui::Color32::from_rgb(0x47, 0x38, 0x2c);
+pub(crate) const VELO_CENTRO: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1a, 0x11);
+pub(crate) const VELO_BORDE: egui::Color32 = egui::Color32::from_rgb(0x13, 0x10, 0x0e);
+
 /// Opacidad del rojo del fondo de una pestaña privada.
 pub(crate) const TINTE_PRIVADA: f32 = 0.09;
 /// Opacidad del color del grupo en el fondo de su sección.
@@ -193,10 +227,6 @@ pub(crate) const BRAND_CARBON: egui::Color32 = egui::Color32::from_rgb(0x16, 0x1
 // Superficies (de más oscura a más elevada).
 /// Campo de URL y entradas de texto.
 pub(crate) const SURFACE_FIELD: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x0d, 0x0b);
-/// Fondo de los paneles a pantalla completa.
-pub(crate) const SURFACE_OVERLAY: egui::Color32 = egui::Color32::from_rgb(0x13, 0x10, 0x0e);
-/// Menús de pestaña y de grupo.
-pub(crate) const SURFACE_MENU: egui::Color32 = egui::Color32::from_rgb(0x20, 0x1b, 0x17);
 /// Permisos y superficies elevadas.
 pub(crate) const SURFACE_RAISED: egui::Color32 = egui::Color32::from_rgb(0x23, 0x1e, 0x1a);
 /// Fondo de la pestaña activa.
@@ -230,7 +260,7 @@ pub(crate) fn apply_style(ctx: &egui::Context) {
     v.extreme_bg_color = SURFACE_FIELD;
     // Selección: relleno naranja sólido de marca con texto carbón. egui usa este
     // mismo trazo como anillo de foco de los TextEdit; el visible lo pinta
-    // `focus_ring`.
+    // `field_outline`.
     v.selection.bg_fill = BRAND_PRIMARY;
     v.selection.stroke = egui::Stroke::new(1.0, BRAND_CARBON);
     v.hyperlink_color = BRAND_ACCENT;
@@ -264,19 +294,7 @@ pub(crate) fn apply_style(ctx: &egui::Context) {
     ctx.set_style_of(egui::Theme::Dark, style);
 }
 
-/// Anillo de foco naranja para un campo de texto (llamar tras añadirlo).
-pub(crate) fn focus_ring(ui: &egui::Ui, resp: &egui::Response) {
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            resp.rect,
-            7.0,
-            egui::Stroke::new(1.0, BRAND_PRIMARY),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
-/// Borde de un campo de texto sobre el fondo de los paneles, donde su relleno
+/// Borde de un campo de texto sobre el fondo de la columna, donde su relleno
 /// casi no se distingue; naranja con el foco (llamar tras añadirlo).
 pub(crate) fn field_outline(ui: &egui::Ui, resp: &egui::Response) {
     let color = if resp.has_focus() {

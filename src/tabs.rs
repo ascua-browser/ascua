@@ -116,15 +116,6 @@ impl Tab {
             url => url,
         }
     }
-
-    pub fn label(&self) -> String {
-        let t = self.titulo_visible(i18n::idioma());
-        let mut label: String = t.chars().take(20).collect();
-        if t.chars().count() > 20 {
-            label.push('…');
-        }
-        label
-    }
 }
 
 /// La página interna a la que se ha vuelto por el historial, si es el caso. El
@@ -177,6 +168,7 @@ impl TabManager {
         self.tabs.push(Tab::restored(url, ""));
         let idx = self.tabs.len() - 1;
         self.tabs[idx].group = inherit;
+        let idx = self.compactar_siguiendo(idx);
         self.activate(idx, motor, bounds, adblock);
     }
 
@@ -263,16 +255,27 @@ impl TabManager {
             tab.group = Some(id);
         }
         self.gc_groups();
+        self.compactar();
         id
     }
 
     /// Mete la tab `idx` en el grupo `group_id` y borra el que deje vacío.
     pub fn assign_group(&mut self, idx: usize, group_id: u32) {
-        let Some(tab) = self.tabs.get_mut(idx) else {
+        if idx >= self.tabs.len() || self.tabs[idx].group == Some(group_id) {
             return;
-        };
-        tab.group = Some(group_id);
+        }
+        // Entra al final del grupo: es el grupo el que se queda en su sitio.
+        let ultima = self.tabs.iter().rposition(|t| t.group == Some(group_id));
+        self.tabs[idx].group = Some(group_id);
+        if let Some(ultima) = ultima {
+            let destino = if idx < ultima { ultima } else { ultima + 1 };
+            let activa = self.tabs.get(self.active).map(|t| t.id);
+            let tab = self.tabs.remove(idx);
+            self.tabs.insert(destino, tab);
+            self.seguir(activa);
+        }
         self.gc_groups();
+        self.compactar();
     }
 
     pub fn ungroup(&mut self, idx: usize) {
@@ -280,6 +283,7 @@ impl TabManager {
             tab.group = None;
         }
         self.gc_groups();
+        self.compactar();
     }
 
     pub fn toggle_group(&mut self, group_id: u32) {
@@ -296,6 +300,95 @@ impl TabManager {
             }
         }
         self.groups.retain(|g| g.id != group_id);
+    }
+
+    /// Junta las pestañas de cada grupo donde está la primera. Así el orden del
+    /// `Vec` es el que se ve en la columna, y también el del teclado.
+    pub fn compactar(&mut self) {
+        let activa = self.tabs.get(self.active).map(|t| t.id);
+        let mut primeras: Vec<u32> = Vec::new();
+        let mut claves: Vec<(u64, usize)> = Vec::with_capacity(self.tabs.len());
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let clave = match tab.group {
+                Some(g) => {
+                    if !primeras.contains(&g) {
+                        primeras.push(g);
+                    }
+                    self.tabs
+                        .iter()
+                        .position(|t| t.group == Some(g))
+                        .unwrap_or(i)
+                }
+                None => i,
+            };
+            claves.push((tab.id, clave));
+        }
+        let posicion = |id| claves.iter().find(|c| c.0 == id).map_or(0, |c| c.1);
+        // Estable: dentro de cada grupo se respeta el orden que había.
+        self.tabs.sort_by_key(|t| posicion(t.id));
+        self.seguir(activa);
+    }
+
+    /// Como `compactar`, devolviendo dónde ha quedado la pestaña `idx`.
+    fn compactar_siguiendo(&mut self, idx: usize) -> usize {
+        let id = self.tabs.get(idx).map(|t| t.id);
+        self.compactar();
+        id.and_then(|id| self.index_of(id)).unwrap_or(idx)
+    }
+
+    /// Tras reordenar, `active` vuelve a apuntar a la misma pestaña.
+    fn seguir(&mut self, activa: Option<u64>) {
+        if let Some(i) = activa.and_then(|id| self.index_of(id)) {
+            self.active = i;
+        }
+    }
+
+    /// Las pestañas que recorre el teclado, en orden visual: las de un grupo
+    /// plegado no se ven y se saltan. Si no queda ninguna a la vista, todas.
+    fn recorribles(&self) -> Vec<usize> {
+        let a_la_vista: Vec<usize> = (0..self.tabs.len())
+            .filter(|&i| {
+                self.tabs[i]
+                    .group
+                    .and_then(|g| self.group(g))
+                    .is_none_or(|g| !g.collapsed)
+            })
+            .collect();
+        if a_la_vista.is_empty() {
+            (0..self.tabs.len()).collect()
+        } else {
+            a_la_vista
+        }
+    }
+
+    /// La que sigue a la activa (Ctrl+Tab) o la anterior, dando la vuelta.
+    pub fn vecina(&self, adelante: bool) -> Option<usize> {
+        let v = self.recorribles();
+        let otra = if adelante {
+            v.iter().find(|&&i| i > self.active).or(v.first())
+        } else {
+            v.iter().rev().find(|&&i| i < self.active).or(v.last())
+        };
+        otra.copied()
+    }
+
+    /// La de Ctrl+1..8 (`n` de 0 a 7); con 8 (Ctrl+9), la última.
+    pub fn en_posicion(&self, n: usize) -> Option<usize> {
+        let v = self.recorribles();
+        if n == 8 {
+            v.last().copied()
+        } else {
+            v.get(n).copied()
+        }
+    }
+
+    /// Despliega el grupo de la pestaña `idx`, para que se vea al activarla.
+    pub fn mostrar(&mut self, idx: usize) {
+        if let Some(g) = self.tabs.get(idx).and_then(|t| t.group)
+            && let Some(g) = self.group_mut(g)
+        {
+            g.collapsed = false;
+        }
     }
 
     /// Borra grupos que se quedaron sin tabs.
@@ -709,7 +802,8 @@ mod tests {
         m.assign_group(1, a);
         let b = m.create_group(2);
         m.assign_group(0, b);
-        assert_eq!(grupos_de_tabs(&m), [Some(b), Some(a), Some(b)]);
+        // Se va al final de su grupo nuevo, que no se mueve.
+        assert_eq!(grupos_de_tabs(&m), [Some(a), Some(b), Some(b)]);
         assert_eq!(ids_de_grupos(&m), [a, b]);
     }
 
@@ -750,6 +844,52 @@ mod tests {
         assert_eq!(ids_de_grupos(&m), [g]);
         m.ungroup(1);
         assert!(m.groups.is_empty());
+    }
+
+    #[test]
+    fn el_orden_de_las_pestanas_es_el_de_la_columna() {
+        let mut m = gestor(5);
+        m.active = 2;
+        let activa = m.tabs[2].id;
+        let g = m.create_group_in(3, Idioma::Es);
+        // La primera entra al final del grupo, que no se mueve de sitio.
+        m.assign_group(0, g);
+        assert_eq!(grupos_de_tabs(&m), [None, None, Some(g), Some(g), None]);
+        assert_eq!(m.tabs[m.active].id, activa);
+        // Sacar la primera de tres: se queda delante, el grupo sigue junto.
+        m.assign_group(4, g);
+        let primera = m.tabs[2].id;
+        m.ungroup(2);
+        assert_eq!(grupos_de_tabs(&m), [None, None, None, Some(g), Some(g)]);
+        assert_eq!(m.tabs[2].id, primera);
+        // Una sesión guardada con el grupo repartido se junta al cargar.
+        m.tabs[0].group = Some(g);
+        m.compactar();
+        assert_eq!(grupos_de_tabs(&m), [Some(g), Some(g), Some(g), None, None]);
+    }
+
+    #[test]
+    fn el_teclado_recorre_lo_que_se_ve() {
+        let mut m = gestor(5);
+        let g = m.create_group_in(1, Idioma::Es);
+        m.assign_group(2, g);
+        m.active = 0;
+        assert_eq!(m.vecina(true), Some(1));
+        assert_eq!(m.en_posicion(1), Some(1));
+        m.toggle_group(g);
+        // Plegado: se salta.
+        assert_eq!(m.vecina(true), Some(3));
+        assert_eq!(m.vecina(false), Some(4));
+        assert_eq!(m.en_posicion(1), Some(3));
+        assert_eq!(m.en_posicion(8), Some(4));
+        assert_eq!(m.en_posicion(3), None);
+        // Desde dentro del grupo plegado se sale a la vecina visible.
+        m.active = 2;
+        assert_eq!(m.vecina(true), Some(3));
+        assert_eq!(m.vecina(false), Some(0));
+        // Activarla a propósito despliega su grupo.
+        m.mostrar(2);
+        assert!(!m.group(g).unwrap().collapsed);
     }
 
     #[test]
