@@ -221,7 +221,11 @@ impl AscuaApp {
                     .inner_margin(egui::Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // Texto, casilla y botones a la misma altura.
+                        ui.spacing_mut().interact_size.y = 28.0;
                         ui.horizontal_wrapped(|ui| {
+                            ui.visuals_mut().widgets.inactive.bg_stroke =
+                                Stroke::new(1.0, TEXT_SOFT);
                             ui.label(
                                 egui::RichText::new(i18n::pregunta_permiso(
                                     i18n::idioma(),

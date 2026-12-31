@@ -208,6 +208,8 @@ impl TabManager {
         match motor.crear_vista(self.tabs[idx].pedir_vista(bounds, None, adblock)) {
             Ok(vista) => {
                 self.tabs[idx].live = Some(vista);
+                // Puede heredar un grupo que no es el de su vecina.
+                let idx = self.compactar_siguiendo(idx);
                 // No recreará la vista: `live` ya tiene Some.
                 self.activate(idx, motor, bounds, adblock);
                 self.tabs[idx].live.as_deref()

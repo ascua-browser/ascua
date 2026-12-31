@@ -238,21 +238,25 @@ pub(crate) fn fila_accion(ui: &mut egui::Ui, texto: &str, color: Color32) -> boo
 
 /// Botón con contorno de los paneles y las bandas.
 pub(crate) fn boton(ui: &mut egui::Ui, activo: bool, texto: &str, pequeno: bool) -> egui::Response {
-    ui.scope(|ui| {
-        let (margen, tamano) = if pequeno {
-            (vec2(8.0, 3.0), 11.5)
-        } else {
-            (vec2(11.0, 5.0), 12.5)
-        };
-        ui.spacing_mut().button_padding = margen;
-        ui.spacing_mut().interact_size.y = 0.0;
-        estilo_botones(ui);
-        ui.add_enabled(
-            activo,
-            egui::Button::new(egui::RichText::new(texto).size(tamano)),
-        )
-    })
-    .inner
+    let (margen, tamano) = if pequeno {
+        (vec2(8.0, 3.0), 11.5)
+    } else {
+        (vec2(11.0, 5.0), 12.5)
+    };
+    // Se toca el estilo y se repone, sin `ui.scope`: dentro de un ui hijo la
+    // fila no pasaría los botones que no caben a la siguiente.
+    let antes = ui.style().clone();
+    ui.spacing_mut().button_padding = margen;
+    ui.spacing_mut().interact_size.y = 0.0;
+    estilo_botones(ui);
+    // Entero: si no cabe en la fila, pasa a la siguiente.
+    let resp = ui.add_enabled(
+        activo,
+        egui::Button::new(egui::RichText::new(texto).size(tamano))
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
+    ui.set_style(antes);
+    resp
 }
 
 pub(crate) fn estilo_botones(ui: &mut egui::Ui) {

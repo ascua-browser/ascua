@@ -240,7 +240,7 @@ fn fila_menu(
     let atajo =
         ui.painter()
             .layout_no_wrap(atajo.to_owned(), egui::FontId::monospace(11.0), TEXT_SOFT);
-    let hueco = ui.available_width() - 36.0 - atajo.size().x - 18.0;
+    let hueco = ui.available_width() - 36.0 - atajo.size().x - 12.0;
     let galera = ui.painter().layout(
         texto.to_owned(),
         egui::FontId::proportional(13.5),
@@ -266,7 +266,7 @@ fn fila_menu(
         Icono::Marcapaginas => dibujo::marcapaginas(ui.painter(), centro, color),
     }
     dibujo::a_la_izquierda(ui.painter(), rect.left() + 36.0, y, galera, INK);
-    let x = rect.right() - 10.0 - atajo.size().x;
+    let x = rect.right() - 8.0 - atajo.size().x;
     let caja = Rect::from_min_size(pos2(x, y - atajo.size().y / 2.0), atajo.size());
     ui.painter().galley(caja.min, atajo, TEXT_SOFT);
     resp.clicked()

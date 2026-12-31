@@ -520,7 +520,7 @@ impl AscuaApp {
         // menu-pestana | menu-grupo abre eso una sola vez al arrancar (para
         // revisarlo sin clics). Cualquier otro valor se ignora. Con `comandos`,
         // ASCUA_DEBUG_QUERY es el texto inicial del campo de la paleta (para ver
-        // resultados filtrados sin teclado).
+        // resultados filtrados sin teclado) o el de la búsqueda del historial.
         if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
             self.open_panel(&panel);
         }
@@ -529,7 +529,11 @@ impl AscuaApp {
     fn open_panel(&mut self, name: &str) {
         match name {
             "menu" => self.show_menu = true,
-            "historial" => self.show_history = true,
+            "historial" => {
+                self.show_history = true;
+                self.history_focus = true;
+                self.history_query = std::env::var("ASCUA_DEBUG_QUERY").unwrap_or_default();
+            }
             "marcadores" => self.show_bookmarks = true,
             "ajustes" => self.show_settings = true,
             "info" => self.show_site_info = true,
