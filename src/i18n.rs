@@ -105,6 +105,9 @@ textos! {
     SilenciarPestana,
     QuitarSilencio,
     NombreDelGrupo,
+    BuscarPestanas,
+    BorrarBusqueda,
+    SinCoincidencias,
     Aceptar,
     Cancelar,
     Suspender,
@@ -295,6 +298,9 @@ fn espanol(texto: Texto) -> &'static str {
     use Texto as T;
     match texto {
         T::NuevaPestana => "Nueva pestaña",
+        T::BuscarPestanas => "Buscar pestañas",
+        T::BorrarBusqueda => "Borrar la búsqueda",
+        T::SinCoincidencias => "Ninguna pestaña coincide.",
         T::NuevaPrivada => "Nueva pestaña privada",
         T::NavegacionPrivada => "Navegación privada",
         T::AyudaNuevaPestana => "Nueva pestaña (Ctrl+T)",
@@ -509,6 +515,9 @@ fn ingles(texto: Texto) -> &'static str {
     use Texto as T;
     match texto {
         T::NuevaPestana => "New tab",
+        T::BuscarPestanas => "Search tabs",
+        T::BorrarBusqueda => "Clear search",
+        T::SinCoincidencias => "No matching tabs.",
         T::NuevaPrivada => "New private tab",
         T::NavegacionPrivada => "Private browsing",
         T::AyudaNuevaPestana => "New tab (Ctrl+T)",

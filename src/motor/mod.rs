@@ -148,6 +148,8 @@ pub enum Atajo {
     ToggleColumn,
     /// Silenciar la pestaña o quitarle el silencio.
     ToggleMute,
+    /// Llevar el teclado al buscador de pestañas.
+    SearchTabs,
     GotoTab(usize),
 }
 
@@ -307,6 +309,9 @@ pub trait Vista {
 
     fn poner_zona(&self, zona: Zona);
     fn poner_visible(&self, visible: bool);
+
+    /// Devuelve el teclado a la página.
+    fn enfocar(&self) {}
 
     /// Libera memoria de una vista oculta (`Capacidades::suspension`). `false`
     /// si no está disponible: la vista sigue despierta.

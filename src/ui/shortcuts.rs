@@ -16,6 +16,9 @@ impl AscuaApp {
         }) {
             self.toggle_palette();
         }
+        if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::A)) {
+            self.buscar_pestanas();
+        }
         // Antes que Ctrl+L: egui deja pasar Mayús al comparar modificadores.
         if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::L)) {
             self.alternar_columna();
@@ -118,7 +121,10 @@ impl AscuaApp {
         // Con sugerencias abiertas, Esc es primero para ellas.
         let en_columna =
             self.hay_contextual() || self.lista_abierta || self.panel_lateral().is_some();
+        // Con algo escrito en el buscador, Esc es primero para él.
+        let en_buscador = self.filtro.con_foco && !self.filtro.texto.is_empty();
         if en_columna
+            && !en_buscador
             && !self.suggestions_open
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {

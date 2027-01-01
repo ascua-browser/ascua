@@ -13,6 +13,7 @@ use crate::downloads::Estado;
 use crate::i18n::{self, Texto, t};
 use crate::motor;
 use crate::tabs::{Sonido, TabGroup};
+use crate::ui::buscador::coincidencias;
 use crate::ui::dibujo;
 use crate::ui::panel::desplazable_con_rueda;
 use crate::ui::theme::{
@@ -205,6 +206,8 @@ struct Lista {
     /// Hay un menú contextual encima: las filas se pintan, pero no responden
     /// al ratón (un clic fuera de la tarjeta solo cierra el menú).
     inerte: bool,
+    /// Se enseñan solo las coincidencias del buscador: elegir una lo vacía.
+    filtrando: bool,
 }
 
 impl Lista {
@@ -260,6 +263,13 @@ impl AscuaApp {
             interior.min,
             pos2(interior.right(), pie.max(interior.top())),
         );
+        if plegada || panel.is_some() {
+            // Sin campo a la vista no hay foco que valga, ni plegada se filtra.
+            self.filtro.con_foco = false;
+        }
+        if plegada {
+            self.filtro.texto.clear();
+        }
         if let Some(panel) = panel {
             self.draw_side_panel(ui, zona_lista, panel, pending);
         } else {
@@ -280,6 +290,13 @@ impl AscuaApp {
         en_pagina: bool,
         pending: &mut Vec<Action>,
     ) {
+        let inerte = self.hay_contextual();
+        // El campo antes que la lista: lo escrito vale ya en este cuadro.
+        let zona = if plegada {
+            zona
+        } else {
+            self.draw_search(ui, zona, inerte, pending)
+        };
         let activa = self.tabs.active;
         let idioma = i18n::idioma();
         let lista = Lista {
@@ -314,8 +331,13 @@ impl AscuaApp {
             plegada,
             en_pagina,
             llevar_a_la_activa: std::mem::take(&mut self.scroll_to_active),
-            inerte: self.hay_contextual(),
+            inerte,
+            filtrando: self.filtro.filtrando(),
         };
+        if lista.filtrando {
+            self.draw_matches(ui, zona, &lista, pending);
+            return;
+        }
         // Las fijadas son las primeras y van aparte, arriba de la lista.
         let fijadas = lista.filas.iter().take_while(|f| f.fijada).count();
         let zona = self.draw_pinned(ui, zona, &lista, fijadas, pending);
@@ -347,6 +369,70 @@ impl AscuaApp {
             }
             self.draw_new_tab_row(ui, &lista, pending);
         });
+    }
+
+    /// Las pestañas que responden al buscador, en una sola lista: también las
+    /// fijadas y las de grupos plegados.
+    fn draw_matches(
+        &mut self,
+        ui: &mut egui::Ui,
+        zona: Rect,
+        lista: &Lista,
+        pending: &mut Vec<Action>,
+    ) {
+        let halladas = coincidencias(&self.tabs.tabs, &self.filtro.texto, i18n::idioma());
+        self.filtro.seleccion = self.filtro.seleccion.min(halladas.len().saturating_sub(1));
+        let elegida = halladas.get(self.filtro.seleccion).copied();
+        let llevar = std::mem::take(&mut self.filtro.llevar_a_la_seleccion);
+        let antes = pending.len();
+
+        let salt = ("coincidencias", lista.en_pagina);
+        desplazable_con_rueda(ui, zona, salt, FONDO, !lista.inerte, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, HUECO_FILAS);
+            let ancho = ui.available_width();
+            if halladas.is_empty() {
+                let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
+                let texto = dibujo::linea(
+                    ui.painter(),
+                    t(Texto::SinCoincidencias),
+                    egui::FontFamily::Proportional,
+                    12.5,
+                    TEXT_SOFT,
+                    ancho - 18.0,
+                );
+                let x = rect.left() + 9.0;
+                dibujo::a_la_izquierda(ui.painter(), x, rect.center().y, texto, TEXT_SOFT);
+            }
+            for &i in &halladas {
+                let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
+                // El tinte dice de qué grupo es.
+                let grupo = lista.filas[i].grupo;
+                if let Some(g) = grupo.and_then(|id| lista.grupos.iter().find(|g| g.id == id)) {
+                    let color = Color32::from_rgb(g.color[0], g.color[1], g.color[2]);
+                    let tinte = mezcla(FONDO, color, TINTE_GRUPO);
+                    ui.painter().rect_filled(rect, f32::from(RADIO_FILA), tinte);
+                }
+                self.draw_row(ui, rect, lista, i, 0.0, pending);
+                if elegida == Some(i) {
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(RADIO_FILA),
+                        Stroke::new(1.0, AMBAR),
+                        StrokeKind::Inside,
+                    );
+                    if llevar {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                }
+            }
+        });
+        // Elegir una con el ratón también acaba la búsqueda.
+        if pending[antes..]
+            .iter()
+            .any(|a| matches!(a, Action::ActivateTab(_)))
+        {
+            self.filtro.terminar();
+        }
     }
 
     /// Cuadrícula de fijadas (una columna si está plegada) con su separador.
@@ -789,7 +875,7 @@ impl AscuaApp {
             pending.push(Action::CloseTab(i));
         } else if silenciar {
             pending.push(Action::ToggleMute(i));
-        } else if resp.clicked() && (!fila.activa || lista.en_pagina) {
+        } else if resp.clicked() && (!fila.activa || lista.en_pagina || lista.filtrando) {
             pending.push(Action::ActivateTab(i));
         } else if resp.secondary_clicked() {
             pending.push(Action::OpenTabMenu(i));
@@ -1091,6 +1177,7 @@ impl BotonPie {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::buscador::{ALTO_BUSCADOR, HUECO_BUSCADOR};
 
     #[test]
     fn sueltas_en_orden_y_cada_grupo_junto_donde_empieza() {
@@ -1116,9 +1203,12 @@ mod tests {
         reloj: f64,
     }
 
-    /// Centro de la fila `n` (la columna deja 4 px arriba).
+    /// Donde empieza lo que va bajo el buscador (la columna deja 4 px arriba).
+    const ARRIBA: f32 = 4.0 + ALTO_BUSCADOR + HUECO_BUSCADOR;
+
+    /// Centro de la fila `n`.
     fn centro_de_fila(n: usize) -> egui::Pos2 {
-        let y = 4.0 + n as f32 * (ALTO_FILA + HUECO_FILAS) + ALTO_FILA / 2.0;
+        let y = ARRIBA + n as f32 * (ALTO_FILA + HUECO_FILAS) + ALTO_FILA / 2.0;
         pos2(100.0, y)
     }
 
@@ -1215,7 +1305,7 @@ mod tests {
         // Cuatro por fila: la segunda de la primera fila y la primera de la segunda.
         let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
         let x = |columna: f32| MARGEN + columna * (ancho + 4.0) + ancho / 2.0;
-        let y = |fila: f32| 4.0 + fila * (ALTO_FILA + 4.0) + ALTO_FILA / 2.0;
+        let y = |fila: f32| ARRIBA + fila * (ALTO_FILA + 4.0) + ALTO_FILA / 2.0;
         assert!(matches!(
             banco.clic(pos2(x(1.0), y(0.0)))[..],
             [Action::ActivateTab(1)]
@@ -1225,7 +1315,7 @@ mod tests {
             [Action::ActivateTab(4)]
         ));
         // Debajo del separador, la primera sin fijar.
-        let lista = 4.0 + 2.0 * ALTO_FILA + 4.0 + 15.0;
+        let lista = ARRIBA + 2.0 * ALTO_FILA + 4.0 + 15.0;
         assert!(matches!(
             banco.clic(pos2(100.0, lista + ALTO_FILA / 2.0))[..],
             [Action::ActivateTab(5)]
@@ -1247,8 +1337,72 @@ mod tests {
         banco.app.tabs.alternar_fijada(2);
         banco.cuadro(Vec::new());
         let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
-        let marca = pos2(MARGEN + ancho - 10.0, 4.0 + 10.0);
+        let marca = pos2(MARGEN + ancho - 10.0, ARRIBA + 10.0);
         assert!(matches!(banco.clic(marca)[..], [Action::ToggleMute(0)]));
+    }
+
+    fn tecla(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Banco con el buscador enfocado y ese texto.
+    fn buscando(texto: &str) -> Banco {
+        let mut banco = Banco::nuevo(false);
+        banco.app.tabs.tabs[3].title = "Árbol uno".to_owned();
+        banco.app.tabs.tabs[12].title = "Arbol dos".to_owned();
+        banco.app.filtro.enfocar = true;
+        banco.cuadro(Vec::new());
+        banco.cuadro(vec![egui::Event::Text(texto.to_owned())]);
+        banco.cuadro(Vec::new());
+        banco
+    }
+
+    #[test]
+    fn lo_escrito_filtra_y_enter_activa_la_elegida() {
+        let mut banco = buscando("arbol");
+        assert_eq!(banco.app.filtro.texto, "arbol");
+        banco.cuadro(vec![tecla(egui::Key::ArrowDown)]);
+        let pedido = banco.cuadro(vec![tecla(egui::Key::Enter)]).0;
+        assert!(matches!(
+            pedido[..],
+            [Action::ActivateTab(12), Action::FocusPage]
+        ));
+        assert!(banco.app.filtro.texto.is_empty());
+        assert!(!banco.app.filtro.con_foco);
+    }
+
+    #[test]
+    fn escape_vacia_el_buscador_y_devuelve_el_foco_a_la_pagina() {
+        let mut banco = buscando("arbol");
+        let pedido = banco.cuadro(vec![tecla(egui::Key::Escape)]).0;
+        assert!(matches!(pedido[..], [Action::FocusPage]));
+        assert!(banco.app.filtro.texto.is_empty());
+    }
+
+    #[test]
+    fn con_texto_las_coincidencias_se_pulsan_en_una_sola_lista() {
+        let mut banco = buscando("arbol");
+        // Una está en un grupo plegado y la otra fijada: salen igual.
+        let g = banco.app.tabs.create_group(12);
+        banco.app.tabs.toggle_group(g);
+        banco.app.tabs.alternar_fijada(3);
+        banco.cuadro(Vec::new());
+        let segunda = centro_de_fila(1);
+        assert!(matches!(banco.clic(segunda)[..], [Action::ActivateTab(12)]));
+        assert!(banco.app.filtro.texto.is_empty());
+    }
+
+    #[test]
+    fn sin_coincidencias_no_hay_nada_que_activar() {
+        let mut banco = buscando("zzz");
+        assert!(banco.cuadro(vec![tecla(egui::Key::Enter)]).0.is_empty());
+        assert!(banco.clic(centro_de_fila(0)).is_empty());
     }
 
     #[test]

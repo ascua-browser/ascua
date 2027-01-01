@@ -54,7 +54,8 @@ impl AscuaApp {
         disposicion::Estado {
             panel: self.panel_lateral().is_some(),
             sustituye_pagina: self.show_settings || self.show_site_info || self.paleta.abierta,
-            contextual: self.hay_contextual(),
+            // Buscar desde la columna plegada la despliega, como un menú.
+            contextual: self.hay_contextual() || self.filtro.desplegar,
             lista: self.lista_abierta,
         }
     }

@@ -23,6 +23,7 @@ use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
+use crate::ui::buscador::Buscador;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
@@ -130,6 +131,8 @@ pub(crate) struct AscuaApp {
     /// Aviso transitorio en la barra de direcciones (popup bloqueado, crash, etc.),
     /// con la hora en que se mostró para que se borre solo tras unos segundos.
     pub(crate) notice: Option<(String, Instant)>,
+    /// Buscador de pestañas de la columna (ui/buscador.rs).
+    pub(crate) filtro: Buscador,
     /// Lista de pestañas de la ventana estrecha, en el área de la página.
     pub(crate) lista_abierta: bool,
     /// `ASCUA_DEBUG_COLUMN`: pisa el ajuste de plegado hasta que se cambie.
@@ -409,6 +412,8 @@ pub(crate) enum Action {
     CloseDownloadTab(u64),
     /// La página ha llamado a `window.close()`.
     CloseScriptTab(u64),
+    /// Devolver el teclado a la página.
+    FocusPage,
 }
 
 impl AscuaApp {
@@ -564,6 +569,14 @@ impl AscuaApp {
             Ok("desplegada") => Some(false),
             _ => None,
         };
+        // Depuración: ASCUA_DEBUG_FILTER arranca con ese texto en el buscador
+        // de pestañas.
+        if let Ok(texto) = std::env::var("ASCUA_DEBUG_FILTER")
+            && !texto.is_empty()
+        {
+            self.filtro.texto = texto;
+            self.filtro.enfocar = true;
+        }
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
         // info | comandos | descargas | lista (la de la ventana estrecha) |
         // menu-pestana | menu-grupo | nombre-grupo abre eso una sola vez al
@@ -748,6 +761,7 @@ impl AscuaApp {
                 Atajo::Downloads => self.toggle_downloads(),
                 Atajo::ToggleColumn => self.alternar_columna(),
                 Atajo::ToggleMute => pending.push(Action::ToggleMute(self.tabs.active)),
+                Atajo::SearchTabs => self.buscar_pestanas(),
                 Atajo::Reload => pending.push(Action::Reload),
                 Atajo::Back => pending.push(Action::Back),
                 Atajo::Forward => pending.push(Action::Forward),
@@ -871,6 +885,8 @@ impl AscuaApp {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.new_tab(motor.as_ref(), bounds, HOME_URL, ab);
                     }
+                    // La recién abierta tiene que verse.
+                    self.filtro.terminar();
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
                     self.close_overlays();
@@ -879,6 +895,8 @@ impl AscuaApp {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.new_private_tab(motor.as_ref(), bounds, ab);
                     }
+                    // La recién abierta tiene que verse.
+                    self.filtro.terminar();
                     self.focus_bar_next_frame = true;
                     self.scroll_to_active = true;
                     self.close_overlays();
@@ -1008,6 +1026,11 @@ impl AscuaApp {
                 Action::DeleteBookmark(id) => {
                     if let Some(s) = &self.storage {
                         let _ = s.remove_bookmark(id);
+                    }
+                }
+                Action::FocusPage => {
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.enfocar();
                     }
                 }
                 Action::SuspendTab(i) => self.tabs.suspend_tab(i),

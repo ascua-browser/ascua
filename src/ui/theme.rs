@@ -185,6 +185,8 @@ pub(crate) const PESTANA_ENCIMA: egui::Color32 = egui::Color32::from_rgb(0x23, 0
 /// que separa las fijadas de la lista.
 pub(crate) const FIJADA: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x16, 0x13);
 pub(crate) const FIJADA_ACTIVA: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x25, 0x17);
+pub(crate) const BUSCADOR_FONDO: egui::Color32 = egui::Color32::from_rgb(0x19, 0x14, 0x11);
+pub(crate) const BUSCADOR_BORDE: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x23, 0x1d);
 pub(crate) const LINEA_FIJADAS: egui::Color32 = egui::Color32::from_rgb(0x26, 0x1f, 0x1a);
 pub(crate) const BOTON_X: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x30, 0x2a);
 pub(crate) const PIE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x15, 0x12);
