@@ -179,6 +179,8 @@ pub struct FalloProceso {
 /// Lo que un motor cuenta a la interfaz, aparte de los atajos.
 pub enum EventoMotor {
     VentanaNueva(PeticionVentana),
+    /// La página de la pestaña (por id) ha llamado a `window.close()`.
+    CierrePedido(u64),
     Descarga(EventoDescarga),
     /// Pestaña (por id) abierta para una navegación que acabó en descarga.
     PestanaSoloDescarga(u64),

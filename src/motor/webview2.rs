@@ -46,7 +46,7 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -237,6 +237,8 @@ thread_local! {
     static NEWWIN_PENDING: RefCell<Vec<PendingNewWindow>> = const { RefCell::new(Vec::new()) };
     static NEWWIN_NEXT_ID: Cell<u64> = const { Cell::new(1) };
     static PROC_FAILED: RefCell<Vec<FalloProceso>> = const { RefCell::new(Vec::new()) };
+    /// Pestañas cuya página ha pedido cerrarse.
+    static CIERRES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Ventanas nuevas pendientes de resolver (para la UI). Cada pedido sale UNA
@@ -346,6 +348,22 @@ fn hook_new_window(
     let mut token: i64 = 0;
     unsafe {
         core.add_NewWindowRequested(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Registra WindowCloseRequested (`window.close()`). La vista no se cierra aquí,
+/// dentro de su propio evento: se encola para que lo haga la interfaz.
+fn hook_window_close(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Error> {
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        log(&format!("WindowCloseRequested pestaña={tab_id}"));
+        CIERRES.with(|c| c.borrow_mut().push(tab_id));
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        core.add_WindowCloseRequested(&handler, &mut token)?;
     }
     Ok(())
 }
@@ -1073,6 +1091,7 @@ impl MotorWebView2 {
         }
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
+        let _ = hook_window_close(&core, tab_id);
         let _ = hook_process_failed(&core, tab_id);
         let _ = hook_pagina(&core, tab_id);
         let _ = hook_downloads(&core, private, tab_id, Rc::clone(&self.download_dir));
@@ -1502,6 +1521,12 @@ impl Motor for MotorWebView2 {
             .into_iter()
             .map(EventoMotor::VentanaNueva)
             .collect();
+        eventos.extend(
+            CIERRES
+                .with(|c| std::mem::take(&mut *c.borrow_mut()))
+                .into_iter()
+                .map(EventoMotor::CierrePedido),
+        );
         eventos.extend(
             take_download_events()
                 .into_iter()

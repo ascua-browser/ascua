@@ -636,9 +636,9 @@ impl TabManager {
         n
     }
 
-    /// Índice de la pestaña `id`, que se va a cerrar porque solo sirvió para
-    /// descargar. Si es la activa, antes pasa el turno a la que la abrió.
-    pub fn prepare_download_tab_close(&mut self, id: u64) -> Option<usize> {
+    /// Índice de la pestaña `id`, que se va a cerrar sin que lo pida el usuario.
+    /// Si es la activa, antes pasa el turno a la que la abrió.
+    pub fn prepare_self_close(&mut self, id: u64) -> Option<usize> {
         let idx = self.index_of(id)?;
         if idx == self.active
             && let Some(opener) = self.tabs[idx].opener.and_then(|o| self.index_of(o))
@@ -646,6 +646,14 @@ impl TabManager {
             self.active = opener;
         }
         Some(idx)
+    }
+
+    /// Como `prepare_self_close`, para `window.close()`. Solo valen las que abrió
+    /// otra página: Chromium también deja cerrarse a una sin historial detrás, y
+    /// eso permitiría a cualquier sitio cerrar una pestaña del usuario.
+    pub fn prepare_script_close(&mut self, id: u64) -> Option<usize> {
+        self.tabs[self.index_of(id)?].opener?;
+        self.prepare_self_close(id)
     }
 
     /// Cierra la tab `idx`. Garantiza que siempre queda al menos una tab.
@@ -1162,13 +1170,29 @@ mod tests {
         let (opener, popup) = (m.tabs[0].id, m.tabs[1].id);
         m.tabs[1].opener = Some(opener);
         m.active = 1;
-        assert_eq!(m.prepare_download_tab_close(popup), Some(1));
+        assert_eq!(m.prepare_self_close(popup), Some(1));
         assert_eq!(m.active, 0);
         // Si no estaba activa, la activa no cambia.
         m.active = 2;
-        assert_eq!(m.prepare_download_tab_close(popup), Some(1));
+        assert_eq!(m.prepare_self_close(popup), Some(1));
         assert_eq!(m.active, 2);
-        assert_eq!(m.prepare_download_tab_close(u64::MAX), None);
+        assert_eq!(m.prepare_self_close(u64::MAX), None);
+    }
+
+    #[test]
+    fn window_close_solo_cierra_las_que_abrio_otra_pagina() {
+        let mut m = gestor(3);
+        let (abridora, emergente) = (m.tabs[1].id, m.tabs[2].id);
+        m.tabs[2].opener = Some(abridora);
+        m.active = 2;
+        assert_eq!(m.prepare_script_close(abridora), None);
+        assert_eq!(m.prepare_script_close(u64::MAX), None);
+        assert_eq!(m.active, 2);
+        assert_eq!(m.prepare_script_close(emergente), Some(2));
+        assert_eq!(m.active, 1);
+        // Sin la abridora se sigue pudiendo cerrar.
+        m.tabs.remove(1);
+        assert_eq!(m.prepare_script_close(emergente), Some(1));
     }
 
     #[test]

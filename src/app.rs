@@ -189,7 +189,9 @@ impl eframe::App for AscuaApp {
                     self.descargas.aplicar(e, self.storage.as_ref());
                 }
                 EventoMotor::PestanaSoloDescarga(id) => solo_descarga.push(id),
-                EventoMotor::VentanaNueva(_) | EventoMotor::FalloProceso(_) => {}
+                EventoMotor::VentanaNueva(_)
+                | EventoMotor::CierrePedido(_)
+                | EventoMotor::FalloProceso(_) => {}
             }
         }
         self.descargas
@@ -197,7 +199,7 @@ impl eframe::App for AscuaApp {
         // Sin esperar a otro frame: que la sesión no guarde la URL de una
         // descarga como si fuera una pestaña.
         for id in solo_descarga {
-            if let Some(i) = self.tabs.prepare_download_tab_close(id) {
+            if let Some(i) = self.tabs.prepare_self_close(id) {
                 self.tabs.tabs.remove(i);
                 if i < self.tabs.active {
                     self.tabs.active -= 1;
@@ -405,6 +407,8 @@ pub(crate) enum Action {
     ProcessFailed(FalloProceso),
     /// Pestaña (por id) que solo sirvió para iniciar una descarga.
     CloseDownloadTab(u64),
+    /// La página ha llamado a `window.close()`.
+    CloseScriptTab(u64),
 }
 
 impl AscuaApp {
@@ -764,6 +768,7 @@ impl AscuaApp {
         for evento in motor.eventos() {
             match evento {
                 EventoMotor::VentanaNueva(r) => pending.push(Action::OpenPopup(r)),
+                EventoMotor::CierrePedido(tab) => pending.push(Action::CloseScriptTab(tab)),
                 EventoMotor::Descarga(e) => {
                     if let Some(aviso) = self.descargas.aplicar(e, self.storage.as_ref()) {
                         self.set_notice(aviso.texto(i18n::idioma()));
@@ -1024,9 +1029,23 @@ impl AscuaApp {
                 }
                 Action::CloseDownloadTab(id) => {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock)
-                        && let Some(i) = self.tabs.prepare_download_tab_close(id)
+                        && let Some(i) = self.tabs.prepare_self_close(id)
                     {
                         self.tabs.close(i, motor.as_ref(), bounds, HOME_URL, ab);
+                    }
+                }
+                Action::CloseScriptTab(id) => {
+                    let era_activa = self.tabs.active_tab().is_some_and(|t| t.id == id);
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock)
+                        && let Some(i) = self.tabs.prepare_script_close(id)
+                    {
+                        self.tabs.close(i, motor.as_ref(), bounds, HOME_URL, ab);
+                        // El menú iba por posición, que acaba de correrse.
+                        self.tab_menu = None;
+                        if era_activa {
+                            self.tabs.mostrar(self.tabs.active);
+                            self.scroll_to_active = true;
+                        }
                     }
                 }
                 Action::OpenPopup(req) => {
