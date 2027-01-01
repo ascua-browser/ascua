@@ -23,9 +23,10 @@ use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, TabManager};
+use crate::ui::dibujo;
 use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
-use crate::ui::theme::FONDO;
+use crate::ui::theme::{BORDE_PAGINA, FONDO};
 use crate::update::Actualizador;
 use crate::util::{
     adaptive_threshold, display_url, memory_load, quality_factor, refrescar_barra, url_from_input,
@@ -333,6 +334,10 @@ impl AscuaApp {
             abajo: (content.bottom().max(content.top()) * ppp).round() as i32,
         };
 
+        if !ahora.columna_en_pagina {
+            dibujo::borde_pagina(ui.painter(), bounds, ppp);
+        }
+
         diagnostico::phase(12);
         self.apply_actions(pending, bounds);
 
@@ -346,7 +351,7 @@ impl AscuaApp {
                 bounds.izquierda,
                 bounds.arriba,
                 ppp,
-                FONDO,
+                (FONDO, BORDE_PAGINA),
                 visible && con_vista,
             );
         }

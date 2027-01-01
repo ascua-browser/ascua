@@ -6,6 +6,53 @@ use std::sync::Arc;
 use eframe::egui;
 use egui::{Color32, Pos2, Rect, Stroke, pos2, vec2};
 
+use crate::esquina;
+use crate::motor::Zona;
+use crate::ui::theme::BORDE_PAGINA;
+
+/// Las dos rectas del borde de la página (izquierda y arriba), por fuera de
+/// ella y hasta donde empieza la máscara de la esquina. Todo en píxeles
+/// físicos.
+fn rectas_de_borde(pagina: Zona, radio: f32, grosor: f32) -> [Rect; 2] {
+    let (x, y) = (pagina.izquierda as f32, pagina.arriba as f32);
+    let (derecha, abajo) = (pagina.derecha as f32, pagina.abajo as f32);
+    [
+        Rect::from_min_max(pos2(x - grosor, y + radio), pos2(x, abajo.max(y + radio))),
+        Rect::from_min_max(pos2(x + radio, y - grosor), pos2(derecha.max(x + radio), y)),
+    ]
+}
+
+/// Borde fino alrededor de la página, fuera de su rectángulo: dentro manda la
+/// ventana de la vista. El arco lo tapa la máscara de la esquina, que dibuja el
+/// suyo; este se ve cuando la vista está oculta (Ajustes, paleta).
+pub(crate) fn borde_pagina(painter: &egui::Painter, pagina: Zona, escala: f32) {
+    let (radio, grosor) = esquina::medidas(escala);
+    let (radio, grosor) = (radio as f32, grosor as f32);
+    for recta in rectas_de_borde(pagina, radio, grosor) {
+        let logica = Rect::from_min_max(
+            (recta.min.to_vec2() / escala).to_pos2(),
+            (recta.max.to_vec2() / escala).to_pos2(),
+        );
+        painter.rect_filled(logica, 0.0, BORDE_PAGINA);
+    }
+    let centro = vec2(
+        pagina.izquierda as f32 + radio,
+        pagina.arriba as f32 + radio,
+    );
+    let medio = radio + grosor / 2.0;
+    let arco: Vec<Pos2> = (0..=12)
+        .map(|n| {
+            let angulo = std::f32::consts::PI * (1.0 + n as f32 / 24.0);
+            let punto = centro + medio * vec2(angulo.cos(), angulo.sin());
+            (punto / escala).to_pos2()
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        arco,
+        Stroke::new(grosor / escala, BORDE_PAGINA),
+    ));
+}
+
 /// Texto de una línea, cortado con «…» si pasa de `ancho`.
 pub(crate) fn linea(
     painter: &egui::Painter,
@@ -255,4 +302,28 @@ pub(crate) fn anillo(
         })
         .collect();
     painter.line(arco, Stroke::new(2.0, color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_borde_de_la_pagina_va_por_fuera_de_ella() {
+        let pagina = Zona {
+            izquierda: 248,
+            arriba: 48,
+            derecha: 1200,
+            abajo: 760,
+        };
+        let [izquierda, arriba] = rectas_de_borde(pagina, 10.0, 1.0);
+        assert_eq!(
+            izquierda,
+            Rect::from_min_max(pos2(247.0, 58.0), pos2(248.0, 760.0))
+        );
+        assert_eq!(
+            arriba,
+            Rect::from_min_max(pos2(258.0, 47.0), pos2(1200.0, 48.0))
+        );
+    }
 }

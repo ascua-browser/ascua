@@ -3,6 +3,10 @@
 //! con el color de la franja fuera del cuarto de círculo y transparente dentro.
 //! El ratón la atraviesa y no toma el foco.
 //!
+//! La página lleva alrededor un borde fino que va fuera de su rectángulo. Las
+//! rectas las pinta egui (`borde_pagina`); el arco, esta máscara, que por eso
+//! sobresale de la página el grosor del borde por arriba y por la izquierda.
+//!
 //! Windows solo crea hijas en capas si el manifiesto del ejecutable declara
 //! `supportedOS` (ver `build.rs`).
 
@@ -25,7 +29,28 @@ use crate::diagnostico;
 
 /// Radio de la esquina en píxeles lógicos.
 const RADIO: f32 = 10.0;
+
+/// Radio de la esquina y grosor del borde en píxeles físicos.
+pub(crate) fn medidas(escala: f32) -> (u32, u32) {
+    let radio = (RADIO * escala).round() as u32;
+    (radio, (escala.floor() as u32).max(1))
+}
 const CLASE: PCWSTR = w!("AscuaEsquina");
+
+/// Lo que determina los píxeles de la máscara.
+#[derive(Clone, Copy, PartialEq)]
+struct Dibujo {
+    radio: u32,
+    grosor: u32,
+    fondo: egui::Color32,
+    borde: egui::Color32,
+}
+
+impl Dibujo {
+    fn lado(self) -> u32 {
+        self.radio + self.grosor
+    }
+}
 
 /// La máscara. Se crea la primera vez que hace falta.
 #[derive(Default)]
@@ -35,28 +60,36 @@ pub(crate) struct Esquina {
     fallida: bool,
     /// Posición y lado aplicados.
     puesta: Option<(i32, i32, u32)>,
-    /// Lado y color de lo que hay pintado.
-    pintada: Option<(u32, egui::Color32)>,
+    /// Lo que hay pintado.
+    pintada: Option<Dibujo>,
     visible: bool,
 }
 
 impl Esquina {
     /// Llamar en cada cuadro, después de colocar la vista. `x` e `y` son la
-    /// esquina de la página en píxeles físicos del área cliente.
+    /// esquina de la página en píxeles físicos del área cliente. `colores` son
+    /// el de fuera de la página y el de su borde.
     pub(crate) fn colocar(
         &mut self,
         padre: HWND,
         x: i32,
         y: i32,
         escala: f32,
-        color: egui::Color32,
+        colores: (egui::Color32, egui::Color32),
         visible: bool,
     ) {
         if self.fallida || (self.ventana.is_none() && !visible) {
             return;
         }
-        let lado = (RADIO * escala).round() as u32;
-        if let Err(e) = self.aplicar(padre, (x, y, lado), color, visible) {
+        let (radio, grosor) = medidas(escala);
+        let dibujo = Dibujo {
+            radio,
+            grosor,
+            fondo: colores.0,
+            borde: colores.1,
+        };
+        let puesta = (x - grosor as i32, y - grosor as i32, dibujo.lado());
+        if let Err(e) = self.aplicar(padre, puesta, dibujo, visible) {
             diagnostico::log(&format!("esquina: {e}"));
             self.destruir();
             self.fallida = true;
@@ -67,7 +100,7 @@ impl Esquina {
         &mut self,
         padre: HWND,
         puesta: (i32, i32, u32),
-        color: egui::Color32,
+        dibujo: Dibujo,
         visible: bool,
     ) -> windows::core::Result<()> {
         let (x, y, lado) = puesta;
@@ -82,9 +115,9 @@ impl Esquina {
                     h
                 }
             };
-            if self.pintada != Some((lado, color)) {
-                pintar(h, lado, color)?;
-                self.pintada = Some((lado, color));
+            if self.pintada != Some(dibujo) {
+                pintar(h, dibujo)?;
+                self.pintada = Some(dibujo);
             }
             // Una vista nueva nace por encima: hay que volver a ponerse arriba.
             let tapada = GetWindow(h, GW_HWNDPREV).is_ok();
@@ -122,32 +155,45 @@ impl Esquina {
     }
 }
 
-/// Cuánto de un píxel del rincón queda FUERA del cuarto de círculo (0 a 1), para
-/// un rincón superior izquierdo de `lado` píxeles.
-fn cobertura(x: u32, y: u32, lado: u32) -> f32 {
+/// Qué parte de un píxel del rincón es fondo y qué parte borde (0 a 1); lo que
+/// falte hasta 1 es página. El centro del cuarto de círculo es el vértice
+/// inferior derecho de la máscara.
+fn cobertura(x: u32, y: u32, radio: u32, grosor: u32) -> (f32, f32) {
     const M: u32 = 8;
-    let r = lado as f32;
-    let mut fuera = 0;
+    let dentro = radio as f32;
+    let fuera = (radio + grosor) as f32;
+    let (mut fondo, mut borde) = (0, 0);
     for j in 0..M {
         for i in 0..M {
-            let dx = r - (x as f32 + (i as f32 + 0.5) / M as f32);
-            let dy = r - (y as f32 + (j as f32 + 0.5) / M as f32);
-            if dx * dx + dy * dy > r * r {
-                fuera += 1;
+            let dx = fuera - (x as f32 + (i as f32 + 0.5) / M as f32);
+            let dy = fuera - (y as f32 + (j as f32 + 0.5) / M as f32);
+            let d2 = dx * dx + dy * dy;
+            if d2 > fuera * fuera {
+                fondo += 1;
+            } else if d2 > dentro * dentro {
+                borde += 1;
             }
         }
     }
-    fuera as f32 / (M * M) as f32
+    let parte = |n: u32| n as f32 / (M * M) as f32;
+    (parte(fondo), parte(borde))
 }
 
 /// Píxeles BGRA con alfa premultiplicado, de arriba abajo.
-fn pixeles(lado: u32, color: egui::Color32) -> Vec<u8> {
+fn pixeles(dibujo: Dibujo) -> Vec<u8> {
+    let lado = dibujo.lado();
     let mut p = Vec::with_capacity((lado * lado * 4) as usize);
     for y in 0..lado {
         for x in 0..lado {
-            let a = cobertura(x, y, lado);
-            let v = |c: u8| (f32::from(c) * a).round() as u8;
-            p.extend([v(color.b()), v(color.g()), v(color.r()), v(255)]);
+            let (f, b) = cobertura(x, y, dibujo.radio, dibujo.grosor);
+            let v = |c: u8, d: u8| (f32::from(c) * f + f32::from(d) * b).round() as u8;
+            let (c, d) = (dibujo.fondo, dibujo.borde);
+            p.extend([
+                v(c.b(), d.b()),
+                v(c.g(), d.g()),
+                v(c.r(), d.r()),
+                v(255, 255),
+            ]);
         }
     }
     p
@@ -195,8 +241,9 @@ unsafe fn crear(padre: HWND) -> windows::core::Result<HWND> {
 
 /// # Safety
 /// `h` debe ser una ventana en capas válida.
-unsafe fn pintar(h: HWND, lado: u32, color: egui::Color32) -> windows::core::Result<()> {
-    let datos = pixeles(lado, color);
+unsafe fn pintar(h: HWND, dibujo: Dibujo) -> windows::core::Result<()> {
+    let lado = dibujo.lado();
+    let datos = pixeles(dibujo);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -257,20 +304,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rincon_opaco_fuera_y_transparente_dentro() {
-        assert_eq!(cobertura(0, 0, 10), 1.0);
-        assert_eq!(cobertura(9, 9, 10), 0.0);
-        let medio = cobertura(3, 2, 10);
-        assert!(medio > 0.0 && medio < 1.0, "{medio}");
+    fn fondo_fuera_borde_en_el_arco_y_pagina_dentro() {
+        assert_eq!(cobertura(0, 0, 10, 1), (1.0, 0.0));
+        assert_eq!(cobertura(10, 10, 10, 1), (0.0, 0.0));
+        let (fondo, borde) = cobertura(4, 3, 10, 1);
+        assert!(borde > 0.0 && fondo + borde <= 1.0, "{fondo} {borde}");
+    }
+
+    #[test]
+    fn el_arco_empalma_con_las_rectas() {
+        for (radio, grosor) in [(10, 1), (13, 1), (15, 1), (20, 2)] {
+            let lado = radio + grosor;
+            // Abajo, la columna de fuera de la página es borde; lo de dentro, no.
+            for x in 0..grosor {
+                let (_, borde) = cobertura(x, lado - 1, radio, grosor);
+                assert!(borde > 0.9, "{radio} {borde}");
+            }
+            assert!(cobertura(grosor, lado - 1, radio, grosor).1 < 0.1);
+            // Y a la derecha, igual con la fila.
+            for y in 0..grosor {
+                assert!(cobertura(lado - 1, y, radio, grosor).1 > 0.9);
+            }
+        }
+    }
+
+    #[test]
+    fn el_borde_mide_pixeles_enteros() {
+        assert_eq!(medidas(1.0), (10, 1));
+        assert_eq!(medidas(1.25), (13, 1));
+        assert_eq!(medidas(1.5), (15, 1));
+        assert_eq!(medidas(2.0), (20, 2));
     }
 
     #[test]
     fn los_pixeles_van_premultiplicados_y_en_bgra() {
-        let color = egui::Color32::from_rgb(30, 20, 10);
-        let p = pixeles(10, color);
-        assert_eq!(p.len(), 400);
+        let p = pixeles(Dibujo {
+            radio: 10,
+            grosor: 1,
+            fondo: egui::Color32::from_rgb(30, 20, 10),
+            borde: egui::Color32::from_rgb(60, 50, 40),
+        });
+        assert_eq!(p.len(), 11 * 11 * 4);
         assert_eq!(p[..4], [10, 20, 30, 255]);
-        assert_eq!(p[396..], [0, 0, 0, 0]);
+        assert_eq!(p[p.len() - 4..], [0, 0, 0, 0]);
         for bgra in p.chunks(4) {
             assert!(bgra[..3].iter().all(|&c| c <= bgra[3]));
         }

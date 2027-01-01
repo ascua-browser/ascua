@@ -164,6 +164,8 @@ pub(crate) fn peso_negrita() -> egui::FontFamily {
 // Disposición «Lateral»: franja superior, columna de pestañas y pie.
 /// Fondo de la franja y de la columna; también el de la máscara de la esquina.
 pub(crate) const FONDO: egui::Color32 = egui::Color32::from_rgb(0x0f, 0x0c, 0x0a);
+/// Línea de 1 px que rodea la página por la columna y la franja.
+pub(crate) const BORDE_PAGINA: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x26, 0x20);
 pub(crate) const INK: egui::Color32 = BRAND_INK;
 pub(crate) const AMBAR: egui::Color32 = BRAND_ACCENT;
 pub(crate) const BRASA: egui::Color32 = BRAND_PRIMARY;
