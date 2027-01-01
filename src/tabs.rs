@@ -631,7 +631,9 @@ impl TabManager {
     }
 
     /// Suspende las pestañas inactivas que llevan más de `idle` sin usarse (libera
-    /// su RAM preservando estado). La activa nunca se suspende, ni una que esté
+    /// su RAM preservando estado). El plazo cuenta desde que la pestaña deja de
+    /// ser la activa: mientras lo es, cada pasada lo pone a cero.
+    /// La activa nunca se suspende, ni una que esté
     /// sonando sin silenciar (suspenderla cortaría el audio), ni las dos puntas de
     /// una emergente enlazada. Para estas, el plazo empieza a contar cuando dejan
     /// de estarlo. Devuelve cuántas se suspendieron en
@@ -650,7 +652,11 @@ impl TabManager {
             if std::mem::take(&mut tab.retenida) {
                 tab.last_active = now;
             }
-            if i == active || tab.suspended {
+            if i == active {
+                tab.last_active = now;
+                continue;
+            }
+            if tab.suspended {
                 continue;
             }
             let Some(vista) = &tab.live else { continue };
@@ -1473,6 +1479,27 @@ mod tests {
         m.suspend_tab(1);
         m.suspend_tab(2);
         assert!(m.tabs[1].suspended && m.tabs[2].suspended);
+    }
+
+    #[test]
+    fn el_plazo_cuenta_desde_que_se_deja_la_pestana() {
+        let ab = Adblock::sin_listas();
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = gestor(2);
+        m.load_all(&motor, Zona::default(), &ab);
+        let plazo = Duration::from_secs(60);
+        // La 0 lleva activa mucho más que el plazo.
+        m.tabs[0].last_active -= Duration::from_secs(3600);
+        assert_eq!(m.tick_suspend(plazo), 0);
+        m.activate(1, &motor, Zona::default(), &ab);
+        assert_eq!(m.tick_suspend(plazo), 0);
+        assert!(!m.tabs[0].suspended);
+        m.tabs[0].last_active -= plazo;
+        assert_eq!(m.tick_suspend(plazo), 1);
+        assert!(m.tabs[0].suspended);
     }
 
     #[test]
