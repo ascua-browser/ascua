@@ -338,6 +338,11 @@ impl AscuaApp {
             ));
         }
 
+        // Antes que las marcas: ellas van encima y no se pierden debajo.
+        if let Some(raton) = raton {
+            self.dibujar_fantasma(ui, idx, raton);
+        }
+
         if let Some((destino, linea)) = destino {
             if let Some(id) = destino.grupo
                 && let Some(&(_, caja)) = self.zonas.grupos.iter().find(|g| g.0 == id)
@@ -369,12 +374,10 @@ impl AscuaApp {
             if let Some(Linea { desde, hasta }) = linea {
                 let pintor = if destino.fijada { &pintor } else { &lista };
                 pintor.line_segment([desde, hasta], Stroke::new(2.0, BRASA));
-                pintor.circle(desde, 3.0, FONDO, Stroke::new(2.0, AMBAR));
+                // El punto, un poco metido: en el borde se recortaría.
+                let hacia = (hasta - desde).normalized() * 2.0;
+                pintor.circle(desde + hacia, 3.0, FONDO, Stroke::new(2.0, AMBAR));
             }
-        }
-
-        if let Some(raton) = raton {
-            self.dibujar_fantasma(ui, idx, raton);
         }
     }
 
@@ -399,7 +402,7 @@ impl AscuaApp {
             (raton.x + 10.0)
                 .min(columna.right() - medidas.x - 4.0)
                 .max(columna.left() + 4.0),
-            (raton.y + 8.0)
+            (raton.y + 18.0)
                 .min(columna.bottom() - medidas.y - 4.0)
                 .max(columna.top() + 4.0),
         );

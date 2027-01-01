@@ -1352,7 +1352,10 @@ mod tests {
             let mut pendientes = Vec::new();
             let app = &mut self.app;
             let mut salida = self.ctx.run_ui(entrada, |ui| {
-                app.draw_column(ui, false, false, &mut pendientes);
+                app.collect_shortcuts(ui, &mut pendientes);
+                let plegada = app.estado_disposicion().contextual;
+                let plegada = app.columna_plegada() && !plegada;
+                app.draw_column(ui, plegada, false, &mut pendientes);
             });
             // No hay quien suba las texturas: se descartan a propósito.
             salida.textures_delta.clear();
@@ -1504,8 +1507,8 @@ mod tests {
         let hasta = centro_de_fila(8);
         banco.cuadro(vec![egui::Event::PointerMoved(hasta)]);
         assert!(banco.app.arrastre.is_some_and(|a| a.activo));
-        // `draw_column` no recoge atajos: lo hace la aplicación antes.
-        banco.app.arrastre = None;
+        banco.cuadro(vec![tecla(egui::Key::Escape)]);
+        assert!(banco.app.arrastre.is_none());
         assert!(banco.cuadro(vec![boton(hasta, false)]).0.is_empty());
     }
 
@@ -1588,6 +1591,30 @@ mod tests {
         let mut banco = buscando("zzz");
         assert!(banco.cuadro(vec![tecla(egui::Key::Enter)]).0.is_empty());
         assert!(banco.clic(centro_de_fila(0)).is_empty());
+    }
+
+    #[test]
+    fn el_atajo_despliega_la_columna_plegada_solo_mientras_se_busca() {
+        let mut banco = Banco::nuevo(false);
+        banco.app.columna_forzada = Some(true);
+        banco.cuadro(Vec::new());
+        let atajo = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT),
+        };
+        banco.cuadro(vec![atajo]);
+        banco.cuadro(Vec::new());
+        assert!(banco.app.filtro.desplegar && banco.app.filtro.con_foco);
+        let pedido = banco.cuadro(vec![tecla(egui::Key::Escape)]).0;
+        assert!(matches!(pedido[..], [Action::FocusPage]));
+        assert!(!banco.app.filtro.desplegar);
+        // Plegada no hay campo ni se filtra.
+        banco.app.filtro.texto = "sitio".to_owned();
+        banco.cuadro(Vec::new());
+        assert!(banco.app.filtro.texto.is_empty());
     }
 
     #[test]

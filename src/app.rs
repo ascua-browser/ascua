@@ -1338,6 +1338,52 @@ mod tests {
     }
 
     #[test]
+    fn mover_una_pestana_se_guarda_al_momento_con_su_grupo_y_su_fijada() {
+        let mut app = AscuaApp {
+            storage: Some(Storage::in_memory().unwrap()),
+            ..Default::default()
+        };
+        for url in ["https://a.es/", "https://b.es/", "https://c.es/"] {
+            app.tabs.tabs.push(tabs::Tab::restored(url, ""));
+        }
+        let g = app.tabs.create_group(1);
+        app.persist_session_if_changed();
+        let guardada = |app: &AscuaApp| {
+            let storage = app.storage.as_ref().unwrap();
+            let tabs = storage.load_session().unwrap().0;
+            tabs.into_iter()
+                .map(|(url, _, grupo, fijada)| (url, grupo, fijada))
+                .collect::<Vec<_>>()
+        };
+        let fila = |url: &str, grupo, fijada| (url.to_owned(), grupo, fijada);
+
+        let destino = Destino {
+            indice: 2,
+            grupo: Some(g),
+            fijada: false,
+        };
+        app.tabs.mover(2, destino);
+        app.persist_session_if_changed();
+        assert_eq!(
+            guardada(&app),
+            [
+                fila("https://a.es/", None, false),
+                fila("https://b.es/", Some(g), false),
+                fila("https://c.es/", Some(g), false),
+            ]
+        );
+
+        let destino = Destino {
+            indice: 0,
+            grupo: None,
+            fijada: true,
+        };
+        app.tabs.mover(2, destino);
+        app.persist_session_if_changed();
+        assert_eq!(guardada(&app)[0], fila("https://c.es/", None, true));
+    }
+
+    #[test]
     fn un_cambio_de_titulo_se_guarda_pasada_la_espera_o_al_cerrar() {
         let mut app = AscuaApp {
             storage: Some(Storage::in_memory().unwrap()),
