@@ -33,6 +33,8 @@ use crate::util::{
 };
 
 const HOME_URL: &str = motor::NEWTAB_URL;
+/// Lo que puede tardar en guardarse un cambio que solo afecta a los títulos.
+const ESPERA_TITULOS: Duration = Duration::from_secs(30);
 
 /// Interfaz hija que llena un rectángulo de la disposición, sin salirse.
 fn region(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
@@ -119,6 +121,9 @@ pub(crate) struct AscuaApp {
     pub(crate) current_threshold: Duration,
     pub(crate) current_scale: f64,
     pub(crate) last_session_snapshot: String,
+    /// Títulos de la última sesión guardada y cuándo se guardó.
+    pub(crate) titulos_guardados: String,
+    pub(crate) ultimo_guardado: Option<Instant>,
     pub(crate) last_window_title: String,
     pub(crate) init_error: Option<String>,
     pub(crate) hwnd: Option<HWND>,
@@ -199,7 +204,7 @@ impl eframe::App for AscuaApp {
                 }
             }
         }
-        self.persist_session_if_changed();
+        self.guardar_sesion_ya();
         if let Some(motor) = &self.motor {
             motor.cancelar_todas_las_descargas();
         }
@@ -709,7 +714,7 @@ impl AscuaApp {
     /// vía normal: `on_exit` guarda la sesión e interrumpe las descargas.
     pub(crate) fn reiniciar_para_actualizar(&mut self, ctx: &egui::Context) {
         // Antes de lanzar el instalador, por si el cierre se torciera.
-        self.persist_session_if_changed();
+        self.guardar_sesion_ya();
         match self.actualizador.preparar_reinicio() {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
@@ -1186,7 +1191,19 @@ impl AscuaApp {
         }
     }
 
+    /// Guarda la sesión si ha cambiado: al momento, salvo que solo hayan
+    /// cambiado títulos, que como mucho esperan `ESPERA_TITULOS` (hay páginas
+    /// que lo cambian sin parar).
     fn persist_session_if_changed(&mut self) {
+        self.persist_session(ESPERA_TITULOS);
+    }
+
+    /// Antes de cerrar: los títulos pendientes no pueden esperar.
+    fn guardar_sesion_ya(&mut self) {
+        self.persist_session(Duration::ZERO);
+    }
+
+    fn persist_session(&mut self, espera_titulos: Duration) {
         let snapshot_tabs = self.tabs.snapshot();
         let active_idx = self.tabs.active_snapshot_index();
         let groups = self.tabs.groups_de_sesion();
@@ -1206,13 +1223,24 @@ impl AscuaApp {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        if key != self.last_session_snapshot
+        let titulos = snapshot_tabs
+            .iter()
+            .map(|t| t.1.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let titulos_vencidos = titulos != self.titulos_guardados
+            && self
+                .ultimo_guardado
+                .is_none_or(|t| t.elapsed() >= espera_titulos);
+        if (key != self.last_session_snapshot || titulos_vencidos)
             && let Some(storage) = &mut self.storage
             && storage
                 .save_session(&snapshot_tabs, active_idx, &groups)
                 .is_ok()
         {
             self.last_session_snapshot = key;
+            self.titulos_guardados = titulos;
+            self.ultimo_guardado = Some(Instant::now());
         }
     }
 }
@@ -1221,5 +1249,45 @@ pub(crate) fn hwnd_from(window: &impl HasWindowHandle) -> Option<HWND> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut core::ffi::c_void)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titulo_guardado(app: &AscuaApp) -> String {
+        let storage = app.storage.as_ref().unwrap();
+        storage.load_session().unwrap().0[0].1.clone()
+    }
+
+    #[test]
+    fn un_cambio_de_titulo_se_guarda_pasada_la_espera_o_al_cerrar() {
+        let mut app = AscuaApp {
+            storage: Some(Storage::in_memory().unwrap()),
+            ..Default::default()
+        };
+        let tab = tabs::Tab::restored("https://a.es/", "Antes");
+        app.tabs.tabs.push(tab);
+        app.persist_session_if_changed();
+        assert_eq!(titulo_guardado(&app), "Antes");
+
+        // Recién guardada: el título solo no escribe en disco.
+        app.tabs.tabs[0].title = "Después".to_owned();
+        app.persist_session_if_changed();
+        assert_eq!(titulo_guardado(&app), "Antes");
+        app.ultimo_guardado = Instant::now().checked_sub(ESPERA_TITULOS);
+        app.persist_session_if_changed();
+        assert_eq!(titulo_guardado(&app), "Después");
+
+        app.tabs.tabs[0].title = "Al cerrar".to_owned();
+        app.guardar_sesion_ya();
+        assert_eq!(titulo_guardado(&app), "Al cerrar");
+
+        // Un cambio de otra cosa no espera y se lleva el título.
+        app.tabs.tabs[0].title = "Con la fijada".to_owned();
+        app.tabs.alternar_fijada(0);
+        app.persist_session_if_changed();
+        assert_eq!(titulo_guardado(&app), "Con la fijada");
     }
 }
