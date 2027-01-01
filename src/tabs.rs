@@ -39,6 +39,8 @@ pub struct Tab {
     pub sonando: Arc<AtomicBool>,
     /// Silenciada por el usuario. No se guarda entre arranques.
     pub muted: bool,
+    /// Sonaba a la vista de `tick_suspend` en su última pasada.
+    sonaba: bool,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
     /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
@@ -94,6 +96,7 @@ impl Tab {
             cargando: Arc::new(AtomicBool::new(false)),
             sonando: Arc::new(AtomicBool::new(false)),
             muted: false,
+            sonaba: false,
             favicon: None,
             last_active: Instant::now(),
             suspended: false,
@@ -590,6 +593,7 @@ impl TabManager {
             tab.suspended = false;
             tab.cargando.store(false, Ordering::Relaxed);
             tab.sonando.store(false, Ordering::Relaxed);
+            tab.sonaba = false;
         }
     }
 
@@ -603,13 +607,23 @@ impl TabManager {
     }
 
     /// Suspende las pestañas inactivas que llevan más de `idle` sin usarse (libera
-    /// su RAM preservando estado). La activa nunca se suspende. Devuelve cuántas
-    /// se suspendieron en esta llamada.
+    /// su RAM preservando estado). La activa nunca se suspende, ni una que esté
+    /// sonando sin silenciar (suspenderla cortaría el audio); para esta, el plazo
+    /// empieza a contar cuando deja de sonar. Devuelve cuántas se suspendieron en
+    /// esta llamada.
     pub fn tick_suspend(&mut self, idle: Duration) -> usize {
         let active = self.active;
         let now = Instant::now();
         let mut n = 0;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
+            // La activa también se sigue: puede callarse y dejar de serlo.
+            if tab.sonido() == Sonido::Sonando {
+                tab.sonaba = true;
+                continue;
+            }
+            if std::mem::take(&mut tab.sonaba) {
+                tab.last_active = now;
+            }
             if i == active || tab.suspended {
                 continue;
             }
@@ -1290,6 +1304,65 @@ mod tests {
         assert!(!m.tabs[1].sonando.load(Ordering::Relaxed));
         m.activate(1, &motor, Zona::default(), &ab);
         assert_eq!(de_b(), ["cerrar", "crear https://1.com", "silenciada"]);
+    }
+
+    /// Dos pestañas cargadas, la 1 en segundo plano y sin usar desde hace una hora.
+    fn con_una_en_segundo_plano(motor: &MotorFalso) -> TabManager {
+        let mut m = gestor(2);
+        m.load_all(motor, Zona::default(), &Adblock::sin_listas());
+        m.tabs[1].last_active -= Duration::from_secs(3600);
+        m
+    }
+
+    #[test]
+    fn la_suspension_salta_la_que_suena_y_cuenta_el_plazo_desde_que_calla() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_en_segundo_plano(&motor);
+        let plazo = Duration::from_secs(60);
+        m.tabs[1].sonando.store(true, Ordering::Relaxed);
+        assert_eq!(m.tick_suspend(plazo), 0);
+        assert_eq!(m.tick_suspend(Duration::ZERO), 0);
+        // Acaba la canción: el plazo empieza ahora, no hace una hora.
+        m.tabs[1].sonando.store(false, Ordering::Relaxed);
+        assert_eq!(m.tick_suspend(plazo), 0);
+        assert_eq!(m.tick_suspend(plazo), 0);
+        m.tabs[1].last_active -= plazo;
+        assert_eq!(m.tick_suspend(plazo), 1);
+    }
+
+    #[test]
+    fn una_silenciada_se_suspende_aunque_suene_y_a_mano_cualquiera() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_en_segundo_plano(&motor);
+        m.tabs[1].sonando.store(true, Ordering::Relaxed);
+        m.alternar_silencio(1);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 1);
+        let mut m = con_una_en_segundo_plano(&motor);
+        m.tabs[1].sonando.store(true, Ordering::Relaxed);
+        m.suspend_tab(1);
+        assert!(m.tabs[1].suspended);
+    }
+
+    #[test]
+    fn callar_estando_activa_tambien_reinicia_el_plazo() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_en_segundo_plano(&motor);
+        m.active = 1;
+        m.tabs[1].sonando.store(true, Ordering::Relaxed);
+        m.tick_suspend(Duration::from_secs(60));
+        m.tabs[1].sonando.store(false, Ordering::Relaxed);
+        m.tick_suspend(Duration::from_secs(60));
+        m.active = 0;
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 0);
     }
 
     #[test]
