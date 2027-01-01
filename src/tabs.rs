@@ -39,8 +39,9 @@ pub struct Tab {
     pub sonando: Arc<AtomicBool>,
     /// Silenciada por el usuario. No se guarda entre arranques.
     pub muted: bool,
-    /// Sonaba a la vista de `tick_suspend` en su última pasada.
-    sonaba: bool,
+    /// `tick_suspend` no podía suspenderla en su última pasada (sonaba o tenía
+    /// una emergente enlazada).
+    retenida: bool,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
     /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
@@ -51,6 +52,9 @@ pub struct Tab {
     pub private: bool,
     /// Pestaña que la abrió como ventana emergente.
     pub opener: Option<u64>,
+    /// Si la página conserva `window.opener` (lo escribe el motor). Solo
+    /// significa algo con `opener`.
+    pub enlazada: Arc<AtomicBool>,
 }
 
 /// Estado del sonido de una pestaña.
@@ -96,12 +100,13 @@ impl Tab {
             cargando: Arc::new(AtomicBool::new(false)),
             sonando: Arc::new(AtomicBool::new(false)),
             muted: false,
-            sonaba: false,
+            retenida: false,
             favicon: None,
             last_active: Instant::now(),
             suspended: false,
             private: false,
             opener: None,
+            enlazada: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -122,6 +127,7 @@ impl Tab {
             sonando: Arc::clone(&self.sonando),
             silenciada: self.muted,
             privada: self.private,
+            enlazada: Arc::clone(&self.enlazada),
             pestana: self.id,
         }
     }
@@ -593,7 +599,7 @@ impl TabManager {
             tab.suspended = false;
             tab.cargando.store(false, Ordering::Relaxed);
             tab.sonando.store(false, Ordering::Relaxed);
-            tab.sonaba = false;
+            tab.retenida = false;
         }
     }
 
@@ -606,22 +612,42 @@ impl TabManager {
         }
     }
 
+    /// Ids de las dos puntas de cada relación `window.opener` viva: suspender la
+    /// abridora o la emergente dejaría a medias un inicio de sesión.
+    fn enlazadas(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for tab in &self.tabs {
+            if tab.live.is_none() || !tab.enlazada.load(Ordering::Relaxed) {
+                continue;
+            }
+            let abridora = tab.opener.and_then(|o| self.index_of(o));
+            if let Some(abridora) = abridora.map(|i| &self.tabs[i])
+                && abridora.live.is_some()
+            {
+                ids.extend([tab.id, abridora.id]);
+            }
+        }
+        ids
+    }
+
     /// Suspende las pestañas inactivas que llevan más de `idle` sin usarse (libera
     /// su RAM preservando estado). La activa nunca se suspende, ni una que esté
-    /// sonando sin silenciar (suspenderla cortaría el audio); para esta, el plazo
-    /// empieza a contar cuando deja de sonar. Devuelve cuántas se suspendieron en
+    /// sonando sin silenciar (suspenderla cortaría el audio), ni las dos puntas de
+    /// una emergente enlazada. Para estas, el plazo empieza a contar cuando dejan
+    /// de estarlo. Devuelve cuántas se suspendieron en
     /// esta llamada.
     pub fn tick_suspend(&mut self, idle: Duration) -> usize {
         let active = self.active;
         let now = Instant::now();
+        let enlazadas = self.enlazadas();
         let mut n = 0;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             // La activa también se sigue: puede callarse y dejar de serlo.
-            if tab.sonido() == Sonido::Sonando {
-                tab.sonaba = true;
+            if tab.sonido() == Sonido::Sonando || enlazadas.contains(&tab.id) {
+                tab.retenida = true;
                 continue;
             }
-            if std::mem::take(&mut tab.sonaba) {
+            if std::mem::take(&mut tab.retenida) {
                 tab.last_active = now;
             }
             if i == active || tab.suspended {
@@ -1387,6 +1413,66 @@ mod tests {
         m.tick_suspend(Duration::from_secs(60));
         m.active = 0;
         assert_eq!(m.tick_suspend(Duration::from_secs(60)), 0);
+    }
+
+    /// Tres pestañas cargadas y sin usar desde hace una hora; la 2 es una
+    /// emergente de la 1 y la activa es la 0.
+    fn con_una_emergente(motor: &MotorFalso) -> TabManager {
+        let mut m = gestor(3);
+        m.tabs[2].opener = Some(m.tabs[1].id);
+        m.load_all(motor, Zona::default(), &Adblock::sin_listas());
+        for tab in &mut m.tabs[1..] {
+            tab.last_active -= Duration::from_secs(3600);
+        }
+        m
+    }
+
+    #[test]
+    fn ni_la_emergente_ni_su_abridora_se_suspenden_solas() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_emergente(&motor);
+        assert_eq!(m.tick_suspend(Duration::ZERO), 0);
+        // Cerrada la emergente, el plazo de la abridora empieza ahora.
+        let plazo = Duration::from_secs(60);
+        m.close(2, &motor, Zona::default(), "", &Adblock::sin_listas());
+        assert_eq!(m.tick_suspend(plazo), 0);
+        m.tabs[1].last_active -= plazo;
+        assert_eq!(m.tick_suspend(plazo), 1);
+    }
+
+    #[test]
+    fn sin_window_opener_o_sin_vista_no_hay_nada_que_proteger() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        // Un enlace target=_blank.
+        let mut m = con_una_emergente(&motor);
+        m.tabs[2].enlazada.store(false, Ordering::Relaxed);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 2);
+        // La emergente se quedó sin vista.
+        let mut m = con_una_emergente(&motor);
+        m.drop_webview(2);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 1);
+        // Se cerró la abridora.
+        let mut m = con_una_emergente(&motor);
+        m.close(1, &motor, Zona::default(), "", &Adblock::sin_listas());
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn a_mano_se_suspende_aunque_tenga_una_emergente() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_emergente(&motor);
+        m.suspend_tab(1);
+        m.suspend_tab(2);
+        assert!(m.tabs[1].suspended && m.tabs[2].suspended);
     }
 
     #[test]

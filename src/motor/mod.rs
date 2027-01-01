@@ -101,6 +101,9 @@ pub struct NuevaVista<'a> {
     /// Si la vista nace silenciada.
     pub silenciada: bool,
     pub privada: bool,
+    /// Solo en una ventana emergente: el motor lo pone a `false` si la página no
+    /// conserva `window.opener` (enlaces `target=_blank`, `noopener`).
+    pub enlazada: Arc<AtomicBool>,
     /// Id de la pestaña, que vuelve en los eventos que la afectan.
     pub pestana: u64,
 }

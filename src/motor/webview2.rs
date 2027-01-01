@@ -352,6 +352,38 @@ fn hook_new_window(
     Ok(())
 }
 
+/// Tras cada carga de una ventana emergente, apunta en `enlazada` si la página
+/// conserva `window.opener`.
+fn hook_enlace(core: &ICoreWebView2, enlazada: Arc<AtomicBool>) -> Result<(), webview2_com::Error> {
+    let fuente = core.clone();
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut bien = BOOL(0);
+        // SAFETY: argumentos vivos durante el evento; `bien` es local.
+        unsafe { args.IsSuccess(&mut bien)? };
+        // Una página de error no dice nada de la relación.
+        if !bien.as_bool() {
+            return Ok(());
+        }
+        let enlazada = Arc::clone(&enlazada);
+        let apunta = ExecuteScriptCompletedHandler::create(Box::new(move |hr, respuesta| {
+            if hr.is_ok() {
+                enlazada.store(respuesta != "false", Ordering::Relaxed);
+            }
+            Ok(())
+        }));
+        // SAFETY: vista viva durante su propio evento.
+        unsafe { fuente.ExecuteScript(w!("window.opener !== null"), &apunta) }?;
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        core.add_NavigationCompleted(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
 /// Registra WindowCloseRequested (`window.close()`). La vista no se cierra aquí,
 /// dentro de su propio evento: se encola para que lo haga la interfaz.
 fn hook_window_close(core: &ICoreWebView2, tab_id: u64) -> Result<(), webview2_com::Error> {
@@ -1040,6 +1072,7 @@ impl MotorWebView2 {
         muted: bool,
         private: bool,
         tab_id: u64,
+        enlazada: Arc<AtomicBool>,
         navigate_to: Option<&str>,
     ) -> Result<VistaWebView2, webview2_com::Error> {
         phase(20); // creando controller (bombeo de mensajes anidado)
@@ -1092,6 +1125,10 @@ impl MotorWebView2 {
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
         let _ = hook_window_close(&core, tab_id);
+        // Sin dirección inicial solo nacen las ventanas emergentes.
+        if navigate_to.is_none() {
+            let _ = hook_enlace(&core, enlazada);
+        }
         let _ = hook_process_failed(&core, tab_id);
         let _ = hook_pagina(&core, tab_id);
         let _ = hook_downloads(&core, private, tab_id, Rc::clone(&self.download_dir));
@@ -1494,6 +1531,7 @@ impl Motor for MotorWebView2 {
             nueva.silenciada,
             nueva.privada,
             nueva.pestana,
+            nueva.enlazada,
             nueva.url,
         )?;
         Ok(Box::new(vista))
