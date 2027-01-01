@@ -14,7 +14,7 @@ use crate::i18n::{self, Texto, t};
 use crate::motor;
 use crate::tabs::TabGroup;
 use crate::ui::dibujo;
-use crate::ui::panel::desplazable;
+use crate::ui::panel::desplazable_con_rueda;
 use crate::ui::theme::{
     AMBAR, ANILLO_PISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA, BRASA_OSCURA, FONDO,
     ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA, PESTANA_ACTIVA_DER, PESTANA_ACTIVA_IZQ,
@@ -145,6 +145,19 @@ struct Lista {
     /// Lista de la ventana estrecha: elegir la activa también la cierra.
     en_pagina: bool,
     llevar_a_la_activa: bool,
+    /// Hay un menú contextual encima: las filas se pintan, pero no responden
+    /// al ratón (un clic fuera de la tarjeta solo cierra el menú).
+    inerte: bool,
+}
+
+impl Lista {
+    fn sentido(&self) -> Sense {
+        if self.inerte {
+            Sense::hover()
+        } else {
+            Sense::click()
+        }
+    }
 }
 
 impl AscuaApp {
@@ -242,10 +255,13 @@ impl AscuaApp {
             plegada,
             en_pagina,
             llevar_a_la_activa: std::mem::take(&mut self.scroll_to_active),
+            inerte: self.hay_contextual(),
         };
         let elementos = agrupar(&lista.filas.iter().map(|f| f.grupo).collect::<Vec<_>>());
 
-        desplazable(ui, zona, ("pestanas", plegada, en_pagina), FONDO, |ui| {
+        // La rueda tampoco: es de la tarjeta.
+        let salt = ("pestanas", plegada, en_pagina);
+        desplazable_con_rueda(ui, zona, salt, FONDO, !lista.inerte, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, HUECO_FILAS);
             for elemento in &elementos {
                 match elemento {
@@ -260,7 +276,7 @@ impl AscuaApp {
                     }
                 }
             }
-            self.draw_new_tab_row(ui, plegada, pending);
+            self.draw_new_tab_row(ui, &lista, pending);
         });
     }
 
@@ -290,7 +306,7 @@ impl AscuaApp {
             _ => 28.0,
         };
         let (cabecera, _) = ui.allocate_exact_size(vec2(ancho, alto), Sense::hover());
-        let resp = ui.interact(cabecera, ui.id().with(("grupo", id)), Sense::click());
+        let resp = ui.interact(cabecera, ui.id().with(("grupo", id)), lista.sentido());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, grupo.name.clone())
         });
@@ -321,7 +337,7 @@ impl AscuaApp {
             } else {
                 dibujo::punta(&pintor, pos2(cabecera.center().x, y), true, claro);
             }
-            if resp.hovered() {
+            if resp.hovered() && !lista.inerte {
                 self.hover_hint = grupo.name.clone();
             }
         } else {
@@ -389,7 +405,7 @@ impl AscuaApp {
     ) {
         let fila = &lista.filas[i];
         let id = ui.id().with(("pestana", i));
-        let resp = ui.interact(rect, id, Sense::click());
+        let resp = ui.interact(rect, id, lista.sentido());
         resp.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
@@ -398,12 +414,12 @@ impl AscuaApp {
                 fila.titulo.clone(),
             )
         });
-        let encima = ui.rect_contains_pointer(rect);
+        let encima = !lista.inerte && ui.rect_contains_pointer(rect);
         // El aspa se registra después que la fila: gana el clic sobre ella.
         let con_aspa = !lista.plegada && (fila.activa || encima);
         let caja_x =
             Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
-        let aspa = con_aspa.then(|| ui.interact(caja_x, id.with("cerrar"), Sense::click()));
+        let aspa = con_aspa.then(|| ui.interact(caja_x, id.with("cerrar"), lista.sentido()));
 
         if self.tab_menu == Some(i) {
             self.ancla_menu = Some(rect);
@@ -476,7 +492,7 @@ impl AscuaApp {
                     TEXT_SOFT,
                 );
             }
-            if resp.hovered() {
+            if resp.hovered() && !lista.inerte {
                 self.hover_hint = fila.titulo.clone();
             }
         } else {
@@ -525,11 +541,12 @@ impl AscuaApp {
             x.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(Texto::CerrarPestana))
             });
-            if x.hovered() {
+            let sobre_aspa = !lista.inerte && x.hovered();
+            if sobre_aspa {
                 pintor.rect_filled(caja_x, 5.0, BOTON_X);
                 self.hover_hint = t(Texto::CerrarPestana).to_owned();
             }
-            let tono = if x.hovered() { INK } else { TEXT_SOFT };
+            let tono = if sobre_aspa { INK } else { TEXT_SOFT };
             dibujo::aspa(&pintor, caja_x.center(), 7.0, tono);
             cerrar = x.clicked();
         }
@@ -564,16 +581,17 @@ impl AscuaApp {
         );
     }
 
-    fn draw_new_tab_row(&mut self, ui: &mut egui::Ui, plegada: bool, pending: &mut Vec<Action>) {
+    fn draw_new_tab_row(&mut self, ui: &mut egui::Ui, lista: &Lista, pending: &mut Vec<Action>) {
+        let plegada = lista.plegada;
         let ancho = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
-        let resp = ui.interact(rect, ui.id().with("nueva"), Sense::click());
+        let resp = ui.interact(rect, ui.id().with("nueva"), lista.sentido());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(Texto::NuevaPestana))
         });
         let pintor = ui.painter();
         let mut color = TEXT_SOFT;
-        if resp.hovered() {
+        if resp.hovered() && !lista.inerte {
             pintor.rect_filled(rect, f32::from(RADIO_FILA), PESTANA_ENCIMA);
             color = INK;
             self.hover_hint = t(Texto::AyudaNuevaPestana).to_owned();
@@ -851,6 +869,103 @@ mod tests {
             ]
         );
         assert_eq!(agrupar(&[]), []);
+    }
+
+    /// Columna de 248×900 sin ventana: 20 pestañas y, si se pide, el menú de la
+    /// primera. Devuelve el ratón a la fila 17, lejos de la tarjeta.
+    struct Banco {
+        ctx: egui::Context,
+        app: AscuaApp,
+        reloj: f64,
+    }
+
+    /// Centro de la fila `n` (la columna deja 4 px arriba).
+    fn centro_de_fila(n: usize) -> egui::Pos2 {
+        let y = 4.0 + n as f32 * (ALTO_FILA + HUECO_FILAS) + ALTO_FILA / 2.0;
+        pos2(100.0, y)
+    }
+
+    impl Banco {
+        fn nuevo(con_menu: bool) -> Self {
+            let ctx = egui::Context::default();
+            crate::ui::theme::load_fonts(&ctx);
+            let mut app = AscuaApp::default();
+            for n in 0..20 {
+                let url = format!("https://sitio{n}.test/");
+                app.tabs
+                    .tabs
+                    .push(crate::tabs::Tab::restored(&url, "Sitio"));
+            }
+            app.tab_menu = con_menu.then_some(0);
+            let mut banco = Self {
+                ctx,
+                app,
+                reloj: 0.0,
+            };
+            // Las fuentes entran en el primer cuadro y el ancla del menú en el
+            // segundo.
+            banco.cuadro(Vec::new());
+            banco.cuadro(Vec::new());
+            banco
+        }
+
+        /// Un cuadro con esos eventos: lo pedido y si alguna fila se resaltó.
+        fn cuadro(&mut self, eventos: Vec<egui::Event>) -> (Vec<Action>, bool) {
+            self.reloj += 0.1;
+            let entrada = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(248.0, 900.0))),
+                time: Some(self.reloj),
+                events: eventos,
+                ..Default::default()
+            };
+            let mut pendientes = Vec::new();
+            let app = &mut self.app;
+            let mut salida = self.ctx.run_ui(entrada, |ui| {
+                app.draw_column(ui, false, false, &mut pendientes);
+            });
+            // No hay quien suba las texturas: se descartan a propósito.
+            salida.textures_delta.clear();
+            let resaltada = salida
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == PESTANA_ENCIMA));
+            (pendientes, resaltada)
+        }
+
+        fn clic(&mut self, en: egui::Pos2) -> Vec<Action> {
+            let boton = |pressed| egui::Event::PointerButton {
+                pos: en,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut pendientes = self
+                .cuadro(vec![egui::Event::PointerMoved(en), boton(true)])
+                .0;
+            pendientes.extend(self.cuadro(vec![boton(false)]).0);
+            pendientes
+        }
+    }
+
+    #[test]
+    fn sin_menu_la_fila_se_resalta_y_responde() {
+        let mut banco = Banco::nuevo(false);
+        let fila = centro_de_fila(17);
+        banco.cuadro(vec![egui::Event::PointerMoved(fila)]);
+        assert!(banco.cuadro(Vec::new()).1);
+        assert!(matches!(banco.clic(fila)[..], [Action::ActivateTab(17)]));
+    }
+
+    #[test]
+    fn con_menu_contextual_las_filas_no_responden_y_el_clic_solo_lo_cierra() {
+        let mut banco = Banco::nuevo(true);
+        let fila = centro_de_fila(17);
+        banco.cuadro(vec![egui::Event::PointerMoved(fila)]);
+        assert!(!banco.cuadro(Vec::new()).1);
+        assert!(banco.app.tab_menu.is_some());
+        // Donde estaría la ✕ de esa fila: tampoco.
+        assert!(banco.clic(pos2(248.0 - MARGEN - 15.0, fila.y)).is_empty());
+        assert!(banco.app.tab_menu.is_none());
     }
 
     #[test]

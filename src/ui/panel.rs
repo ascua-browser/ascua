@@ -156,13 +156,29 @@ pub(crate) fn desplazable(
     fondo: Color32,
     contenido: impl FnOnce(&mut egui::Ui),
 ) {
+    desplazable_con_rueda(ui, zona, salt, fondo, true, contenido);
+}
+
+/// `desplazable` que, con `rueda` a falso, se queda donde está.
+pub(crate) fn desplazable_con_rueda(
+    ui: &mut egui::Ui,
+    zona: Rect,
+    salt: impl egui::AsIdSalt,
+    fondo: Color32,
+    rueda: bool,
+    contenido: impl FnOnce(&mut egui::Ui),
+) {
     let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(zona));
     hijo.set_clip_rect(zona.expand2(vec2(1.0, 0.0)).intersect(ui.clip_rect()));
     let salida = egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+        .scroll_source(if rueda {
+            egui::scroll_area::ScrollSource::MOUSE_WHEEL
+        } else {
+            egui::scroll_area::ScrollSource::NONE
+        })
         .show(&mut hijo, contenido);
 
     let sobra = salida.content_size.y - salida.inner_rect.height();
