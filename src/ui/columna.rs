@@ -74,6 +74,11 @@ pub(crate) fn agrupar(grupos: &[Option<u32>]) -> Vec<Elemento> {
     lista
 }
 
+/// Si un grupo plegado tiene que avisar: alguna de sus pestañas se oye.
+fn grupo_suena(mut sonidos: impl Iterator<Item = Sonido>) -> bool {
+    sonidos.any(|s| s == Sonido::Sonando)
+}
+
 /// Inicial y color con los que se pinta un sitio sin favicon.
 pub(crate) fn inicial_de_sitio(host: &str, titulo: &str) -> (char, [u8; 3]) {
     let base = if host.is_empty() { titulo } else { host };
@@ -494,8 +499,12 @@ impl AscuaApp {
             ui.add_space(2.0);
         }
 
+        // Plegado no se ven sus filas: el aviso va en la cabecera.
+        let suena = grupo.collapsed && grupo_suena(tabs.iter().map(|&i| lista.filas[i].sonido));
         let alto = match (lista.plegada, grupo.collapsed) {
             (true, false) => 20.0,
+            // La marca va debajo de la cuenta.
+            (true, true) if suena => 42.0,
             _ => 28.0,
         };
         let (cabecera, _) = ui.allocate_exact_size(vec2(ancho, alto), Sense::hover());
@@ -513,7 +522,11 @@ impl AscuaApp {
             self.ancla_menu = Some(cabecera);
         }
         let pintor = ui.painter().clone();
-        let y = cabecera.center().y;
+        let y = if lista.plegada && suena {
+            cabecera.top() + 14.0
+        } else {
+            cabecera.center().y
+        };
         let cuenta = tabs.len().to_string();
         let pastilla = |centro_x: f32| {
             let texto = dibujo::linea(&pintor, &cuenta, peso_medio(), 10.5, claro, 40.0);
@@ -527,6 +540,10 @@ impl AscuaApp {
         if lista.plegada {
             if grupo.collapsed {
                 pastilla(cabecera.center().x);
+                if suena {
+                    let centro = pos2(cabecera.center().x, cabecera.top() + 31.0);
+                    dibujo::altavoz(&pintor, centro, false, AMBAR, 0.85);
+                }
             } else {
                 dibujo::punta(&pintor, pos2(cabecera.center().x, y), true, claro);
             }
@@ -542,9 +559,13 @@ impl AscuaApp {
                 peso_negrita(),
                 11.5,
                 claro,
-                cabecera.width() - 64.0,
+                cabecera.width() - if suena { 84.0 } else { 64.0 },
             );
             dibujo::a_la_izquierda(&pintor, x + 19.0, y, nombre, claro);
+            if suena {
+                let centro = pos2(cabecera.right() - 43.0, y);
+                dibujo::altavoz(&pintor, centro, false, AMBAR, 0.9);
+            }
             pastilla(cabecera.right() - 19.0);
         }
 
@@ -1228,6 +1249,14 @@ mod tests {
         let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
         let marca = pos2(MARGEN + ancho - 10.0, 4.0 + 10.0);
         assert!(matches!(banco.clic(marca)[..], [Action::ToggleMute(0)]));
+    }
+
+    #[test]
+    fn un_grupo_avisa_solo_si_alguna_se_oye() {
+        use Sonido::{Ninguno, Silenciada, Sonando};
+        assert!(grupo_suena([Ninguno, Sonando].into_iter()));
+        assert!(!grupo_suena([Ninguno, Silenciada].into_iter()));
+        assert!(!grupo_suena(std::iter::empty()));
     }
 
     #[test]
