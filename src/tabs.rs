@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::adblock::Adblock;
 use crate::i18n::{self, Idioma, Texto};
 use crate::motor::{self, FaviconSlot, Motor, NuevaVista, TipoMotor, Vista, Zona};
+use crate::storage::SessionTab;
 use eframe::egui;
 
 /// Contador global de ids de tab (empieza en 1; 0 queda libre como "sin opener").
@@ -25,6 +26,8 @@ pub struct Tab {
     pub motor: TipoMotor,
     /// Grupo al que pertenece la tab (id), o None si está suelta.
     pub group: Option<u32>,
+    /// Fijada arriba de la columna. Nunca es privada ni pertenece a un grupo.
+    pub pinned: bool,
     /// Requests bloqueados por el adblock en esta tab (lo escribe el handler
     /// de red, lo lee la UI para el badge).
     pub blocked: Arc<AtomicU32>,
@@ -73,6 +76,7 @@ impl Tab {
             live: None,
             motor: TipoMotor::default(),
             group: None,
+            pinned: false,
             blocked: Arc::new(AtomicU32::new(0)),
             favicon_png: Arc::new(Mutex::new(None)),
             cargando: Arc::new(AtomicBool::new(false)),
@@ -101,6 +105,11 @@ impl Tab {
             privada: self.private,
             pestana: self.id,
         }
+    }
+
+    /// Las privadas no se fijan: fijar es guardar.
+    pub fn fijable(&self) -> bool {
+        !self.private
     }
 
     /// Título que se muestra. El de las páginas internas sale de su dirección,
@@ -253,7 +262,9 @@ impl TabManager {
             color,
             collapsed: false,
         });
-        if let Some(tab) = self.tabs.get_mut(idx) {
+        if let Some(tab) = self.tabs.get_mut(idx)
+            && !tab.pinned
+        {
             tab.group = Some(id);
         }
         self.gc_groups();
@@ -263,7 +274,8 @@ impl TabManager {
 
     /// Mete la tab `idx` en el grupo `group_id` y borra el que deje vacío.
     pub fn assign_group(&mut self, idx: usize, group_id: u32) {
-        if idx >= self.tabs.len() || self.tabs[idx].group == Some(group_id) {
+        let fuera = |t: &Tab| t.pinned || t.group == Some(group_id);
+        if self.tabs.get(idx).is_none_or(fuera) {
             return;
         }
         // Entra al final del grupo: es el grupo el que se queda en su sitio.
@@ -288,6 +300,31 @@ impl TabManager {
         self.compactar();
     }
 
+    // ---- Fijadas ----
+
+    /// Cuántas pestañas fijadas hay: van siempre las primeras del `Vec`.
+    pub fn fijadas(&self) -> usize {
+        self.tabs.iter().filter(|t| t.pinned).count()
+    }
+
+    /// Fija la tab `idx` (sale de su grupo y pasa al final de las fijadas) o la
+    /// suelta (queda la primera de las demás). Las privadas no se fijan.
+    pub fn alternar_fijada(&mut self, idx: usize) {
+        if !self.tabs.get(idx).is_some_and(Tab::fijable) {
+            return;
+        }
+        let activa = self.tabs.get(self.active).map(|t| t.id);
+        let mut tab = self.tabs.remove(idx);
+        tab.pinned = !tab.pinned;
+        tab.group = None;
+        // En los dos casos, la frontera entre las fijadas y el resto.
+        let destino = self.fijadas();
+        self.tabs.insert(destino, tab);
+        self.seguir(activa);
+        self.gc_groups();
+        self.compactar();
+    }
+
     pub fn toggle_group(&mut self, group_id: u32) {
         if let Some(g) = self.group_mut(group_id) {
             g.collapsed = !g.collapsed;
@@ -304,8 +341,9 @@ impl TabManager {
         self.groups.retain(|g| g.id != group_id);
     }
 
-    /// Junta las pestañas de cada grupo donde está la primera. Así el orden del
-    /// `Vec` es el que se ve en la columna, y también el del teclado.
+    /// Pone delante las fijadas y junta las pestañas de cada grupo donde está la
+    /// primera. Así el orden del `Vec` es el que se ve en la columna, y también
+    /// el del teclado.
     pub fn compactar(&mut self) {
         let activa = self.tabs.get(self.active).map(|t| t.id);
         let mut primeras: Vec<u32> = Vec::new();
@@ -327,7 +365,7 @@ impl TabManager {
         }
         let posicion = |id| claves.iter().find(|c| c.0 == id).map_or(0, |c| c.1);
         // Estable: dentro de cada grupo se respeta el orden que había.
-        self.tabs.sort_by_key(|t| posicion(t.id));
+        self.tabs.sort_by_key(|t| (!t.pinned, posicion(t.id)));
         self.seguir(activa);
     }
 
@@ -669,13 +707,13 @@ impl TabManager {
         outcome
     }
 
-    /// Snapshot (url, título, group_id) por tab, para persistir sesión. Excluye
-    /// las pestañas de incógnito (no deben sobrevivir a un reinicio).
-    pub fn snapshot(&self) -> Vec<(String, String, Option<u32>)> {
+    /// Snapshot (url, título, group_id, fijada) por tab, para persistir sesión.
+    /// Excluye las pestañas de incógnito (no deben sobrevivir a un reinicio).
+    pub fn snapshot(&self) -> Vec<SessionTab> {
         self.tabs
             .iter()
             .filter(|t| !t.private)
-            .map(|t| (t.url.clone(), t.title.clone(), t.group))
+            .map(|t| (t.url.clone(), t.title.clone(), t.group, t.pinned))
             .collect()
     }
 
@@ -928,6 +966,77 @@ mod tests {
         assert_eq!(nombres, ["Grupo 2", "Grupo 1"]);
     }
 
+    fn urls(m: &TabManager) -> Vec<&str> {
+        m.tabs.iter().map(|t| t.url.as_str()).collect()
+    }
+
+    #[test]
+    fn las_fijadas_van_delante_y_el_teclado_sigue_ese_orden() {
+        let mut m = gestor(4);
+        let g = m.create_group_in(1, Idioma::Es);
+        m.active = 0;
+        let activa = m.tabs[0].id;
+        m.alternar_fijada(3);
+        m.alternar_fijada(3);
+        // La última en fijarse va al final de las fijadas.
+        assert_eq!(
+            urls(&m),
+            [
+                "https://3.com",
+                "https://2.com",
+                "https://0.com",
+                "https://1.com"
+            ]
+        );
+        assert_eq!(m.fijadas(), 2);
+        assert_eq!(m.tabs[m.active].id, activa);
+        assert_eq!(m.en_posicion(0), Some(0));
+        assert_eq!(m.vecina(true), Some(3));
+        assert_eq!(m.vecina(false), Some(1));
+        // Un grupo plegado no afecta a las fijadas.
+        m.toggle_group(g);
+        assert_eq!(m.en_posicion(1), Some(1));
+        // Al soltarla queda la primera de las no fijadas.
+        m.alternar_fijada(0);
+        assert_eq!(
+            urls(&m),
+            [
+                "https://2.com",
+                "https://3.com",
+                "https://0.com",
+                "https://1.com"
+            ]
+        );
+        assert_eq!(m.fijadas(), 1);
+    }
+
+    #[test]
+    fn fijar_saca_del_grupo_y_no_deja_volver_a_entrar() {
+        let mut m = gestor(3);
+        let g = m.create_group(1);
+        m.assign_group(2, g);
+        m.alternar_fijada(2);
+        assert_eq!(grupos_de_tabs(&m), [None, None, Some(g)]);
+        assert!(m.tabs[0].pinned);
+        m.assign_group(0, g);
+        m.create_group(0);
+        assert_eq!(m.tabs[0].group, None);
+        assert_eq!(ids_de_grupos(&m), [g]);
+        // Fijar la única de un grupo lo borra.
+        m.alternar_fijada(2);
+        assert!(m.groups.is_empty());
+    }
+
+    #[test]
+    fn una_privada_no_se_fija() {
+        let mut m = gestor(2);
+        m.tabs[1].private = true;
+        m.alternar_fijada(1);
+        m.alternar_fijada(9);
+        assert!(!m.tabs[1].pinned);
+        assert_eq!(m.fijadas(), 0);
+    }
+
     #[test]
     fn instantanea_excluye_las_pestanas_de_incognito() {
         let mut m = gestor(3);
@@ -936,8 +1045,8 @@ mod tests {
         assert_eq!(
             m.snapshot(),
             [
-                ("https://0.com".to_owned(), "T0".to_owned(), None),
-                ("https://2.com".to_owned(), "T2".to_owned(), Some(g)),
+                ("https://0.com".to_owned(), "T0".to_owned(), None, false),
+                ("https://2.com".to_owned(), "T2".to_owned(), Some(g), false),
             ]
         );
     }

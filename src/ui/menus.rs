@@ -11,9 +11,9 @@ use crate::tabs::{self, TabGroup};
 use crate::ui::dibujo;
 use crate::ui::panel::{boton, fila_clicable};
 use crate::ui::theme::{
-    BRASA, FONDO, ICON_ADD, ICON_CLOSE, ICON_EDIT, ICON_MOVE, ICON_PLAY, ICON_REMOVE, ICON_SLEEP,
-    ICON_UNDO, INK, LINEA_PANEL, PALETA_BORDE, PALETA_FONDO, PESTANA_ENCIMA, TEXT_PRIVATE,
-    TEXT_SOFT, URL_BORDE, URL_FONDO, field_outline, peso_negrita,
+    BRASA, FONDO, ICON_ADD, ICON_CLOSE, ICON_EDIT, ICON_MOVE, ICON_PIN, ICON_PLAY, ICON_REMOVE,
+    ICON_SLEEP, ICON_UNDO, INK, LINEA_PANEL, PALETA_BORDE, PALETA_FONDO, PESTANA_ENCIMA,
+    TEXT_PRIVATE, TEXT_SOFT, URL_BORDE, URL_FONDO, field_outline, peso_negrita,
 };
 
 const ALTO_SUGERENCIA: f32 = 30.0;
@@ -47,6 +47,7 @@ pub(crate) enum OrdenMenu {
     Mover(u32),
     NuevoGrupo,
     Sacar,
+    Fijar,
     Cerrar,
     Renombrar,
     Plegar,
@@ -76,13 +77,23 @@ impl Entrada {
     }
 }
 
-/// Menú de una pestaña. `suspendida` es `None` si no se puede suspender ni
-/// reanudar (la activa, o una sin cargar).
-pub(crate) fn entradas_pestana(
-    suspendida: Option<bool>,
-    grupo: Option<u32>,
-    grupos: &[TabGroup],
-) -> Vec<Entrada> {
+/// De una pestaña, lo que decide qué ofrece su menú.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EstadoPestana {
+    /// `None` si no se puede suspender ni reanudar (la activa, o una sin cargar).
+    pub(crate) suspendida: Option<bool>,
+    pub(crate) grupo: Option<u32>,
+    /// `None` si no se puede fijar (privada).
+    pub(crate) fijada: Option<bool>,
+}
+
+/// Menú de una pestaña.
+pub(crate) fn entradas_pestana(pestana: EstadoPestana, grupos: &[TabGroup]) -> Vec<Entrada> {
+    let EstadoPestana {
+        suspendida,
+        grupo,
+        fijada,
+    } = pestana;
     let mut lista = Vec::new();
     if let Some(suspendida) = suspendida {
         lista.push(if suspendida {
@@ -90,20 +101,33 @@ pub(crate) fn entradas_pestana(
         } else {
             Entrada::Accion(OrdenMenu::Suspender, Texto::Suspender)
         });
+    }
+    if let Some(fijada) = fijada {
+        let texto = if fijada {
+            Texto::DesfijarPestana
+        } else {
+            Texto::FijarPestana
+        };
+        lista.push(Entrada::Accion(OrdenMenu::Fijar, texto));
+    }
+    if !lista.is_empty() {
         lista.push(Entrada::Separador);
     }
-    lista.push(Entrada::Rotulo(Texto::MoverAGrupo));
-    lista.extend(
-        grupos
-            .iter()
-            .filter(|g| Some(g.id) != grupo)
-            .map(|g| Entrada::Grupo(g.id, g.name.clone(), g.color)),
-    );
-    lista.push(Entrada::Accion(OrdenMenu::NuevoGrupo, Texto::NuevoGrupo));
-    if grupo.is_some() {
-        lista.push(Entrada::Accion(OrdenMenu::Sacar, Texto::QuitarDelGrupo));
+    // Una fijada no va en grupos.
+    if fijada != Some(true) {
+        lista.push(Entrada::Rotulo(Texto::MoverAGrupo));
+        lista.extend(
+            grupos
+                .iter()
+                .filter(|g| Some(g.id) != grupo)
+                .map(|g| Entrada::Grupo(g.id, g.name.clone(), g.color)),
+        );
+        lista.push(Entrada::Accion(OrdenMenu::NuevoGrupo, Texto::NuevoGrupo));
+        if grupo.is_some() {
+            lista.push(Entrada::Accion(OrdenMenu::Sacar, Texto::QuitarDelGrupo));
+        }
+        lista.push(Entrada::Separador);
     }
-    lista.push(Entrada::Separador);
     lista.push(Entrada::Accion(OrdenMenu::Cerrar, Texto::CerrarPestana));
     lista
 }
@@ -156,7 +180,12 @@ impl AscuaApp {
         } else if let Some(idx) = self.tab_menu {
             self.tabs.tabs.get(idx).map(|tab| {
                 let puede = idx != self.tabs.active && tab.live.is_some();
-                entradas_pestana(puede.then_some(tab.suspended), tab.group, &self.tabs.groups)
+                let estado = EstadoPestana {
+                    suspendida: puede.then_some(tab.suspended),
+                    grupo: tab.group,
+                    fijada: tab.fijable().then_some(tab.pinned),
+                };
+                entradas_pestana(estado, &self.tabs.groups)
             })
         } else {
             self.group_menu
@@ -345,6 +374,7 @@ impl AscuaApp {
                 OrdenMenu::Mover(grupo) => Some(Action::AddToGroup(idx, grupo)),
                 OrdenMenu::NuevoGrupo => Some(Action::NewGroup(idx)),
                 OrdenMenu::Sacar => Some(Action::UngroupTab(idx)),
+                OrdenMenu::Fijar => Some(Action::TogglePin(idx)),
                 OrdenMenu::Cerrar => Some(Action::CloseTab(idx)),
                 OrdenMenu::Renombrar | OrdenMenu::Plegar | OrdenMenu::Deshacer => None,
             });
@@ -567,6 +597,7 @@ fn icono_de(orden: OrdenMenu) -> char {
         OrdenMenu::Mover(_) | OrdenMenu::Plegar => ICON_MOVE,
         OrdenMenu::NuevoGrupo => ICON_ADD,
         OrdenMenu::Sacar => ICON_REMOVE,
+        OrdenMenu::Fijar => ICON_PIN,
         OrdenMenu::Cerrar => ICON_CLOSE,
         OrdenMenu::Renombrar => ICON_EDIT,
         OrdenMenu::Deshacer => ICON_UNDO,
@@ -608,6 +639,14 @@ fn linea(ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
+    fn estado(suspendida: Option<bool>, grupo: Option<u32>, fijada: bool) -> EstadoPestana {
+        EstadoPestana {
+            suspendida,
+            grupo,
+            fijada: Some(fijada),
+        }
+    }
+
     fn grupo(id: u32, plegado: bool) -> TabGroup {
         TabGroup {
             id,
@@ -630,20 +669,33 @@ mod tests {
 
     #[test]
     fn el_menu_de_pestana_solo_ofrece_lo_que_se_puede_hacer() {
-        use OrdenMenu::{Cerrar, Mover, NuevoGrupo, Reanudar, Sacar, Suspender};
+        use OrdenMenu::{Cerrar, Fijar, Mover, NuevoGrupo, Reanudar, Sacar, Suspender};
         let grupos = [grupo(1, false), grupo(2, false)];
         // La activa: ni suspender ni reanudar, y sin grupo no hay de dónde sacarla.
         assert_eq!(
-            ordenes(&entradas_pestana(None, None, &grupos)),
-            [Mover(1), Mover(2), NuevoGrupo, Cerrar]
+            ordenes(&entradas_pestana(estado(None, None, false), &grupos)),
+            [Fijar, Mover(1), Mover(2), NuevoGrupo, Cerrar]
         );
         assert_eq!(
-            ordenes(&entradas_pestana(Some(false), Some(1), &grupos)),
-            [Suspender, Mover(2), NuevoGrupo, Sacar, Cerrar]
+            ordenes(&entradas_pestana(
+                estado(Some(false), Some(1), false),
+                &grupos
+            )),
+            [Suspender, Fijar, Mover(2), NuevoGrupo, Sacar, Cerrar]
         );
         assert_eq!(
-            ordenes(&entradas_pestana(Some(true), None, &[])),
-            [Reanudar, NuevoGrupo, Cerrar]
+            ordenes(&entradas_pestana(estado(Some(true), None, false), &[])),
+            [Reanudar, Fijar, NuevoGrupo, Cerrar]
+        );
+        // Fijada: sin grupos. Privada: sin fijar.
+        assert_eq!(
+            ordenes(&entradas_pestana(estado(None, None, true), &grupos)),
+            [Fijar, Cerrar]
+        );
+        let privada = EstadoPestana::default();
+        assert_eq!(
+            ordenes(&entradas_pestana(privada, &[])),
+            [NuevoGrupo, Cerrar]
         );
     }
 

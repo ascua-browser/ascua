@@ -17,7 +17,7 @@ use crate::ui::columna::pintar_sitio;
 use crate::ui::dibujo;
 use crate::ui::theme::{
     AMBAR, BRASA, ICON_ADD, ICON_BACK, ICON_CLOSE, ICON_COLUMN, ICON_COMMANDS, ICON_DOWNLOAD,
-    ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_REFRESH, ICON_SEARCH,
+    ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_PIN, ICON_REFRESH, ICON_SEARCH,
     ICON_SETTINGS, ICON_SHIELD, ICON_STAR, INK, PALETA_BORDE, PALETA_FONDO, SURFACE_FIELD,
     TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
 };
@@ -73,6 +73,8 @@ pub(crate) enum Orden {
     NuevaPestana,
     NuevaPrivada,
     CerrarPestana,
+    /// Fijar o desfijar la pestaña activa.
+    AlternarFijada,
     Recargar,
     Atras,
     Adelante,
@@ -128,6 +130,7 @@ const COMANDOS: &[(Orden, Texto, &str, bool)] = &[
         false,
     ),
     (Orden::CerrarPestana, Texto::CerrarPestana, "Ctrl+W", false),
+    (Orden::AlternarFijada, Texto::FijarPestana, "", false),
     (Orden::Recargar, Texto::Recargar, "Ctrl+R", false),
     (Orden::Atras, Texto::Atras, "Alt+←", false),
     (Orden::Adelante, Texto::Adelante, "Alt+→", false),
@@ -230,13 +233,20 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
         .get(fuentes.activa)
         .map_or("", |t| t.url.as_str());
     let en_web = url_activa.starts_with("http");
+    let activa = fuentes.tabs.get(fuentes.activa);
 
     let comandos = COMANDOS
         .iter()
         .filter(|(.., solo_web)| en_web || !solo_web)
         .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
+        .filter(|(orden, ..)| *orden != Orden::AlternarFijada || activa.is_none_or(Tab::fijable))
         .filter_map(|(orden, etiqueta, atajo, _)| {
-            let etiqueta = i18n::en_idioma(fuentes.idioma, *etiqueta);
+            // Los que alternan se llaman según lo que vayan a hacer.
+            let texto = match orden {
+                Orden::AlternarFijada if activa.is_some_and(|t| t.pinned) => Texto::DesfijarPestana,
+                _ => *etiqueta,
+            };
+            let etiqueta = i18n::en_idioma(fuentes.idioma, texto);
             let puntos = puntos_comando(consulta, etiqueta)?;
             let detalle = match orden {
                 Orden::AlternarBloqueo => adblock::host_of(url_activa).unwrap_or("").to_owned(),
@@ -426,6 +436,7 @@ impl AscuaApp {
             Orden::NuevaPestana => pending.push(Action::NewTab),
             Orden::NuevaPrivada => pending.push(Action::NewPrivateTab),
             Orden::CerrarPestana => pending.push(Action::CloseTab(self.tabs.active)),
+            Orden::AlternarFijada => pending.push(Action::TogglePin(self.tabs.active)),
             Orden::Recargar => pending.push(Action::Reload),
             Orden::Atras => pending.push(Action::Back),
             Orden::Adelante => pending.push(Action::Forward),
@@ -703,6 +714,7 @@ fn icono_de(fila: &Fila) -> char {
         (Orden::NuevaPestana, _) => ICON_ADD,
         (Orden::NuevaPrivada, _) => ICON_ADD,
         (Orden::CerrarPestana, _) => ICON_CLOSE,
+        (Orden::AlternarFijada, _) => ICON_PIN,
         (Orden::Recargar | Orden::Actualizar, _) => ICON_REFRESH,
         (Orden::Atras, _) => ICON_BACK,
         (Orden::Adelante, _) => ICON_FORWARD,
@@ -933,6 +945,23 @@ mod tests {
                 [Orden::ActivarPestana(0), Orden::ActivarPestana(2)]
             );
         }
+    }
+
+    #[test]
+    fn la_orden_de_fijar_dice_lo_que_hara_y_no_sale_en_privadas() {
+        let mut tabs = pestanas();
+        let etiqueta = |tabs: &[Tab]| {
+            filas("", tabs, None)
+                .into_iter()
+                .find(|f| f.orden == Orden::AlternarFijada)
+                .map(|f| f.etiqueta)
+        };
+        assert_eq!(etiqueta(&tabs).as_deref(), Some("Fijar pestaña"));
+        tabs[0].pinned = true;
+        assert_eq!(etiqueta(&tabs).as_deref(), Some("Desfijar pestaña"));
+        tabs[0].pinned = false;
+        tabs[0].private = true;
+        assert_eq!(etiqueta(&tabs), None);
     }
 
     #[test]

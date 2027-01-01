@@ -16,10 +16,11 @@ use crate::tabs::TabGroup;
 use crate::ui::dibujo;
 use crate::ui::panel::desplazable_con_rueda;
 use crate::ui::theme::{
-    AMBAR, ANILLO_PISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA, BRASA_OSCURA, FONDO,
-    ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA, PESTANA_ACTIVA_DER, PESTANA_ACTIVA_IZQ,
-    PESTANA_ENCIMA, PIE, PIE_ACTIVO, TEXT_DORMANT, TEXT_PRIVATE, TEXT_SOFT, TEXTO_PESTANA,
-    TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA, mezcla, peso_medio, peso_negrita,
+    AMBAR, ANILLO_PISTA, BOTON_X, BRAND_CARBON, BRAND_HOT, BRASA, BRASA_CLARA, BRASA_OSCURA,
+    FIJADA, FIJADA_ACTIVA, FONDO, ICON_DOWNLOAD, ICON_HISTORY, ICON_MENU, INK, LINEA,
+    LINEA_FIJADAS, PESTANA_ACTIVA_DER, PESTANA_ACTIVA_IZQ, PESTANA_ENCIMA, PIE, PIE_ACTIVO,
+    TEXT_DORMANT, TEXT_PRIVATE, TEXT_SOFT, TEXTO_PESTANA, TEXTO_PIE, TINTE_GRUPO, TINTE_PRIVADA,
+    mezcla, peso_medio, peso_negrita,
 };
 use crate::util::short_host;
 
@@ -30,6 +31,8 @@ const HUECO_FILAS: f32 = 2.0;
 const MARGEN: f32 = 8.0;
 const MARGEN_PLEGADA: f32 = 7.0;
 const LADO_ICONO: f32 = 16.0;
+const COLUMNAS_FIJADAS: usize = 4;
+const ALTO_FIJADA_PLEGADA: f32 = 30.0;
 /// Colores de la inicial de los sitios sin favicon.
 const COLORES_SITIO: [[u8; 3]; 8] = [
     [0xd9, 0xd0, 0xc4],
@@ -125,11 +128,38 @@ pub(crate) fn pintar_sitio(
     );
 }
 
+/// La «z» de una dormida cuando solo se ve su icono.
+fn marca_dormida(pintor: &egui::Painter, rect: Rect) {
+    pintor.text(
+        pos2(rect.right() - 8.0, rect.top() + 8.0),
+        egui::Align2::CENTER_CENTER,
+        "z",
+        egui::FontId::proportional(9.0),
+        TEXT_SOFT,
+    );
+}
+
+/// Línea de carga en el borde inferior, con un vaivén lento desde `desde`.
+fn linea_de_carga(ui: &egui::Ui, rect: Rect, desde: f32, ancho: f32) {
+    let recorrido = (rect.right() - 9.0 - desde - ancho).clamp(0.0, 40.0);
+    let fase = (ui.input(|i| i.time) / 1.8).fract() as f32;
+    let avance = 0.5 - 0.5 * (fase * std::f32::consts::TAU).cos();
+    let linea = Rect::from_min_size(
+        pos2(desde + recorrido * avance, rect.bottom() - 3.0),
+        vec2(ancho, 2.0),
+    );
+    dibujo::linea_incandescente(ui.painter(), linea, BRASA, BRASA_CLARA);
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
 /// Datos de una pestaña, copiados para no tener `self.tabs` prestado al pintar.
 struct Fila {
     titulo: String,
     host: String,
     grupo: Option<u32>,
+    fijada: bool,
     favicon: Option<egui::TextureHandle>,
     interna: bool,
     activa: bool,
@@ -241,6 +271,7 @@ impl AscuaApp {
                             short_host(&t.url)
                         },
                         grupo: t.group,
+                        fijada: t.pinned,
                         favicon: t.favicon.clone(),
                         interna,
                         activa: i == activa,
@@ -257,7 +288,17 @@ impl AscuaApp {
             llevar_a_la_activa: std::mem::take(&mut self.scroll_to_active),
             inerte: self.hay_contextual(),
         };
-        let elementos = agrupar(&lista.filas.iter().map(|f| f.grupo).collect::<Vec<_>>());
+        // Las fijadas son las primeras y van aparte, arriba de la lista.
+        let fijadas = lista.filas.iter().take_while(|f| f.fijada).count();
+        let zona = self.draw_pinned(ui, zona, &lista, fijadas, pending);
+        let grupos: Vec<_> = lista.filas.iter().skip(fijadas).map(|f| f.grupo).collect();
+        let mut elementos = agrupar(&grupos);
+        for elemento in &mut elementos {
+            match elemento {
+                Elemento::Suelta(i) => *i += fijadas,
+                Elemento::Grupo(_, tabs) => tabs.iter_mut().for_each(|i| *i += fijadas),
+            }
+        }
 
         // La rueda tampoco: es de la tarjeta.
         let salt = ("pestanas", plegada, en_pagina);
@@ -278,6 +319,110 @@ impl AscuaApp {
             }
             self.draw_new_tab_row(ui, &lista, pending);
         });
+    }
+
+    /// Cuadrícula de fijadas (una columna si está plegada) con su separador.
+    /// Devuelve lo que queda de `zona` para la lista.
+    fn draw_pinned(
+        &mut self,
+        ui: &mut egui::Ui,
+        zona: Rect,
+        lista: &Lista,
+        cuantas: usize,
+        pending: &mut Vec<Action>,
+    ) -> Rect {
+        if cuantas == 0 {
+            return zona;
+        }
+        let (columnas, alto, hueco) = if lista.plegada {
+            (1, ALTO_FIJADA_PLEGADA, 3.0)
+        } else {
+            (COLUMNAS_FIJADAS, ALTO_FILA, 4.0)
+        };
+        let filas = cuantas.div_ceil(columnas);
+        let natural = filas as f32 * (alto + hueco) - hueco;
+        // Con muchas, se desplazan ellas: la lista conserva media columna.
+        let visible = natural.min((zona.height() / 2.0).max(alto));
+        let caja = Rect::from_min_size(zona.min, vec2(zona.width(), visible));
+        let salt = ("fijadas", lista.plegada, lista.en_pagina);
+        desplazable_con_rueda(ui, caja, salt, FONDO, !lista.inerte, |ui| {
+            let ancho = ui.available_width();
+            let (area, _) = ui.allocate_exact_size(vec2(ancho, natural), Sense::hover());
+            let lado = (ancho - (columnas - 1) as f32 * hueco) / columnas as f32;
+            for i in 0..cuantas {
+                let (columna, fila) = ((i % columnas) as f32, (i / columnas) as f32);
+                let esquina = area.min + vec2(columna * (lado + hueco), fila * (alto + hueco));
+                let rect = Rect::from_min_size(esquina, vec2(lado, alto));
+                self.draw_pin(ui, rect, lista, i, pending);
+            }
+        });
+        let linea = caja.bottom() + 8.0;
+        ui.painter()
+            .hline(zona.x_range(), linea, Stroke::new(1.0, LINEA_FIJADAS));
+        zona.with_min_y((linea + 7.0).min(zona.bottom()))
+    }
+
+    /// Una fijada: solo su icono; el título sale en la barra al pasar.
+    fn draw_pin(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        lista: &Lista,
+        i: usize,
+        pending: &mut Vec<Action>,
+    ) {
+        let fila = &lista.filas[i];
+        let resp = ui.interact(rect, ui.id().with(("fijada", i)), lista.sentido());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                true,
+                fila.activa,
+                fila.titulo.clone(),
+            )
+        });
+        if self.tab_menu == Some(i) {
+            self.ancla_menu = Some(rect);
+        }
+        if fila.activa && lista.llevar_a_la_activa {
+            ui.scroll_to_rect(rect, None);
+        }
+        let pintor = ui.painter().clone();
+        let radio = CornerRadius::same(RADIO_FILA);
+        if fila.activa {
+            dibujo::degradado(
+                &pintor,
+                rect,
+                radio,
+                FIJADA_ACTIVA,
+                PESTANA_ACTIVA_DER,
+                true,
+            );
+            let filo = Rect::from_min_max(
+                pos2(rect.left() + 5.0, rect.bottom() - 2.0),
+                pos2(rect.right() - 5.0, rect.bottom()),
+            );
+            pintor.rect_filled(filo, 1.0, BRASA);
+        } else {
+            let encima = !lista.inerte && resp.hovered();
+            let fondo = if encima { PESTANA_ENCIMA } else { FIJADA };
+            pintor.rect_filled(rect, radio, fondo);
+        }
+        self.draw_site_icon(ui, rect.center(), fila);
+        if lista.plegada && fila.dormida {
+            marca_dormida(&pintor, rect);
+        }
+        if fila.cargando {
+            linea_de_carga(ui, rect, rect.center().x - 10.0, 20.0);
+        }
+        if resp.hovered() && !lista.inerte {
+            self.hover_hint = fila.titulo.clone();
+        }
+        if resp.clicked() && (!fila.activa || lista.en_pagina) {
+            pending.push(Action::ActivateTab(i));
+        } else if resp.secondary_clicked() {
+            pending.push(Action::OpenTabMenu(i));
+        }
     }
 
     fn draw_group(
@@ -484,13 +629,7 @@ impl AscuaApp {
 
         if lista.plegada {
             if fila.dormida {
-                pintor.text(
-                    pos2(rect.right() - 8.0, rect.top() + 8.0),
-                    egui::Align2::CENTER_CENTER,
-                    "z",
-                    egui::FontId::proportional(9.0),
-                    TEXT_SOFT,
-                );
+                marca_dormida(&pintor, rect);
             }
             if resp.hovered() && !lista.inerte {
                 self.hover_hint = fila.titulo.clone();
@@ -522,18 +661,7 @@ impl AscuaApp {
             } else {
                 (rect.left() + 35.0 + sangria, 104.0)
             };
-            // Vaivén lento dentro del hueco del título.
-            let recorrido = (rect.right() - 9.0 - desde - ancho).clamp(0.0, 40.0);
-            let fase = (ui.input(|i| i.time) / 1.8).fract() as f32;
-            let avance = 0.5 - 0.5 * (fase * std::f32::consts::TAU).cos();
-            let linea = Rect::from_min_size(
-                pos2(desde + recorrido * avance, rect.bottom() - 3.0),
-                vec2(ancho, 2.0),
-            );
-            dibujo::linea_incandescente(&pintor, linea, BRASA, BRASA_CLARA);
-            if ui.is_rect_visible(rect) {
-                ui.ctx().request_repaint_after(Duration::from_millis(33));
-            }
+            linea_de_carga(ui, rect, desde, ancho);
         }
 
         let mut cerrar = false;
@@ -966,6 +1094,33 @@ mod tests {
         // Donde estaría la ✕ de esa fila: tampoco.
         assert!(banco.clic(pos2(248.0 - MARGEN - 15.0, fila.y)).is_empty());
         assert!(banco.app.tab_menu.is_none());
+    }
+
+    #[test]
+    fn las_fijadas_salen_en_cuadricula_y_la_lista_empieza_debajo() {
+        let mut banco = Banco::nuevo(false);
+        for i in 0..5 {
+            banco.app.tabs.alternar_fijada(i);
+        }
+        banco.cuadro(Vec::new());
+        // Cuatro por fila: la segunda de la primera fila y la primera de la segunda.
+        let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
+        let x = |columna: f32| MARGEN + columna * (ancho + 4.0) + ancho / 2.0;
+        let y = |fila: f32| 4.0 + fila * (ALTO_FILA + 4.0) + ALTO_FILA / 2.0;
+        assert!(matches!(
+            banco.clic(pos2(x(1.0), y(0.0)))[..],
+            [Action::ActivateTab(1)]
+        ));
+        assert!(matches!(
+            banco.clic(pos2(x(0.0), y(1.0)))[..],
+            [Action::ActivateTab(4)]
+        ));
+        // Debajo del separador, la primera sin fijar.
+        let lista = 4.0 + 2.0 * ALTO_FILA + 4.0 + 15.0;
+        assert!(matches!(
+            banco.clic(pos2(100.0, lista + ALTO_FILA / 2.0))[..],
+            [Action::ActivateTab(5)]
+        ));
     }
 
     #[test]

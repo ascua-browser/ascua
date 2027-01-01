@@ -381,6 +381,8 @@ pub(crate) enum Action {
     DeleteGroup(u32),
     RecolorGroup(u32, [u8; 3]),
     RenameGroup(u32, String),
+    /// Fijar o desfijar.
+    TogglePin(usize),
     BeginRenameGroup(u32),
     ToggleBookmark,
     AddFolder(String),
@@ -479,11 +481,12 @@ impl AscuaApp {
             self.tabs.restore_groups(storage.load_groups());
         }
         if restored.is_empty() {
-            restored = vec![(HOME_URL.to_owned(), String::new(), None)];
+            restored = vec![(HOME_URL.to_owned(), String::new(), None, false)];
         }
-        for (url, title, group) in &restored {
+        for (url, title, group, pinned) in &restored {
             let mut tab = tabs::Tab::restored(url, title);
-            tab.group = *group;
+            tab.pinned = *pinned;
+            tab.group = group.filter(|_| !pinned);
             self.tabs.tabs.push(tab);
         }
         // Las sesiones antiguas podían guardar un grupo repartido.
@@ -494,6 +497,19 @@ impl AscuaApp {
         // pestaña que quedaría activa (para probar sin teclado). Con
         // ASCUA_DEBUG_PRIVATE=1 se abre en una pestaña privada nueva.
         let mut inicial = active;
+        // Depuración: ASCUA_DEBUG_PIN=0,2 fija esas pestañas de la sesión
+        // (contadas desde 0) al arrancar. Queda guardado.
+        let activa = self.tabs.tabs.get(active).map(|t| t.id);
+        for id in self.pestanas_de_depuracion("ASCUA_DEBUG_PIN") {
+            if let Some(i) = self.tabs.index_of(id)
+                && !self.tabs.tabs[i].pinned
+            {
+                self.tabs.alternar_fijada(i);
+                inicial = activa
+                    .and_then(|a| self.tabs.index_of(a))
+                    .unwrap_or(inicial);
+            }
+        }
         if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
             && !url.is_empty()
         {
@@ -541,6 +557,17 @@ impl AscuaApp {
         if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
             self.open_panel(&panel);
         }
+    }
+
+    /// Ids de las pestañas que una variable de depuración señala por su número
+    /// (desde 0, separados por comas).
+    fn pestanas_de_depuracion(&self, variable: &str) -> Vec<u64> {
+        std::env::var(variable)
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|n| n.trim().parse::<usize>().ok())
+            .filter_map(|i| self.tabs.tabs.get(i).map(|t| t.id))
+            .collect()
     }
 
     fn open_panel(&mut self, name: &str) {
@@ -899,6 +926,10 @@ impl AscuaApp {
                 }
                 Action::AddToGroup(i, gid) => self.tabs.assign_group(i, gid),
                 Action::UngroupTab(i) => self.tabs.ungroup(i),
+                Action::TogglePin(i) => {
+                    self.tabs.alternar_fijada(i);
+                    self.scroll_to_active = true;
+                }
                 Action::ToggleGroup(gid) => self.tabs.toggle_group(gid),
                 Action::DeleteGroup(gid) => {
                     self.tabs.delete_group(gid);
@@ -1156,7 +1187,7 @@ impl AscuaApp {
             active_idx,
             snapshot_tabs
                 .iter()
-                .map(|(u, _, g)| format!("{u}#{g:?}"))
+                .map(|(u, _, g, p)| format!("{u}#{g:?}#{p}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
             groups

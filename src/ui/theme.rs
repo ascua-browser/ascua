@@ -34,6 +34,7 @@ pub(crate) const ICON_PAUSE: char = '\u{E769}';
 pub(crate) const ICON_TRASH: char = '\u{E74D}';
 pub(crate) const ICON_PLAY: char = '\u{E768}';
 pub(crate) const ICON_REMOVE: char = '\u{E738}';
+pub(crate) const ICON_PIN: char = '\u{E718}';
 pub(crate) const ICON_UNDO: char = '\u{E7A7}';
 
 /// Carga Space Grotesk (fuente de marca, embebida) como fuente principal, y una
@@ -180,6 +181,11 @@ pub(crate) const TEXTO_MARCA: egui::Color32 = egui::Color32::from_rgb(0xb3, 0xa8
 pub(crate) const PESTANA_ACTIVA_IZQ: egui::Color32 = egui::Color32::from_rgb(0x43, 0x28, 0x1a);
 pub(crate) const PESTANA_ACTIVA_DER: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x1f, 0x18);
 pub(crate) const PESTANA_ENCIMA: egui::Color32 = egui::Color32::from_rgb(0x23, 0x1d, 0x19);
+/// Fondo de una pestaña fijada, arriba del degradado de la activa y la línea
+/// que separa las fijadas de la lista.
+pub(crate) const FIJADA: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x16, 0x13);
+pub(crate) const FIJADA_ACTIVA: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x25, 0x17);
+pub(crate) const LINEA_FIJADAS: egui::Color32 = egui::Color32::from_rgb(0x26, 0x1f, 0x1a);
 pub(crate) const BOTON_X: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x30, 0x2a);
 pub(crate) const PIE: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x15, 0x12);
 pub(crate) const PIE_ACTIVO: egui::Color32 = egui::Color32::from_rgb(0x3d, 0x2a, 0x1d);
