@@ -277,19 +277,24 @@ fn tarjeta(
                         }
                     }
 
-                    // Estado, en una línea.
-                    let mut job = estado(d, existe);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(ancho);
-                    let entero = job.text.clone();
-                    let galera = ui.painter().layout_job(job);
-                    let (linea, _) = ui.allocate_exact_size(
-                        egui::vec2(ancho, galera.size().y),
-                        egui::Sense::hover(),
-                    );
-                    let cortado = galera.elided;
-                    ui.painter().galley(linea.min, galera, TEXT_SOFT);
-                    if cortado && ui.rect_contains_pointer(linea) {
-                        *ayuda = Some(entero);
+                    // Estado, en una línea; si falló, dos.
+                    for (texto, color) in estado(d, existe) {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            texto.clone(),
+                            egui::FontId::proportional(12.0),
+                            color,
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(ancho);
+                        let galera = ui.painter().layout_job(job);
+                        let (linea, _) = ui.allocate_exact_size(
+                            egui::vec2(ancho, galera.size().y),
+                            egui::Sense::hover(),
+                        );
+                        let cortado = galera.elided;
+                        ui.painter().galley(linea.min, galera, color);
+                        if cortado && ui.rect_contains_pointer(linea) {
+                            *ayuda = Some(texto);
+                        }
                     }
 
                     if d.estado.activa() {
@@ -376,9 +381,8 @@ fn icono(ui: &mut egui::Ui, d: &Descarga, con_iconos: bool) {
     dibujo::glifo(ui.painter(), con_iconos, rect.center(), glifo, 12.0, color);
 }
 
-/// «host · estado»; si se interrumpió, el motivo delante y en rojo, para que al
-/// cortar la línea se pierda el host y no el motivo.
-fn estado(d: &Descarga, existe: bool) -> egui::text::LayoutJob {
+/// Lo que se dice de una descarga bajo su nombre.
+fn estado(d: &Descarga, existe: bool) -> Vec<(String, egui::Color32)> {
     let mut texto = linea_estado(i18n::idioma(), &d.estado, d.recibidos, d.total);
     if d.retenida() {
         texto = t(Texto::PendienteConfirmacion).to_owned();
@@ -387,17 +391,18 @@ fn estado(d: &Descarga, existe: bool) -> egui::text::LayoutJob {
         texto.push_str(" · ");
         texto.push_str(t(Texto::ArchivoNoEncontrado));
     }
-    let fuente = egui::FontId::proportional(12.0);
-    let formato = |color| egui::TextFormat::simple(fuente.clone(), color);
-    let host = short_host(&d.url);
-    let mut job = egui::text::LayoutJob::default();
-    if matches!(d.estado, Estado::Interrumpida(_)) {
-        job.append(&texto, 0.0, formato(TEXT_PRIVATE));
-        job.append(&format!(" · {host}"), 0.0, formato(TEXT_SOFT));
+    let fallida = matches!(d.estado, Estado::Interrumpida(_));
+    lineas_estado(short_host(&d.url), texto, fallida)
+}
+
+/// «host · estado» en una línea; si se interrumpió, el host en la suya y el
+/// motivo en rojo debajo, para que un motivo largo no se coma el host.
+fn lineas_estado(host: String, texto: String, fallida: bool) -> Vec<(String, egui::Color32)> {
+    if fallida {
+        vec![(host, TEXT_SOFT), (texto, TEXT_PRIVATE)]
     } else {
-        job.append(&format!("{host} · {texto}"), 0.0, formato(TEXT_SOFT));
+        vec![(format!("{host} · {texto}"), TEXT_SOFT)]
     }
-    job
 }
 
 /// Barra fina de avance; si no se conoce el total, un tramo que va y viene.
@@ -433,4 +438,25 @@ fn barra(ui: &mut egui::Ui, d: &Descarga) {
         AMBAR,
         false,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn una_fallida_separa_el_host_del_motivo() {
+        let host = || "github.com".to_owned();
+        assert_eq!(
+            lineas_estado(host(), "Interrumpida: disco lleno".to_owned(), true),
+            [
+                (host(), TEXT_SOFT),
+                ("Interrumpida: disco lleno".to_owned(), TEXT_PRIVATE),
+            ]
+        );
+        assert_eq!(
+            lineas_estado(host(), "Cancelada".to_owned(), false),
+            [("github.com · Cancelada".to_owned(), TEXT_SOFT)]
+        );
+    }
 }
