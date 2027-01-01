@@ -12,7 +12,7 @@ use crate::app::{Action, AscuaApp};
 use crate::downloads::Estado;
 use crate::i18n::{self, Texto, t};
 use crate::motor;
-use crate::tabs::TabGroup;
+use crate::tabs::{Sonido, TabGroup};
 use crate::ui::dibujo;
 use crate::ui::panel::desplazable_con_rueda;
 use crate::ui::theme::{
@@ -128,6 +128,27 @@ pub(crate) fn pintar_sitio(
     );
 }
 
+/// Altavoz pequeño sobre el icono de una pestaña, en una columna sin sitio para
+/// su fila.
+fn marca_de_sonido(pintor: &egui::Painter, centro: egui::Pos2, sonido: Sonido) {
+    let (tachado, tono) = match sonido {
+        Sonido::Ninguno => return,
+        Sonido::Sonando => (false, AMBAR),
+        Sonido::Silenciada => (true, TEXT_SOFT),
+    };
+    pintor.circle_filled(centro, 7.0, FONDO);
+    dibujo::altavoz(pintor, centro, tachado, tono, 0.75);
+}
+
+/// Lo que hará el altavoz al pulsarlo.
+fn ayuda_de_sonido(sonido: Sonido) -> Texto {
+    if sonido == Sonido::Silenciada {
+        Texto::QuitarSilencio
+    } else {
+        Texto::SilenciarPestana
+    }
+}
+
 /// La «z» de una dormida cuando solo se ve su icono.
 fn marca_dormida(pintor: &egui::Painter, rect: Rect) {
     pintor.text(
@@ -166,6 +187,7 @@ struct Fila {
     dormida: bool,
     privada: bool,
     cargando: bool,
+    sonido: Sonido,
 }
 
 struct Lista {
@@ -279,6 +301,7 @@ impl AscuaApp {
                         dormida: i != activa && (t.suspended || t.live.is_none()),
                         privada: t.private,
                         cargando: t.live.is_some() && t.cargando.load(Ordering::Relaxed),
+                        sonido: t.sonido(),
                     }
                 })
                 .collect(),
@@ -381,6 +404,12 @@ impl AscuaApp {
                 fila.titulo.clone(),
             )
         });
+        // Con la columna desplegada, la marca de sonido de una fijada es un botón.
+        let marca = rect.right_top() + vec2(-10.0, 10.0);
+        let altavoz = (!lista.plegada && fila.sonido != Sonido::Ninguno).then(|| {
+            let caja = Rect::from_center_size(marca, vec2(16.0, 16.0));
+            ui.interact(caja, ui.id().with(("fijada-sonido", i)), lista.sentido())
+        });
         if self.tab_menu == Some(i) {
             self.ancla_menu = Some(rect);
         }
@@ -415,10 +444,29 @@ impl AscuaApp {
         if fila.cargando {
             linea_de_carga(ui, rect, rect.center().x - 10.0, 20.0);
         }
-        if resp.hovered() && !lista.inerte {
+        let esquina = if lista.plegada {
+            rect.right_bottom() - vec2(9.0, 9.0)
+        } else {
+            marca
+        };
+        marca_de_sonido(&pintor, esquina, fila.sonido);
+        if !lista.inerte && (resp.hovered() || resp.contains_pointer()) {
             self.hover_hint = fila.titulo.clone();
         }
-        if resp.clicked() && (!fila.activa || lista.en_pagina) {
+        let mut silenciar = false;
+        if let Some(boton) = altavoz {
+            let ayuda = ayuda_de_sonido(fila.sonido);
+            boton.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(ayuda))
+            });
+            if !lista.inerte && boton.hovered() {
+                self.hover_hint = t(ayuda).to_owned();
+            }
+            silenciar = boton.clicked();
+        }
+        if silenciar {
+            pending.push(Action::ToggleMute(i));
+        } else if resp.clicked() && (!fila.activa || lista.en_pagina) {
             pending.push(Action::ActivateTab(i));
         } else if resp.secondary_clicked() {
             pending.push(Action::OpenTabMenu(i));
@@ -566,6 +614,20 @@ impl AscuaApp {
             Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
         let aspa = con_aspa.then(|| ui.interact(caja_x, id.with("cerrar"), lista.sentido()));
 
+        // El altavoz va a la izquierda del aspa o de las zetas, y como ella gana
+        // el clic a la fila.
+        let altavoz_x = if con_aspa {
+            caja_x.left() - 11.0
+        } else if fila.dormida {
+            rect.right() - 9.0 - 30.0
+        } else {
+            rect.right() - 15.0
+        };
+        let altavoz = (!lista.plegada && fila.sonido != Sonido::Ninguno).then(|| {
+            let caja = Rect::from_center_size(pos2(altavoz_x, rect.center().y), vec2(18.0, 18.0));
+            (caja, ui.interact(caja, id.with("sonido"), lista.sentido()))
+        });
+
         if self.tab_menu == Some(i) {
             self.ancla_menu = Some(rect);
         }
@@ -631,12 +693,16 @@ impl AscuaApp {
             if fila.dormida {
                 marca_dormida(&pintor, rect);
             }
+            let esquina = rect.right_bottom() - vec2(9.0, 9.0);
+            marca_de_sonido(&pintor, esquina, fila.sonido);
             if resp.hovered() && !lista.inerte {
                 self.hover_hint = fila.titulo.clone();
             }
         } else {
             let x = centro_icono.x + LADO_ICONO / 2.0 + 10.0;
-            let fin = if con_aspa {
+            let fin = if altavoz.is_some() {
+                altavoz_x - 9.0 - 8.0
+            } else if con_aspa {
                 caja_x.left() - 8.0
             } else if fila.dormida {
                 rect.right() - 9.0 - 22.0
@@ -664,6 +730,26 @@ impl AscuaApp {
             linea_de_carga(ui, rect, desde, ancho);
         }
 
+        let mut silenciar = false;
+        if let Some((caja, boton)) = altavoz {
+            let ayuda = ayuda_de_sonido(fila.sonido);
+            boton.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(ayuda))
+            });
+            let sobre = !lista.inerte && boton.hovered();
+            if sobre {
+                pintor.rect_filled(caja, 5.0, BOTON_X);
+                self.hover_hint = t(ayuda).to_owned();
+            }
+            let (tachado, tono) = match fila.sonido {
+                Sonido::Silenciada => (true, TEXT_DORMANT),
+                _ => (false, AMBAR),
+            };
+            let tono = if sobre { INK } else { tono };
+            dibujo::altavoz(&pintor, caja.center(), tachado, tono, 1.0);
+            silenciar = boton.clicked();
+        }
+
         let mut cerrar = false;
         if let Some(x) = aspa {
             x.widget_info(|| {
@@ -680,6 +766,8 @@ impl AscuaApp {
         }
         if cerrar {
             pending.push(Action::CloseTab(i));
+        } else if silenciar {
+            pending.push(Action::ToggleMute(i));
         } else if resp.clicked() && (!fila.activa || lista.en_pagina) {
             pending.push(Action::ActivateTab(i));
         } else if resp.secondary_clicked() {
@@ -1121,6 +1209,25 @@ mod tests {
             banco.clic(pos2(100.0, lista + ALTO_FILA / 2.0))[..],
             [Action::ActivateTab(5)]
         ));
+    }
+
+    #[test]
+    fn el_altavoz_silencia_sin_activar_la_pestana() {
+        let mut banco = Banco::nuevo(false);
+        banco.app.tabs.alternar_silencio(2);
+        banco.cuadro(Vec::new());
+        // En una fila dormida, a la izquierda de las zetas.
+        let altavoz = pos2(248.0 - MARGEN - 39.0, centro_de_fila(2).y);
+        assert!(matches!(banco.clic(altavoz)[..], [Action::ToggleMute(2)]));
+        // En una fila sin sonido, ese punto es la fila.
+        let sin = pos2(altavoz.x, centro_de_fila(3).y);
+        assert!(matches!(banco.clic(sin)[..], [Action::ActivateTab(3)]));
+        // En una fijada, la marca de la esquina.
+        banco.app.tabs.alternar_fijada(2);
+        banco.cuadro(Vec::new());
+        let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
+        let marca = pos2(MARGEN + ancho - 10.0, 4.0 + 10.0);
+        assert!(matches!(banco.clic(marca)[..], [Action::ToggleMute(0)]));
     }
 
     #[test]

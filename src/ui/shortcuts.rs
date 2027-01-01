@@ -20,6 +20,9 @@ impl AscuaApp {
         if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::L)) {
             self.alternar_columna();
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::M)) {
+            pending.push(Action::ToggleMute(self.tabs.active));
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::J)) {
             self.toggle_downloads();
         }

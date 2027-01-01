@@ -30,11 +30,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_9,
-    ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2Controller, ICoreWebView2Controller3,
-    ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2Environment,
-    ICoreWebView2Environment8, ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
+    ICoreWebView2_9, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2Controller,
+    ICoreWebView2Controller3, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment, ICoreWebView2Environment8, ICoreWebView2Environment10,
+    ICoreWebView2EnvironmentOptions, ICoreWebView2NewWindowRequestedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -42,9 +43,10 @@ use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    StateChangedEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
 use windows::Win32::System::Com::IStream;
@@ -455,6 +457,35 @@ fn hook_carga(core: &ICoreWebView2, cargando: Arc<AtomicBool>) -> Result<(), web
         core.add_NavigationCompleted(&termina, &mut token)?;
     }
     Ok(())
+}
+
+/// Mantiene `sonando` mientras el documento emite audio. Un runtime sin
+/// ICoreWebView2_8 devuelve error y la pestaña nunca figura como sonando.
+fn hook_audio(core: &ICoreWebView2, sonando: Arc<AtomicBool>) -> Result<(), webview2_com::Error> {
+    let c8: ICoreWebView2_8 = core.cast().map_err(webview2_com::Error::WindowsError)?;
+    let fuente = c8.clone();
+    let handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |_, _| {
+        let mut suena = BOOL(0);
+        // SAFETY: vista viva durante su propio evento; `suena` es local.
+        unsafe { fuente.IsDocumentPlayingAudio(&mut suena)? };
+        sonando.store(suena.as_bool(), Ordering::Relaxed);
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        c8.add_IsDocumentPlayingAudioChanged(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+fn set_muted(core: &ICoreWebView2, silenciada: bool) {
+    if let Ok(c8) = core.cast::<ICoreWebView2_8>() {
+        // SAFETY: llamada COM sobre una vista viva, en su hilo.
+        unsafe {
+            let _ = c8.SetIsMuted(silenciada);
+        }
+    }
 }
 
 /// Apunta que la pestaña llega a mostrar una página. Una navegación que acaba en
@@ -987,6 +1018,8 @@ impl MotorWebView2 {
         blocked_counter: Arc<AtomicU32>,
         favicon_slot: FaviconSlot,
         cargando: Arc<AtomicBool>,
+        sonando: Arc<AtomicBool>,
+        muted: bool,
         private: bool,
         tab_id: u64,
         navigate_to: Option<&str>,
@@ -1033,6 +1066,11 @@ impl MotorWebView2 {
         self.hook_cosmetics(&core, adblock)?;
         let _ = hook_favicon(&core, favicon_slot);
         let _ = hook_carga(&core, cargando);
+        let _ = hook_audio(&core, sonando);
+        // Antes de navegar: una pestaña silenciada no llega a sonar.
+        if muted {
+            set_muted(&core, true);
+        }
         let _ = hook_permissions(&core);
         let _ = hook_new_window(&core, private, tab_id);
         let _ = hook_process_failed(&core, tab_id);
@@ -1202,6 +1240,7 @@ impl MotorWebView2 {
                     (true, false, 0x4C) => Some(Atajo::FocusBar),            // Ctrl+L
                     (true, false, 0x48) => Some(Atajo::History),             // Ctrl+H
                     (true, false, 0x4A) => Some(Atajo::Downloads),           // Ctrl+J
+                    (true, false, 0x4D) if !shift => Some(Atajo::ToggleMute), // Ctrl+M
                     (true, false, 0x44) => Some(Atajo::Bookmark),            // Ctrl+D
                     (true, false, 0x42) if shift => Some(Atajo::Bookmarks),  // Ctrl+Shift+B
                     (true, false, 0x52) => Some(Atajo::Reload),              // Ctrl+R
@@ -1432,6 +1471,8 @@ impl Motor for MotorWebView2 {
             nueva.bloqueadas,
             nueva.favicon,
             nueva.cargando,
+            nueva.sonando,
+            nueva.silenciada,
             nueva.privada,
             nueva.pestana,
             nueva.url,
@@ -1545,6 +1586,14 @@ impl Vista for VistaWebView2 {
 
     fn url(&self) -> String {
         source_url(&self.core)
+    }
+
+    fn puede_silenciar(&self) -> bool {
+        self.core.cast::<ICoreWebView2_8>().is_ok()
+    }
+
+    fn silenciar(&self, silenciada: bool) {
+        set_muted(&self.core, silenciada);
     }
 
     fn titulo(&self) -> String {

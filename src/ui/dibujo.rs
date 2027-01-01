@@ -230,6 +230,45 @@ pub(crate) fn antifaz(painter: &egui::Painter, centro: Pos2, color: Color32) {
     }
 }
 
+/// Altavoz del sonido de una pestaña, con dos ondas o tachado; a `escala` 1
+/// ocupa unos 13×11 píxeles.
+pub(crate) fn altavoz(
+    painter: &egui::Painter,
+    centro: Pos2,
+    tachado: bool,
+    color: Color32,
+    escala: f32,
+) {
+    let trazo = Stroke::new(1.2 * escala.max(0.85), color);
+    let en = |x: f32, y: f32| centro + vec2(x, y) * escala;
+    let cuerpo = [
+        (-6.0, -2.0),
+        (-3.5, -2.0),
+        (-0.5, -5.0),
+        (-0.5, 5.0),
+        (-3.5, 2.0),
+        (-6.0, 2.0),
+    ];
+    painter.add(egui::Shape::closed_line(
+        cuerpo.iter().map(|&(x, y)| en(x, y)).collect(),
+        trazo,
+    ));
+    if tachado {
+        painter.line_segment([en(2.0, -2.5), en(7.0, 2.5)], trazo);
+        painter.line_segment([en(7.0, -2.5), en(2.0, 2.5)], trazo);
+        return;
+    }
+    for radio in [3.5, 6.5] {
+        let onda = (0..=8)
+            .map(|n| {
+                let angulo = (n as f32 / 8.0 - 0.5) * std::f32::consts::FRAC_PI_2;
+                en(0.5 + radio * angulo.cos(), radio * angulo.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(onda, trazo));
+    }
+}
+
 /// Cinta de marcapáginas.
 pub(crate) fn marcapaginas(painter: &egui::Painter, centro: Pos2, color: Color32) {
     let puntos = [

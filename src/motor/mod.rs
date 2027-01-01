@@ -96,6 +96,10 @@ pub struct NuevaVista<'a> {
     pub favicon: FaviconSlot,
     /// A `true` mientras la página de arriba se está cargando.
     pub cargando: Arc<AtomicBool>,
+    /// A `true` mientras el documento emite sonido, aunque esté silenciado.
+    pub sonando: Arc<AtomicBool>,
+    /// Si la vista nace silenciada.
+    pub silenciada: bool,
     pub privada: bool,
     /// Id de la pestaña, que vuelve en los eventos que la afectan.
     pub pestana: u64,
@@ -139,6 +143,8 @@ pub enum Atajo {
     Forward,
     /// Plegar o desplegar la columna de pestañas.
     ToggleColumn,
+    /// Silenciar la pestaña o quitarle el silencio.
+    ToggleMute,
     GotoTab(usize),
 }
 
@@ -305,6 +311,14 @@ pub trait Vista {
 
     fn reanudar(&self) {}
 
+    /// Si se puede silenciar esta vista y saber si suena. Sin ello la interfaz
+    /// no ofrece ninguna de las dos cosas.
+    fn puede_silenciar(&self) -> bool {
+        false
+    }
+
+    fn silenciar(&self, _silenciada: bool) {}
+
     /// Resolución de renderizado, para gastar menos memoria si falta.
     fn poner_escala(&self, _escala: f64) {}
 
@@ -407,6 +421,9 @@ pub(crate) mod falso {
                 registro: Rc::clone(&self.registro),
             };
             vista.anotar(format_args!("crear {}", nueva.url.unwrap_or("-")));
+            if nueva.silenciada {
+                vista.anotar("silenciada");
+            }
             Ok(Box::new(vista))
         }
 
@@ -448,6 +465,12 @@ pub(crate) mod falso {
         }
         fn reanudar(&self) {
             self.anotar("reanudar");
+        }
+        fn puede_silenciar(&self) -> bool {
+            true
+        }
+        fn silenciar(&self, silenciada: bool) {
+            self.anotar(format_args!("silenciar {silenciada}"));
         }
         fn actualizar_buscador(&self, _plantilla: &str) {}
         fn actualizar_idioma(&self, _privada: bool, _idioma: Idioma) {}

@@ -35,6 +35,10 @@ pub struct Tab {
     pub favicon_png: FaviconSlot,
     /// Si la página se está cargando (lo escribe el motor).
     pub cargando: Arc<AtomicBool>,
+    /// Si la página emite sonido, silenciada o no (lo escribe el motor).
+    pub sonando: Arc<AtomicBool>,
+    /// Silenciada por el usuario. No se guarda entre arranques.
+    pub muted: bool,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
     /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
@@ -45,6 +49,14 @@ pub struct Tab {
     pub private: bool,
     /// Pestaña que la abrió como ventana emergente.
     pub opener: Option<u64>,
+}
+
+/// Estado del sonido de una pestaña.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sonido {
+    Ninguno,
+    Sonando,
+    Silenciada,
 }
 
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
@@ -80,6 +92,8 @@ impl Tab {
             blocked: Arc::new(AtomicU32::new(0)),
             favicon_png: Arc::new(Mutex::new(None)),
             cargando: Arc::new(AtomicBool::new(false)),
+            sonando: Arc::new(AtomicBool::new(false)),
+            muted: false,
             favicon: None,
             last_active: Instant::now(),
             suspended: false,
@@ -102,9 +116,37 @@ impl Tab {
             bloqueadas: Arc::clone(&self.blocked),
             favicon: Arc::clone(&self.favicon_png),
             cargando: Arc::clone(&self.cargando),
+            sonando: Arc::clone(&self.sonando),
+            silenciada: self.muted,
             privada: self.private,
             pestana: self.id,
         }
+    }
+
+    /// Lo que enseña el altavoz. La silenciada se marca suene o no.
+    pub fn sonido(&self) -> Sonido {
+        if self.muted {
+            Sonido::Silenciada
+        } else if self.sonando.load(Ordering::Relaxed) {
+            Sonido::Sonando
+        } else {
+            Sonido::Ninguno
+        }
+    }
+
+    /// Una sin vista se puede: el silencio se aplica al crearla.
+    pub fn puede_silenciar(&self) -> bool {
+        self.live.as_ref().is_none_or(|v| v.puede_silenciar())
+    }
+
+    /// Reanuda la vista y le repone el silencio, que una vista dormida puede
+    /// no haber admitido.
+    fn despertar(&mut self) {
+        if let Some(vista) = &self.live {
+            vista.reanudar();
+            vista.silenciar(self.muted);
+        }
+        self.suspended = false;
     }
 
     /// Las privadas no se fijan: fijar es guardar.
@@ -325,6 +367,20 @@ impl TabManager {
         self.compactar();
     }
 
+    /// Silencia la tab `idx` o le quita el silencio.
+    pub fn alternar_silencio(&mut self, idx: usize) {
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if !tab.puede_silenciar() {
+            return;
+        }
+        tab.muted = !tab.muted;
+        if let Some(vista) = &tab.live {
+            vista.silenciar(tab.muted);
+        }
+    }
+
     pub fn toggle_group(&mut self, group_id: u32) {
         if let Some(g) = self.group_mut(group_id) {
             g.collapsed = !g.collapsed;
@@ -456,10 +512,7 @@ impl TabManager {
         // Reanudar la pestaña activa si estaba suspendida y marcar su actividad.
         self.tabs[idx].last_active = Instant::now();
         if self.tabs[idx].suspended {
-            if let Some(vista) = &self.tabs[idx].live {
-                vista.reanudar();
-            }
-            self.tabs[idx].suspended = false;
+            self.tabs[idx].despertar();
         }
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(vista) = &tab.live {
@@ -509,10 +562,7 @@ impl TabManager {
         if let Some(tab) = self.tabs.get_mut(idx)
             && tab.suspended
         {
-            if let Some(vista) = &tab.live {
-                vista.reanudar();
-            }
-            tab.suspended = false;
+            tab.despertar();
             tab.last_active = Instant::now();
         }
     }
@@ -539,6 +589,7 @@ impl TabManager {
             }
             tab.suspended = false;
             tab.cargando.store(false, Ordering::Relaxed);
+            tab.sonando.store(false, Ordering::Relaxed);
         }
     }
 
@@ -667,12 +718,14 @@ impl TabManager {
             if tab.url != motor::NEWTAB_URL && tab.url != motor::PRIVATE_NEWTAB_URL {
                 continue;
             }
-            let Some(vista) = &tab.live else { continue };
+            if tab.live.is_none() {
+                continue;
+            }
             if tab.suspended {
-                vista.reanudar();
-                tab.suspended = false;
+                tab.despertar();
                 tab.last_active = Instant::now();
             }
+            let Some(vista) = &tab.live else { continue };
             vista.actualizar_buscador(search_template);
             let privada = tab.url == motor::PRIVATE_NEWTAB_URL;
             vista.actualizar_idioma(privada, idioma);
@@ -1184,6 +1237,59 @@ mod tests {
             m.resume_tab(1);
             assert_eq!(m.tick_suspend(Duration::ZERO), usize::from(suspende));
         }
+    }
+
+    #[test]
+    fn el_altavoz_marca_la_silenciada_aunque_no_suene() {
+        let mut m = gestor(1);
+        assert_eq!(m.tabs[0].sonido(), Sonido::Ninguno);
+        m.tabs[0].sonando.store(true, Ordering::Relaxed);
+        assert_eq!(m.tabs[0].sonido(), Sonido::Sonando);
+        m.alternar_silencio(0);
+        m.alternar_silencio(9);
+        assert_eq!(m.tabs[0].sonido(), Sonido::Silenciada);
+        m.tabs[0].sonando.store(false, Ordering::Relaxed);
+        assert_eq!(m.tabs[0].sonido(), Sonido::Silenciada);
+        m.alternar_silencio(0);
+        assert_eq!(m.tabs[0].sonido(), Sonido::Ninguno);
+    }
+
+    #[test]
+    fn el_silencio_se_repone_al_reanudar_y_al_recrear_la_vista() {
+        let ab = Adblock::sin_listas();
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = gestor(2);
+        let b = m.tabs[1].id;
+        // Sin vista todavía: se aplica al crearla.
+        m.alternar_silencio(1);
+        m.load_all(&motor, Zona::default(), &ab);
+        let de_b = || {
+            let registro = motor.registro.borrow();
+            let propias = registro.iter().filter_map(|r| {
+                r.strip_prefix(&format!("{b}:"))
+                    .filter(|o| *o != "ocultar" && *o != "ver")
+                    .map(str::to_owned)
+            });
+            propias.collect::<Vec<_>>()
+        };
+        assert_eq!(de_b(), ["crear https://1.com", "silenciada"]);
+        motor.registro.borrow_mut().clear();
+        m.suspend_tab(1);
+        m.resume_tab(1);
+        m.suspend_tab(1);
+        m.activate(1, &motor, Zona::default(), &ab);
+        let repuesta = ["suspender", "reanudar", "silenciar true"];
+        assert_eq!(de_b(), [repuesta, repuesta].concat());
+        // Descartada la vista (caída del renderer o del motor) y recreada.
+        motor.registro.borrow_mut().clear();
+        m.tabs[1].sonando.store(true, Ordering::Relaxed);
+        m.drop_webview(1);
+        assert!(!m.tabs[1].sonando.load(Ordering::Relaxed));
+        m.activate(1, &motor, Zona::default(), &ab);
+        assert_eq!(de_b(), ["cerrar", "crear https://1.com", "silenciada"]);
     }
 
     #[test]

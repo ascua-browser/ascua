@@ -383,6 +383,8 @@ pub(crate) enum Action {
     RenameGroup(u32, String),
     /// Fijar o desfijar.
     TogglePin(usize),
+    /// Silenciar o quitar el silencio.
+    ToggleMute(usize),
     BeginRenameGroup(u32),
     ToggleBookmark,
     AddFolder(String),
@@ -508,6 +510,12 @@ impl AscuaApp {
                 inicial = activa
                     .and_then(|a| self.tabs.index_of(a))
                     .unwrap_or(inicial);
+            }
+        }
+        // ASCUA_DEBUG_MUTE, igual, las silencia.
+        for id in self.pestanas_de_depuracion("ASCUA_DEBUG_MUTE") {
+            if let Some(i) = self.tabs.index_of(id) {
+                self.tabs.alternar_silencio(i);
             }
         }
         if let Ok(url) = std::env::var("ASCUA_DEBUG_URL")
@@ -730,6 +738,7 @@ impl AscuaApp {
                 Atajo::Palette => self.toggle_palette(),
                 Atajo::Downloads => self.toggle_downloads(),
                 Atajo::ToggleColumn => self.alternar_columna(),
+                Atajo::ToggleMute => pending.push(Action::ToggleMute(self.tabs.active)),
                 Atajo::Reload => pending.push(Action::Reload),
                 Atajo::Back => pending.push(Action::Back),
                 Atajo::Forward => pending.push(Action::Forward),
@@ -926,6 +935,7 @@ impl AscuaApp {
                 }
                 Action::AddToGroup(i, gid) => self.tabs.assign_group(i, gid),
                 Action::UngroupTab(i) => self.tabs.ungroup(i),
+                Action::ToggleMute(i) => self.tabs.alternar_silencio(i),
                 Action::TogglePin(i) => {
                     self.tabs.alternar_fijada(i);
                     self.scroll_to_active = true;

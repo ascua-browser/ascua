@@ -47,6 +47,7 @@ pub(crate) enum OrdenMenu {
     Mover(u32),
     NuevoGrupo,
     Sacar,
+    Silenciar,
     Fijar,
     Cerrar,
     Renombrar,
@@ -85,6 +86,8 @@ pub(crate) struct EstadoPestana {
     pub(crate) grupo: Option<u32>,
     /// `None` si no se puede fijar (privada).
     pub(crate) fijada: Option<bool>,
+    /// `None` si no se puede silenciar (motor sin soporte).
+    pub(crate) silenciada: Option<bool>,
 }
 
 /// Menú de una pestaña.
@@ -93,6 +96,7 @@ pub(crate) fn entradas_pestana(pestana: EstadoPestana, grupos: &[TabGroup]) -> V
         suspendida,
         grupo,
         fijada,
+        silenciada,
     } = pestana;
     let mut lista = Vec::new();
     if let Some(suspendida) = suspendida {
@@ -101,6 +105,14 @@ pub(crate) fn entradas_pestana(pestana: EstadoPestana, grupos: &[TabGroup]) -> V
         } else {
             Entrada::Accion(OrdenMenu::Suspender, Texto::Suspender)
         });
+    }
+    if let Some(silenciada) = silenciada {
+        let texto = if silenciada {
+            Texto::QuitarSilencio
+        } else {
+            Texto::SilenciarPestana
+        };
+        lista.push(Entrada::Accion(OrdenMenu::Silenciar, texto));
     }
     if let Some(fijada) = fijada {
         let texto = if fijada {
@@ -184,6 +196,7 @@ impl AscuaApp {
                     suspendida: puede.then_some(tab.suspended),
                     grupo: tab.group,
                     fijada: tab.fijable().then_some(tab.pinned),
+                    silenciada: tab.puede_silenciar().then_some(tab.muted),
                 };
                 entradas_pestana(estado, &self.tabs.groups)
             })
@@ -319,6 +332,10 @@ impl AscuaApp {
                         let plegado = *texto == Texto::DesplegarGrupo;
                         dibujo::punta(ui.painter(), centro, plegado, tono);
                     }
+                    OrdenMenu::Silenciar => {
+                        let tachado = *texto == Texto::SilenciarPestana;
+                        dibujo::altavoz(ui.painter(), centro, tachado, tono, 0.9);
+                    }
                     _ => dibujo::glifo(
                         ui.painter(),
                         con_iconos,
@@ -375,6 +392,7 @@ impl AscuaApp {
                 OrdenMenu::NuevoGrupo => Some(Action::NewGroup(idx)),
                 OrdenMenu::Sacar => Some(Action::UngroupTab(idx)),
                 OrdenMenu::Fijar => Some(Action::TogglePin(idx)),
+                OrdenMenu::Silenciar => Some(Action::ToggleMute(idx)),
                 OrdenMenu::Cerrar => Some(Action::CloseTab(idx)),
                 OrdenMenu::Renombrar | OrdenMenu::Plegar | OrdenMenu::Deshacer => None,
             });
@@ -598,6 +616,8 @@ fn icono_de(orden: OrdenMenu) -> char {
         OrdenMenu::NuevoGrupo => ICON_ADD,
         OrdenMenu::Sacar => ICON_REMOVE,
         OrdenMenu::Fijar => ICON_PIN,
+        // Se dibuja aparte (`dibujo::altavoz`).
+        OrdenMenu::Silenciar => ' ',
         OrdenMenu::Cerrar => ICON_CLOSE,
         OrdenMenu::Renombrar => ICON_EDIT,
         OrdenMenu::Deshacer => ICON_UNDO,
@@ -644,6 +664,7 @@ mod tests {
             suspendida,
             grupo,
             fijada: Some(fijada),
+            silenciada: None,
         }
     }
 
@@ -669,7 +690,7 @@ mod tests {
 
     #[test]
     fn el_menu_de_pestana_solo_ofrece_lo_que_se_puede_hacer() {
-        use OrdenMenu::{Cerrar, Fijar, Mover, NuevoGrupo, Reanudar, Sacar, Suspender};
+        use OrdenMenu::{Cerrar, Fijar, Mover, NuevoGrupo, Reanudar, Sacar, Silenciar, Suspender};
         let grupos = [grupo(1, false), grupo(2, false)];
         // La activa: ni suspender ni reanudar, y sin grupo no hay de dónde sacarla.
         assert_eq!(
@@ -691,6 +712,15 @@ mod tests {
         assert_eq!(
             ordenes(&entradas_pestana(estado(None, None, true), &grupos)),
             [Fijar, Cerrar]
+        );
+        // Con sonido, delante de fijar.
+        let con_sonido = EstadoPestana {
+            silenciada: Some(true),
+            ..estado(None, None, true)
+        };
+        assert_eq!(
+            ordenes(&entradas_pestana(con_sonido, &[])),
+            [Silenciar, Fijar, Cerrar]
         );
         let privada = EstadoPestana::default();
         assert_eq!(

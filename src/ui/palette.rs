@@ -75,6 +75,8 @@ pub(crate) enum Orden {
     CerrarPestana,
     /// Fijar o desfijar la pestaña activa.
     AlternarFijada,
+    /// Silenciar la pestaña activa o quitarle el silencio.
+    AlternarSilencio,
     Recargar,
     Atras,
     Adelante,
@@ -131,6 +133,12 @@ const COMANDOS: &[(Orden, Texto, &str, bool)] = &[
     ),
     (Orden::CerrarPestana, Texto::CerrarPestana, "Ctrl+W", false),
     (Orden::AlternarFijada, Texto::FijarPestana, "", false),
+    (
+        Orden::AlternarSilencio,
+        Texto::SilenciarPestana,
+        "Ctrl+M",
+        false,
+    ),
     (Orden::Recargar, Texto::Recargar, "Ctrl+R", false),
     (Orden::Atras, Texto::Atras, "Alt+←", false),
     (Orden::Adelante, Texto::Adelante, "Alt+→", false),
@@ -240,10 +248,14 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
         .filter(|(.., solo_web)| en_web || !solo_web)
         .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
         .filter(|(orden, ..)| *orden != Orden::AlternarFijada || activa.is_none_or(Tab::fijable))
+        .filter(|(orden, ..)| {
+            *orden != Orden::AlternarSilencio || activa.is_none_or(Tab::puede_silenciar)
+        })
         .filter_map(|(orden, etiqueta, atajo, _)| {
             // Los que alternan se llaman según lo que vayan a hacer.
             let texto = match orden {
                 Orden::AlternarFijada if activa.is_some_and(|t| t.pinned) => Texto::DesfijarPestana,
+                Orden::AlternarSilencio if activa.is_some_and(|t| t.muted) => Texto::QuitarSilencio,
                 _ => *etiqueta,
             };
             let etiqueta = i18n::en_idioma(fuentes.idioma, texto);
@@ -437,6 +449,7 @@ impl AscuaApp {
             Orden::NuevaPrivada => pending.push(Action::NewPrivateTab),
             Orden::CerrarPestana => pending.push(Action::CloseTab(self.tabs.active)),
             Orden::AlternarFijada => pending.push(Action::TogglePin(self.tabs.active)),
+            Orden::AlternarSilencio => pending.push(Action::ToggleMute(self.tabs.active)),
             Orden::Recargar => pending.push(Action::Reload),
             Orden::Atras => pending.push(Action::Back),
             Orden::Adelante => pending.push(Action::Forward),
@@ -715,6 +728,8 @@ fn icono_de(fila: &Fila) -> char {
         (Orden::NuevaPrivada, _) => ICON_ADD,
         (Orden::CerrarPestana, _) => ICON_CLOSE,
         (Orden::AlternarFijada, _) => ICON_PIN,
+        // Encima va el altavoz dibujado.
+        (Orden::AlternarSilencio, _) => ' ',
         (Orden::Recargar | Orden::Actualizar, _) => ICON_REFRESH,
         (Orden::Atras, _) => ICON_BACK,
         (Orden::Adelante, _) => ICON_FORWARD,
@@ -766,6 +781,11 @@ fn dibujar_fila(
     let color = if fila.privada { TEXT_PRIVATE } else { INK };
     if lleva_antifaz(fila) {
         dibujo::antifaz(&pintor, pos2(rect.left() + 19.0, y), TEXT_PRIVATE);
+    } else if fila.orden == Orden::AlternarSilencio {
+        // Tachado en «Silenciar»; con sus ondas en «Quitar silencio».
+        let tachado = fila.etiqueta == t(Texto::SilenciarPestana);
+        let centro = pos2(rect.left() + 19.0, y);
+        dibujo::altavoz(&pintor, centro, tachado, color_icono, 0.9);
     } else if fila.seccion != Seccion::Pestanas {
         dibujo::glifo(
             &pintor,
@@ -962,6 +982,21 @@ mod tests {
         tabs[0].pinned = false;
         tabs[0].private = true;
         assert_eq!(etiqueta(&tabs), None);
+    }
+
+    #[test]
+    fn la_orden_de_silenciar_dice_lo_que_hara() {
+        let mut tabs = pestanas();
+        let fila = |tabs: &[Tab]| {
+            filas("", tabs, None)
+                .into_iter()
+                .find(|f| f.orden == Orden::AlternarSilencio)
+                .map(|f| (f.etiqueta, f.atajo))
+        };
+        let silenciar = ("Silenciar pestaña".to_owned(), "Ctrl+M");
+        assert_eq!(fila(&tabs), Some(silenciar));
+        tabs[0].muted = true;
+        assert_eq!(fila(&tabs).map(|f| f.0).as_deref(), Some("Quitar silencio"));
     }
 
     #[test]

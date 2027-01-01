@@ -25,6 +25,7 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Recuperación ante crash del renderer (y recreación del engine si muere el browser process)
 - Pestañas en una columna lateral plegable (se pliega sola en ventanas estrechas), con la barra de direcciones integrada en la barra de título
 - Paleta de comandos (Ctrl+K)
+- Altavoz en las pestañas que suenan, para silenciarlas una a una
 - Pestañas fijadas, en una cuadrícula de iconos arriba de la columna (menú contextual o paleta); se conservan entre arranques
 - Descargas con panel propio
 - Página de ajustes, con buscador configurable (DuckDuckGo por defecto; Google, Bing, Brave, Startpage o una URL propia)
@@ -59,6 +60,7 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | Ctrl+Shift+N | Nueva pestaña de incógnito |
 | Ctrl+K / Ctrl+Shift+P | Paleta de comandos |
 | Ctrl+J | Descargas |
+| Ctrl+M | Silenciar la pestaña o quitarle el silencio |
 | Ctrl+Shift+L | Plegar o desplegar la columna de pestañas |
 | Ctrl+, | Ajustes |
 | Ctrl+R / F5 | Recargar |
@@ -88,6 +90,7 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
 | `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo` o `nombre-grupo` |
 | `ASCUA_DEBUG_PIN` | Pestañas de la sesión que se fijan al arrancar, por su número desde 0: `0,2`. Queda guardado |
+| `ASCUA_DEBUG_MUTE` | Pestañas de la sesión que arrancan silenciadas, por su número desde 0: `1,3` |
 | `ASCUA_DEBUG_COLUMN` | `plegada` o `desplegada`: estado de la columna de pestañas, sin guardarlo |
 | `ASCUA_DEBUG_SIZE` | Tamaño inicial de la ventana en píxeles lógicos, como `800x600` |
 | `ASCUA_DEBUG_QUERY` | Texto inicial de la paleta (`ASCUA_DEBUG_OPEN=comandos`) o de la búsqueda del historial (`historial`); con `menu-pestana`, número de la pestaña (desde 0) |
