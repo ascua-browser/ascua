@@ -858,7 +858,7 @@ impl AscuaApp {
                 Action::Navigate => {
                     self.navigate_from_input();
                     self.close_suggestions();
-                    self.mostrar_pagina_estrecha();
+                    self.mostrar_pagina();
                 }
                 Action::NavigateTo(url) => {
                     if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
@@ -866,7 +866,7 @@ impl AscuaApp {
                     }
                     self.url_input = url;
                     self.close_suggestions();
-                    self.mostrar_pagina_estrecha();
+                    self.mostrar_pagina();
                 }
                 Action::Back => {
                     if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
@@ -1062,9 +1062,10 @@ impl AscuaApp {
         self.set_notice(t(Texto::MotorReiniciado));
     }
 
-    /// En una ventana estrecha los paneles tapan la página: al navegar desde
-    /// ellos o desde la barra, cerrarlos.
-    fn mostrar_pagina_estrecha(&mut self) {
+    /// Al navegar, que se vea la página: se cierra Ajustes y, en una ventana
+    /// estrecha (donde los paneles la tapan), todo lo abierto.
+    fn mostrar_pagina(&mut self) {
+        self.show_settings = false;
         if self.ancho_ventana < UMBRAL_OCULTA {
             self.close_overlays();
         }

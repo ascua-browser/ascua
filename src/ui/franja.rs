@@ -11,7 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
-use crate::i18n::{self, Texto, t};
+use crate::i18n::{self, Idioma, Texto, t};
 use crate::memoria;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{
@@ -19,9 +19,9 @@ use crate::ui::disposicion::{
 };
 use crate::ui::theme::{
     AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_BACK, ICON_FORWARD, ICON_GLOBE, ICON_INFO,
-    ICON_LOCK, ICON_REFRESH, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK, PESTANA_ENCIMA,
-    PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO, peso_negrita,
-    toolbar_logo_rgba,
+    ICON_LOCK, ICON_REFRESH, ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK,
+    PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO,
+    peso_negrita, toolbar_logo_rgba,
 };
 use crate::util::{display_url, quality_factor};
 use crate::ventana::{self, Area, Arrastre};
@@ -77,6 +77,16 @@ fn texto_de_url(url: &str, ancho: f32) -> egui::text::LayoutJob {
     }
     job.wrap = egui::text::TextWrapping::truncate_at_width(ancho.max(0.0));
     job
+}
+
+/// Lo que dice la barra, atenuado, mientras se ve una página de Ascua en lugar
+/// de la de la pestaña.
+fn texto_de_pagina_interna(idioma: Idioma, nombre: Texto) -> String {
+    format!(
+        "{} · {}",
+        i18n::en_idioma(idioma, nombre),
+        i18n::en_idioma(idioma, Texto::PaginaDeAscua)
+    )
 }
 
 /// Botón de la franja: fondo al pasar el ratón.
@@ -420,6 +430,16 @@ impl AscuaApp {
         );
         let y = pildora.center().y;
 
+        // Con Ajustes abierto no se está viendo la pestaña: ni su seguridad, ni
+        // su marcador, ni su bloqueador.
+        if self.show_settings {
+            let centro = pos2(pildora.left() + 18.0, y);
+            self.glifo(ui, centro, ICON_SETTINGS, "*", TEXT_SOFT, 12.0);
+            let derecha = pildora.right() - 10.0;
+            self.draw_url_field(ui, pildora.left() + 33.0, derecha, y, pending);
+            return;
+        }
+
         // Icono de seguridad del sitio (candado HTTPS / privado / globo).
         let (url, privada) = self
             .tabs
@@ -507,11 +527,16 @@ impl AscuaApp {
             None if !self.hover_hint.is_empty() => Some((self.hover_hint.clone(), TEXT_SOFT)),
             None => None,
         };
+        let interna = self
+            .show_settings
+            .then(|| texto_de_pagina_interna(i18n::idioma(), Texto::Ajustes));
         let actual = self
             .tabs
             .active_tab()
             .map(|t| display_url(&t.url))
             .unwrap_or_default();
+        // Un aviso o una ayuda van por delante del nombre de la página interna.
+        let mensaje = mensaje.or_else(|| interna.map(|texto| (texto, TEXT_SOFT)));
         let encima = if enfocada {
             None
         } else if let Some((texto, color)) = mensaje {
@@ -715,6 +740,18 @@ mod tests {
         );
         // La marca sigue cabiendo delante.
         assert!(x > 120.0);
+    }
+
+    #[test]
+    fn una_pagina_interna_se_nombra_en_su_idioma() {
+        assert_eq!(
+            texto_de_pagina_interna(Idioma::Es, Texto::Ajustes),
+            "Ajustes · Página de Ascua"
+        );
+        assert_eq!(
+            texto_de_pagina_interna(Idioma::En, Texto::Ajustes),
+            "Settings · Ascua page"
+        );
     }
 
     #[test]
