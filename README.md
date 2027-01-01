@@ -25,6 +25,7 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Recuperación ante crash del renderer (y recreación del engine si muere el browser process)
 - Pestañas en una columna lateral plegable (se pliega sola en ventanas estrechas), con la barra de direcciones integrada en la barra de título
 - Buscador de pestañas en la columna (Ctrl+Shift+A): filtra por título y dirección, con flechas, Enter y Esc
+- Pestañas que se arrastran en la columna: reordenar, meter o sacar de grupos y fijar o desfijar (Esc o soltar fuera cancela; con el buscador en uso no se arrastra)
 - Paleta de comandos (Ctrl+K)
 - Altavoz en las pestañas que suenan, para silenciarlas una a una
 - Pestañas fijadas, en una cuadrícula de iconos arriba de la columna (menú contextual o paleta); se conservan entre arranques
@@ -92,6 +93,7 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
 | `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo` o `nombre-grupo` |
 | `ASCUA_DEBUG_FILTER` | Texto con el que arranca el buscador de pestañas de la columna |
+| `ASCUA_DEBUG_DRAG` | Pinta una pestaña como si se estuviera arrastrando, sin soltarla: número (desde 0) y punto de la ventana en píxeles lógicos, como `2@120,300` |
 | `ASCUA_DEBUG_PIN` | Pestañas de la sesión que se fijan al arrancar, por su número desde 0: `0,2`. Queda guardado |
 | `ASCUA_DEBUG_MUTE` | Pestañas de la sesión que arrancan silenciadas, por su número desde 0: `1,3` |
 | `ASCUA_DEBUG_COLUMN` | `plegada` o `desplegada`: estado de la columna de pestañas, sin guardarlo |

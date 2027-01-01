@@ -65,6 +65,16 @@ pub enum Sonido {
     Silenciada,
 }
 
+/// Dónde se suelta una pestaña arrastrada.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Destino {
+    /// Posición de inserción, contada antes de sacar la que se mueve.
+    pub indice: usize,
+    pub grupo: Option<u32>,
+    /// A la rejilla de fijadas (que no tienen grupo).
+    pub fijada: bool,
+}
+
 /// Grupo de pestañas: nombre + color + colapsado. Estilo grupos de Chrome/Edge.
 #[derive(Clone)]
 pub struct TabGroup {
@@ -371,6 +381,51 @@ impl TabManager {
         // En los dos casos, la frontera entre las fijadas y el resto.
         let destino = self.fijadas();
         self.tabs.insert(destino, tab);
+        self.seguir(activa);
+        self.gc_groups();
+        self.compactar();
+    }
+
+    /// Lleva la tab `idx` a `destino`: reordena, la mete o saca de un grupo y la
+    /// fija o desfija. Las privadas no se fijan; si el destino partiría un
+    /// grupo o la frontera de las fijadas, se ajusta al hueco válido.
+    pub fn mover(&mut self, idx: usize, destino: Destino) {
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        if destino.fijada && !tab.fijable() {
+            return;
+        }
+        let grupo = destino
+            .grupo
+            .filter(|&g| !destino.fijada && self.group(g).is_some());
+        let activa = self.tabs.get(self.active).map(|t| t.id);
+        let mut tab = self.tabs.remove(idx);
+        tab.pinned = destino.fijada;
+        tab.group = grupo;
+        let antes = usize::from(idx < destino.indice);
+        let mut hueco = destino.indice.saturating_sub(antes).min(self.tabs.len());
+        let fijadas = self.fijadas();
+        hueco = if destino.fijada {
+            hueco.min(fijadas)
+        } else {
+            hueco.max(fijadas)
+        };
+        let de_su_grupo = |t: &Tab| grupo.is_some() && t.group == grupo;
+        if let Some(primera) = self.tabs.iter().position(de_su_grupo) {
+            let ultima = self.tabs.iter().rposition(de_su_grupo).unwrap_or(primera);
+            hueco = hueco.clamp(primera, ultima + 1);
+        } else {
+            // En medio de otro grupo: detrás de él.
+            while hueco > 0
+                && hueco < self.tabs.len()
+                && self.tabs[hueco].group.is_some()
+                && self.tabs[hueco - 1].group == self.tabs[hueco].group
+            {
+                hueco += 1;
+            }
+        }
+        self.tabs.insert(hueco, tab);
         self.seguir(activa);
         self.gc_groups();
         self.compactar();
@@ -865,6 +920,126 @@ impl TabManager {
 mod tests {
     use super::*;
     use crate::motor::falso::MotorFalso;
+
+    fn a(indice: usize, grupo: Option<u32>) -> Destino {
+        Destino {
+            indice,
+            grupo,
+            fijada: false,
+        }
+    }
+
+    fn fijar_en(indice: usize) -> Destino {
+        Destino {
+            indice,
+            grupo: None,
+            fijada: true,
+        }
+    }
+
+    fn titulos(m: &TabManager) -> Vec<&str> {
+        m.tabs.iter().map(|t| t.title.as_str()).collect()
+    }
+
+    #[test]
+    fn mover_reordena_y_la_activa_sigue_siendo_la_misma() {
+        let mut m = gestor(4);
+        m.active = 0;
+        m.mover(0, a(3, None));
+        assert_eq!(titulos(&m), ["T1", "T2", "T0", "T3"]);
+        assert_eq!(m.active, 2);
+        m.mover(3, a(0, None));
+        assert_eq!(titulos(&m), ["T3", "T1", "T2", "T0"]);
+        // Soltarla donde estaba no cambia nada.
+        m.mover(1, a(1, None));
+        m.mover(1, a(2, None));
+        m.mover(9, a(0, None));
+        assert_eq!(titulos(&m), ["T3", "T1", "T2", "T0"]);
+    }
+
+    #[test]
+    fn mover_mete_en_un_grupo_cambia_de_grupo_y_saca() {
+        let mut m = gestor(5);
+        let g = m.create_group(0);
+        m.assign_group(1, g);
+        let h = m.create_group(2);
+        // Dentro de un grupo, en un punto concreto.
+        m.mover(4, a(1, Some(g)));
+        assert_eq!(titulos(&m), ["T0", "T4", "T1", "T2", "T3"]);
+        assert_eq!(m.tabs[1].group, Some(g));
+        // A otro grupo.
+        m.mover(0, a(4, Some(h)));
+        assert_eq!(titulos(&m), ["T4", "T1", "T2", "T0", "T3"]);
+        assert_eq!(
+            grupos_de_tabs(&m),
+            [Some(g), Some(g), Some(h), Some(h), None]
+        );
+        // Fuera de todo grupo, al final.
+        m.mover(0, a(5, None));
+        assert_eq!(titulos(&m), ["T1", "T2", "T0", "T3", "T4"]);
+        assert_eq!(m.tabs[4].group, None);
+    }
+
+    #[test]
+    fn el_grupo_que_se_queda_vacio_se_borra_y_el_de_una_sola_se_conserva() {
+        let mut m = gestor(3);
+        let g = m.create_group(1);
+        m.mover(1, a(0, Some(g)));
+        assert_eq!(titulos(&m), ["T1", "T0", "T2"]);
+        assert_eq!(ids_de_grupos(&m), [g]);
+        m.mover(0, a(3, None));
+        assert!(m.groups.is_empty());
+    }
+
+    #[test]
+    fn un_grupo_no_se_parte_al_soltar_en_medio_o_fuera_de_el() {
+        let mut m = gestor(4);
+        let g = m.create_group(1);
+        m.assign_group(2, g);
+        // Suelta en medio del grupo: pasa detrás, y el grupo no se mueve.
+        m.mover(0, a(2, None));
+        assert_eq!(titulos(&m), ["T1", "T2", "T0", "T3"]);
+        // Con grupo pero lejos de él: al borde del grupo.
+        m.mover(3, a(4, Some(g)));
+        assert_eq!(titulos(&m), ["T1", "T2", "T3", "T0"]);
+        assert_eq!(m.tabs[2].group, Some(g));
+        // Un grupo que ya no existe no cuenta.
+        m.mover(3, a(3, Some(99)));
+        assert_eq!(m.tabs[3].group, None);
+    }
+
+    #[test]
+    fn soltar_en_la_rejilla_fija_y_sacar_de_ella_desfija() {
+        let mut m = gestor(4);
+        let g = m.create_group(2);
+        m.mover(2, fijar_en(0));
+        assert_eq!(titulos(&m), ["T2", "T0", "T1", "T3"]);
+        assert!(m.tabs[0].pinned && m.tabs[0].group.is_none());
+        assert!(m.group(g).is_none());
+        // Entre las fijadas, en su sitio; más allá de la rejilla, al final.
+        m.mover(3, fijar_en(9));
+        assert_eq!(titulos(&m), ["T2", "T3", "T0", "T1"]);
+        m.mover(1, fijar_en(0));
+        assert_eq!(titulos(&m), ["T3", "T2", "T0", "T1"]);
+        // De la rejilla a la lista.
+        m.mover(0, a(4, None));
+        assert_eq!(titulos(&m), ["T2", "T0", "T1", "T3"]);
+        assert!(!m.tabs[3].pinned);
+        // Nunca por delante de las fijadas.
+        m.mover(3, a(0, None));
+        assert_eq!(titulos(&m), ["T2", "T3", "T0", "T1"]);
+    }
+
+    #[test]
+    fn una_privada_no_se_fija_arrastrando() {
+        let mut m = gestor(2);
+        m.tabs[1].private = true;
+        m.mover(1, fijar_en(0));
+        assert_eq!(titulos(&m), ["T0", "T1"]);
+        assert_eq!(m.fijadas(), 0);
+        m.mover(1, a(0, None));
+        assert_eq!(titulos(&m), ["T1", "T0"]);
+    }
 
     /// Gestor con `n` pestañas sin WebView (estado lazy).
     fn gestor(n: usize) -> TabManager {

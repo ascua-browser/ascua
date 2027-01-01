@@ -22,7 +22,8 @@ use crate::motor::{
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
-use crate::tabs::{self, TabManager};
+use crate::tabs::{self, Destino, TabManager};
+use crate::ui::arrastre::{Arrastre, Zonas};
 use crate::ui::buscador::Buscador;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
@@ -133,6 +134,10 @@ pub(crate) struct AscuaApp {
     pub(crate) notice: Option<(String, Instant)>,
     /// Buscador de pestañas de la columna (ui/buscador.rs).
     pub(crate) filtro: Buscador,
+    /// Pestaña que se está arrastrando en la columna (ui/arrastre.rs).
+    pub(crate) arrastre: Option<Arrastre>,
+    /// Lo pintado en la columna este cuadro, donde se puede soltar.
+    pub(crate) zonas: Zonas,
     /// Lista de pestañas de la ventana estrecha, en el área de la página.
     pub(crate) lista_abierta: bool,
     /// `ASCUA_DEBUG_COLUMN`: pisa el ajuste de plegado hasta que se cambie.
@@ -414,6 +419,8 @@ pub(crate) enum Action {
     CloseScriptTab(u64),
     /// Devolver el teclado a la página.
     FocusPage,
+    /// Soltar en la columna la pestaña (por id) que se arrastraba.
+    MoveTab(u64, Destino),
 }
 
 impl AscuaApp {
@@ -577,6 +584,11 @@ impl AscuaApp {
             self.filtro.texto = texto;
             self.filtro.enfocar = true;
         }
+        // Depuración: ASCUA_DEBUG_DRAG=2@120,300 pinta la pestaña 2 (desde 0) como
+        // si se arrastrara con el ratón en ese punto de la ventana, sin soltarla.
+        self.arrastre = std::env::var("ASCUA_DEBUG_DRAG")
+            .ok()
+            .and_then(|v| self.arrastre_de_depuracion(&v));
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
         // info | comandos | descargas | lista (la de la ventana estrecha) |
         // menu-pestana | menu-grupo | nombre-grupo abre eso una sola vez al
@@ -598,6 +610,23 @@ impl AscuaApp {
             .filter_map(|n| n.trim().parse::<usize>().ok())
             .filter_map(|i| self.tabs.tabs.get(i).map(|t| t.id))
             .collect()
+    }
+
+    fn arrastre_de_depuracion(&self, valor: &str) -> Option<Arrastre> {
+        let (pestana, punto) = valor.split_once('@')?;
+        let (x, y) = punto.split_once(',')?;
+        let punto = egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?);
+        let id = self
+            .tabs
+            .tabs
+            .get(pestana.trim().parse::<usize>().ok()?)?
+            .id;
+        Some(Arrastre {
+            id,
+            desde: punto,
+            activo: true,
+            fijo: Some(punto),
+        })
     }
 
     fn open_panel(&mut self, name: &str) {
@@ -1026,6 +1055,11 @@ impl AscuaApp {
                 Action::DeleteBookmark(id) => {
                     if let Some(s) = &self.storage {
                         let _ = s.remove_bookmark(id);
+                    }
+                }
+                Action::MoveTab(id, destino) => {
+                    if let Some(i) = self.tabs.index_of(id) {
+                        self.tabs.mover(i, destino);
                     }
                 }
                 Action::FocusPage => {

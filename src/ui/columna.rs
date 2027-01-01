@@ -13,7 +13,8 @@ use crate::downloads::Estado;
 use crate::i18n::{self, Texto, t};
 use crate::motor;
 use crate::tabs::{Sonido, TabGroup};
-use crate::ui::buscador::coincidencias;
+use crate::ui::arrastre::{Pieza, Zonas, desplazamiento};
+use crate::ui::buscador::{ALTO_BUSCADOR, coincidencias};
 use crate::ui::dibujo;
 use crate::ui::panel::desplazable_con_rueda;
 use crate::ui::theme::{
@@ -181,8 +182,42 @@ fn linea_de_carga(ui: &egui::Ui, rect: Rect, desde: f32, ancho: f32) {
     }
 }
 
+/// El hueco de «suelta aquí para fijar», cuando todavía no hay fijadas.
+fn draw_pin_slot(ui: &egui::Ui, hueco: Rect, plegada: bool) {
+    let pintor = ui.painter();
+    pintor.rect_filled(hueco, f32::from(RADIO_FILA), FONDO);
+    let esquinas = [
+        hueco.left_top(),
+        hueco.right_top(),
+        hueco.right_bottom(),
+        hueco.left_bottom(),
+        hueco.left_top(),
+    ];
+    pintor.extend(egui::Shape::dashed_line(
+        &esquinas,
+        Stroke::new(1.0, TEXT_SOFT),
+        4.0,
+        3.0,
+    ));
+    if plegada {
+        dibujo::mas(pintor, hueco.center(), 10.0, TEXT_SOFT);
+        return;
+    }
+    let texto = dibujo::linea(
+        pintor,
+        t(Texto::SueltaParaFijar),
+        egui::FontFamily::Proportional,
+        12.0,
+        TEXT_SOFT,
+        hueco.width() - 16.0,
+    );
+    let x = hueco.center().x - texto.size().x / 2.0;
+    dibujo::a_la_izquierda(pintor, x, hueco.center().y, texto, TEXT_SOFT);
+}
+
 /// Datos de una pestaña, copiados para no tener `self.tabs` prestado al pintar.
 struct Fila {
+    id: u64,
     titulo: String,
     host: String,
     grupo: Option<u32>,
@@ -270,6 +305,15 @@ impl AscuaApp {
         if plegada {
             self.filtro.texto.clear();
         }
+        self.zonas = Zonas {
+            columna: area,
+            rejilla_vertical: plegada,
+            ..Default::default()
+        };
+        if panel.is_some() || self.hay_contextual() || self.filtro.filtrando() {
+            // Sin la lista entera a la vista no se arrastra.
+            self.arrastre = None;
+        }
         if let Some(panel) = panel {
             self.draw_side_panel(ui, zona_lista, panel, pending);
         } else {
@@ -292,6 +336,7 @@ impl AscuaApp {
     ) {
         let inerte = self.hay_contextual();
         // El campo antes que la lista: lo escrito vale ya en este cuadro.
+        let arriba = zona;
         let zona = if plegada {
             zona
         } else {
@@ -308,6 +353,7 @@ impl AscuaApp {
                 .map(|(i, t)| {
                     let interna = t.url == motor::NEWTAB_URL || t.url == motor::PRIVATE_NEWTAB_URL;
                     Fila {
+                        id: t.id,
                         titulo: t.titulo_visible(idioma).to_owned(),
                         host: if interna {
                             String::new()
@@ -340,7 +386,25 @@ impl AscuaApp {
         }
         // Las fijadas son las primeras y van aparte, arriba de la lista.
         let fijadas = lista.filas.iter().take_while(|f| f.fijada).count();
-        let zona = self.draw_pinned(ui, zona, &lista, fijadas, pending);
+        self.zonas.pestanas = lista.filas.len();
+        self.zonas.fijadas = fijadas;
+        let mut zona = self.draw_pinned(ui, zona, &lista, fijadas, pending);
+        // Sin fijadas no hay rejilla donde soltar: mientras se arrastra, un
+        // hueco ocupa el sitio del buscador (plegada, uno propio).
+        if fijadas == 0 && self.arrastra_una_fijable() {
+            let alto = if plegada {
+                ALTO_FIJADA_PLEGADA
+            } else {
+                ALTO_BUSCADOR
+            };
+            let sobre = if plegada { zona } else { arriba };
+            let hueco = Rect::from_min_size(sobre.min, vec2(sobre.width(), alto));
+            draw_pin_slot(ui, hueco, plegada);
+            self.zonas.rejilla = Some(hueco);
+            if plegada {
+                zona = zona.with_min_y((hueco.bottom() + 8.0).min(zona.bottom()));
+            }
+        }
         let grupos: Vec<_> = lista.filas.iter().skip(fijadas).map(|f| f.grupo).collect();
         let mut elementos = agrupar(&grupos);
         for elemento in &mut elementos {
@@ -352,7 +416,17 @@ impl AscuaApp {
 
         // La rueda tampoco: es de la tarjeta.
         let salt = ("pestanas", plegada, en_pagina);
+        self.zonas.lista = zona;
+        let arrastrado = self.arrastre.filter(|a| a.activo && a.fijo.is_none());
         desplazable_con_rueda(ui, zona, salt, FONDO, !lista.inerte, |ui| {
+            if arrastrado.is_some()
+                && let Some(raton) = ui.input(|i| i.pointer.latest_pos())
+            {
+                let paso = desplazamiento(raton, zona);
+                if paso != 0.0 {
+                    ui.scroll_with_delta(vec2(0.0, paso));
+                }
+            }
             ui.spacing_mut().item_spacing = vec2(0.0, HUECO_FILAS);
             for elemento in &elementos {
                 match elemento {
@@ -360,6 +434,11 @@ impl AscuaApp {
                         let ancho = ui.available_width();
                         let (rect, _) =
                             ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
+                        let pieza = Pieza::Fila {
+                            indice: *i,
+                            grupo: None,
+                        };
+                        self.zonas.piezas.push((rect, pieza));
                         self.draw_row(ui, rect, &lista, *i, 0.0, pending);
                     }
                     Elemento::Grupo(id, tabs) => {
@@ -369,6 +448,7 @@ impl AscuaApp {
             }
             self.draw_new_tab_row(ui, &lista, pending);
         });
+        self.seguir_arrastre(ui, pending);
     }
 
     /// Las pestañas que responden al buscador, en una sola lista: también las
@@ -459,6 +539,7 @@ impl AscuaApp {
         let visible = natural.min((zona.height() / 2.0).max(alto));
         let caja = Rect::from_min_size(zona.min, vec2(zona.width(), visible));
         let salt = ("fijadas", lista.plegada, lista.en_pagina);
+        self.zonas.rejilla = Some(caja);
         desplazable_con_rueda(ui, caja, salt, FONDO, !lista.inerte, |ui| {
             let ancho = ui.available_width();
             let (area, _) = ui.allocate_exact_size(vec2(ancho, natural), Sense::hover());
@@ -467,6 +548,7 @@ impl AscuaApp {
                 let (columna, fila) = ((i % columnas) as f32, (i / columnas) as f32);
                 let esquina = area.min + vec2(columna * (lado + hueco), fila * (alto + hueco));
                 let rect = Rect::from_min_size(esquina, vec2(lado, alto));
+                self.zonas.piezas.push((rect, Pieza::Fijada(i)));
                 self.draw_pin(ui, rect, lista, i, pending);
             }
         });
@@ -487,6 +569,9 @@ impl AscuaApp {
     ) {
         let fila = &lista.filas[i];
         let resp = ui.interact(rect, ui.id().with(("fijada", i)), lista.sentido());
+        if !lista.inerte {
+            self.vigilar_pulsacion(ui, &resp, fila.id);
+        }
         resp.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
@@ -598,6 +683,15 @@ impl AscuaApp {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, grupo.name.clone())
         });
+        if let (Some(&primera), Some(&ultima)) = (tabs.first(), tabs.last()) {
+            let pieza = Pieza::Cabecera {
+                grupo: id,
+                primera,
+                tras_ultima: ultima + 1,
+                plegado: grupo.collapsed,
+            };
+            self.zonas.piezas.push((cabecera, pieza));
+        }
         if resp.clicked() {
             pending.push(Action::ToggleGroup(id));
         }
@@ -663,6 +757,11 @@ impl AscuaApp {
                 } else {
                     (rect.shrink2(vec2(3.0, 0.0)), 1.0)
                 };
+                let pieza = Pieza::Fila {
+                    indice: i,
+                    grupo: Some(id),
+                };
+                self.zonas.piezas.push((rect, pieza));
                 self.draw_row(ui, rect, lista, i, sangria, pending);
             }
             ui.add_space(if lista.plegada { 0.0 } else { 1.0 });
@@ -671,6 +770,7 @@ impl AscuaApp {
         let abajo = ui.cursor().top() - if grupo.collapsed { HUECO_FILAS } else { 0.0 };
         let izquierda = ui.max_rect().left();
         let caja = Rect::from_min_max(pos2(izquierda, arriba), pos2(izquierda + ancho, abajo));
+        self.zonas.grupos.push((id, caja));
         let tinte = mezcla(FONDO, color, TINTE_GRUPO);
         if lista.plegada {
             // Tramo con el borde izquierdo del color del grupo.
@@ -706,6 +806,9 @@ impl AscuaApp {
         let fila = &lista.filas[i];
         let id = ui.id().with(("pestana", i));
         let resp = ui.interact(rect, id, lista.sentido());
+        if !lista.inerte && !lista.filtrando {
+            self.vigilar_pulsacion(ui, &resp, fila.id);
+        }
         resp.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
@@ -908,6 +1011,7 @@ impl AscuaApp {
         let plegada = lista.plegada;
         let ancho = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(ancho, ALTO_FILA), Sense::hover());
+        self.zonas.piezas.push((rect, Pieza::Final));
         let resp = ui.interact(rect, ui.id().with("nueva"), lista.sentido());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(Texto::NuevaPestana))
@@ -1339,6 +1443,87 @@ mod tests {
         let ancho = (248.0 - 2.0 * MARGEN - 3.0 * 4.0) / 4.0;
         let marca = pos2(MARGEN + ancho - 10.0, ARRIBA + 10.0);
         assert!(matches!(banco.clic(marca)[..], [Action::ToggleMute(0)]));
+    }
+
+    fn boton(en: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: en,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Pulsa en `desde`, lleva el ratón a `hasta` y suelta.
+    fn arrastrar(banco: &mut Banco, desde: egui::Pos2, hasta: egui::Pos2) -> Vec<Action> {
+        let mut pedido = banco
+            .cuadro(vec![egui::Event::PointerMoved(desde), boton(desde, true)])
+            .0;
+        pedido.extend(banco.cuadro(vec![egui::Event::PointerMoved(hasta)]).0);
+        pedido.extend(banco.cuadro(Vec::new()).0);
+        pedido.extend(banco.cuadro(vec![boton(hasta, false)]).0);
+        pedido
+    }
+
+    /// El único movimiento pedido: qué posición se llevaba y a dónde.
+    fn movida(banco: &Banco, pedido: &[Action]) -> (usize, usize, Option<u32>, bool) {
+        match *pedido {
+            [Action::MoveTab(id, d)] => {
+                let i = banco.app.tabs.index_of(id).unwrap();
+                (i, d.indice, d.grupo, d.fijada)
+            }
+            _ => panic!("se esperaba un movimiento y hay {} acciones", pedido.len()),
+        }
+    }
+
+    #[test]
+    fn arrastrar_una_fila_la_mueve_y_no_la_activa() {
+        let mut banco = Banco::nuevo(false);
+        let hasta = centro_de_fila(5) + vec2(0.0, 8.0);
+        let pedido = arrastrar(&mut banco, centro_de_fila(2), hasta);
+        assert_eq!(movida(&banco, &pedido), (2, 6, None, false));
+        assert!(banco.app.arrastre.is_none());
+    }
+
+    #[test]
+    fn un_temblor_por_debajo_del_umbral_sigue_siendo_un_clic() {
+        let mut banco = Banco::nuevo(false);
+        let desde = centro_de_fila(2);
+        let pedido = arrastrar(&mut banco, desde, desde + vec2(3.0, 3.0));
+        assert!(matches!(pedido[..], [Action::ActivateTab(2)]));
+    }
+
+    #[test]
+    fn soltar_fuera_de_la_columna_o_pulsar_escape_cancela() {
+        let mut banco = Banco::nuevo(false);
+        let desde = centro_de_fila(2);
+        assert!(arrastrar(&mut banco, desde, pos2(600.0, desde.y)).is_empty());
+        assert!(banco.app.arrastre.is_none());
+
+        banco.cuadro(vec![egui::Event::PointerMoved(desde), boton(desde, true)]);
+        let hasta = centro_de_fila(8);
+        banco.cuadro(vec![egui::Event::PointerMoved(hasta)]);
+        assert!(banco.app.arrastre.is_some_and(|a| a.activo));
+        // `draw_column` no recoge atajos: lo hace la aplicación antes.
+        banco.app.arrastre = None;
+        assert!(banco.cuadro(vec![boton(hasta, false)]).0.is_empty());
+    }
+
+    #[test]
+    fn arrastrar_al_hueco_de_arriba_fija_y_a_la_cabecera_de_grupo_agrupa() {
+        let mut banco = Banco::nuevo(false);
+        // Sin fijadas, el hueco sale donde el buscador.
+        let pedido = arrastrar(&mut banco, centro_de_fila(4), pos2(100.0, 4.0 + 15.0));
+        assert_eq!(movida(&banco, &pedido), (4, 0, None, true));
+
+        let g = banco.app.tabs.create_group(0);
+        banco.cuadro(Vec::new());
+        // La cabecera del grupo es lo primero de la lista: por abajo, dentro.
+        let cabecera = pos2(100.0, ARRIBA + 3.0 + 20.0);
+        let desde = centro_de_fila(6) + vec2(0.0, 40.0);
+        let pedido = arrastrar(&mut banco, desde, cabecera);
+        let (_, indice, grupo, fijada) = movida(&banco, &pedido);
+        assert_eq!((indice, grupo, fijada), (0, Some(g), false));
     }
 
     fn tecla(key: egui::Key) -> egui::Event {

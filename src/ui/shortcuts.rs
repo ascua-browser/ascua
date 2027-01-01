@@ -6,6 +6,12 @@ impl AscuaApp {
     /// Atajos cuando el foco está en la UI egui (barra, paneles).
     pub(crate) fn collect_shortcuts(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        // Antes que nada: Esc suelta lo que se arrastra sin mover nada.
+        if self.arrastre.is_some_and(|a| a.activo)
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.arrastre = None;
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
             self.toggle_settings();
         }
