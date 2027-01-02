@@ -2,7 +2,7 @@
 
 *[Read in English](PRIVACY.md)*
 
-Este documento describe Ascua 0.1.3, el navegador para Windows publicado en <https://github.com/ascua-browser/ascua>.
+Este documento describe Ascua 0.4.0, el navegador para Windows publicado en <https://github.com/ascua-browser/ascua>.
 
 Ascua **no tiene telemetría, analítica ni informes de fallos propios**, no tiene cuentas de usuario y no sincroniza tus datos con ningún sitio. El proyecto no tiene servidores. Como cualquier navegador, usa la red para las páginas que visitas, y además hace algunas conexiones por su cuenta, que se detallan abajo.
 
@@ -16,7 +16,7 @@ Ascua se apoya en el runtime WebView2 de Microsoft, que tiene su propio comporta
 |---|---|
 | Destino | GitHub: `api.github.com` (lista de lanzamientos de `ascua-browser/ascua`) y los archivos de los lanzamientos alojados en GitHub |
 | Motivo | Saber si hay una versión nueva y descargarla |
-| Cuándo | Unos 30 segundos después de arrancar, luego cada 24 horas, y cuando lo pides en Ajustes. Solo en copias instaladas o descomprimidas desde un lanzamiento, no en las compiladas desde el código |
+| Cuándo | Unos 30 segundos después de arrancar, luego cada 24 horas, al volver a activar el ajuste y cuando lo pides en Ajustes. Solo en copias instaladas o descomprimidas desde un lanzamiento, no en las compiladas desde el código |
 | Qué se envía | Una petición HTTPS corriente. Ascua no añade ningún identificador. Como en cualquier conexión, GitHub ve tu dirección IP y las cabeceras habituales |
 | Cómo desactivarlo | Ajustes → desactiva "Buscar e instalar actualizaciones automáticamente", o define la variable de entorno `ASCUA_NO_UPDATE=1` |
 
@@ -40,11 +40,28 @@ Lo que escribes en la barra de direcciones, la paleta de comandos o la página d
 
 ### Asistente
 
-Ascua no tiene IA propia. Si eliges un asistente (ChatGPT, Claude o Grok), su web solo se abre cuando usas el botón, el atajo, un comando o el acceso de la nueva pestaña, con tu sesión, como cualquier otra. Al preguntar desde la paleta, lo que has escrito (o, en «Preguntar sobre esta página», la dirección de la página, nunca su contenido) va en la dirección que se carga; algunas de esas webs envían la pregunta en cuanto se abre. Se aplica la política de privacidad del asistente. Con «Ninguno» en Ajustes no queda nada de esto.
+Ascua no tiene IA propia y nunca envía por su cuenta el contenido de una página a nadie. Si eliges un asistente (ChatGPT, Claude o Grok), su web solo se abre cuando usas el botón del asistente, el atajo de teclado, un comando o el acceso de la nueva pestaña, con tu sesión, como cualquier otra. Se muestra en un panel lateral, o en una pestaña si la ventana es demasiado estrecha o lo pides.
+
+Al preguntar desde la paleta de comandos, la pregunta va en la dirección que se carga, y algunas de esas webs la envían en cuanto se abre:
+
+| Comando | Qué va en la dirección |
+|---|---|
+| Preguntar al asistente lo que has escrito | Tu texto, hasta 2000 caracteres |
+| «Preguntar sobre esta página» | La dirección de la página sin usuario ni contraseña, con su ruta, consulta y fragmento. Nunca el contenido. Solo se ofrece en páginas web (`http` o `https`) de pestañas que no son privadas |
+
+El asistente nunca es privado: usa las mismas cookies y caché que tus pestañas normales, también si preguntas lo que has escrito con una pestaña privada delante. Lo que ves en el panel lateral no se añade al historial de Ascua ni a la sesión guardada. Cuando el asistente se abre en una pestaña, es una pestaña normal: su dirección, que puede incluir tu pregunta, se guarda en el historial y en la sesión.
+
+Se aplica la política de privacidad del asistente. Con «Ninguno» en Ajustes no hay botón, atajo, comandos, panel ni acceso en la nueva pestaña.
 
 ### Todo lo demás
 
 El resto del tráfico sale de lo que haces tú: las páginas que abres (incluidos sus iconos y demás recursos) y los archivos que descargas. Los accesos directos de la página de nueva pestaña (GitHub, YouTube, Reddit y el asistente que elijas) solo conectan si pulsas en ellos.
+
+## Comunicación dentro de tu equipo
+
+Solo hay un Ascua en marcha por cada carpeta de datos. Si lo arrancas otra vez, por ejemplo al abrir con él un enlace o un archivo, el proceso nuevo le pasa al que ya está abierto lo que has pedido y termina. Usa un canal con nombre de Windows que rechaza las conexiones remotas: nada sale a la red. El mensaje solo lleva la dirección web o el archivo local que hay que abrir, o la petición de una pestaña nueva, y se abre en una pestaña normal.
+
+Para no instalar una actualización con otra copia en marcha, Ascua también comprueba qué programas se están ejecutando en el equipo. Esa lista no se guarda ni se envía.
 
 ## Datos que se guardan en tu equipo
 
@@ -77,7 +94,7 @@ Las páginas las pinta el runtime WebView2, un componente de Microsoft instalado
 
 ## Terceros
 
-GitHub, EasyList, el buscador que elijas, los sitios que visites y Microsoft tratan las peticiones que reciben según sus propias políticas. La de GitHub es la [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+GitHub, EasyList, el buscador y el asistente que elijas, los sitios que visites y Microsoft tratan las peticiones que reciben según sus propias políticas. La de GitHub es la [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Cambios y dudas
 

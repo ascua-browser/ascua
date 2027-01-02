@@ -19,7 +19,7 @@ Fuente: [condiciones](https://signpath.org/terms) (la página se declara borrado
 | Firmar solo binarios construidos de código propio | Dudoso | `Update.exe`, el stub y `Setup.exe` son plantillas de Velopack (que las publica sin firmar) |
 | Nombre y versión de producto fijados en los metadatos | Cumple en `ascua.exe`, stub y `Setup.exe`; no en `Update.exe` | `Update.exe` dice `Velopack 1.2.161` |
 | Sin herramientas de intrusión | Cumple | |
-| Privacidad: describirla; si se envían datos del usuario, mostrarla al instalar y poder desactivarlo | Dudoso | No hay telemetría y las conexiones propias se desactivan, pero el instalador no enseña la política. `PRIVACY.md` dice describir la 0.1.3: actualizarla antes de solicitar |
+| Privacidad: describirla; si se envían datos del usuario, mostrarla al instalar y poder desactivarlo | Dudoso | No hay telemetría y las conexiones propias se desactivan, pero el instalador no enseña la política. `PRIVACY.md` ya describe la 0.4.0 |
 | Avisar de cambios en el sistema | Dudoso | El instalador de Velopack crea accesos directos y la entrada de desinstalación sin preguntar |
 | Desinstalación | Cumple | |
 | Autenticación en varios pasos (repositorio y SignPath) | GitHub cumple (la organización la exige); SignPath pendiente | |

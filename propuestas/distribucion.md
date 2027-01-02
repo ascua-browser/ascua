@@ -22,7 +22,7 @@ Estado al 2027-01-02, versión 0.4.0. **No se ha enviado, dado de alta ni acepta
 
 ## SignPath
 
-No cumple: reputación. Dudosos: cargador de WebView2 (propietario), fuente con licencia no OSI, firmar binarios de Velopack, política de privacidad en la instalación, cambios sin aviso. Pendientes: publicar la política de firma, actualizar `PRIVACY.md`, cuenta con doble factor. El resto se cumple.
+No cumple: reputación. Dudosos: cargador de WebView2 (propietario), fuente con licencia no OSI, firmar binarios de Velopack, política de privacidad en la instalación, cambios sin aviso. Pendientes: publicar la política de firma, cuenta con doble factor. El resto se cumple.
 
 ## Qué tienes que hacer en persona, en orden
 
@@ -32,7 +32,7 @@ No cumple: reputación. Dudosos: cargador de WebView2 (propietario), fuente con 
 | 2. Probar los manifiestos en Windows Sandbox | |
 | 3. Fork, pull request y CLA en `microsoft/winget-pkgs` | Sin plazo publicado; sin respuesta a una petición de cambios se cierra a los 10 días |
 | 4. En cada versión: actualizar el manifiesto, a mano o con `wingetcreate` | |
-| 5. Más adelante: actualizar `PRIVACY.md`, preguntar a SignPath por WebView2, la fuente y Velopack, y rellenar el formulario | Sin plazo publicado |
+| 5. Más adelante: preguntar a SignPath por WebView2, la fuente y Velopack, y rellenar el formulario | Sin plazo publicado |
 | 6. Si aceptan: doble factor, secreto y variable en GitHub, configuraciones de artefacto, activar `release-firmado.yml`, quitar el aviso de «aún sin firmar» | |
 | 7. En cada versión firmada: aprobar dos peticiones | El flujo propuesto espera 2 h cada una |
 
