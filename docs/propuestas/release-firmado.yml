@@ -1,0 +1,198 @@
+# PROPUESTA, SIN ACTIVAR. Sustituiría a .github/workflows/release.yml cuando
+# SignPath Foundation haya aceptado el proyecto. Aquí no lo ejecuta GitHub.
+# No se ha probado contra SignPath: no hay cuenta ni identificadores.
+#
+# Antes de copiarlo a .github/workflows/release.yml:
+#   - mover firmar-con-signpath.ps1 a scripts/ (la ruta de abajo ya lo supone);
+#   - crear el secreto SIGNPATH_API_TOKEN y la variable SIGNPATH_ORGANIZATION_ID;
+#   - ajustar los slugs (proyecto, política, configuraciones de artefacto) a los
+#     que se creen en SignPath;
+#   - crear en SignPath las dos configuraciones de artefacto del final.
+#
+# Cada versión pide DOS aprobaciones manuales: binarios y, después, instalador.
+name: Publicar versión
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  REPOSITORIO: https://github.com/ascua-browser/ascua
+  VPK_VERSION: 1.2.161
+
+jobs:
+  publicar:
+    name: Compilar, firmar, empaquetar y publicar
+    # SignPath exige ejecutores alojados por GitHub para verificar el origen.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Comprobar que el tag coincide con la versión de Cargo.toml
+        shell: pwsh
+        run: |
+          $paquete = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          $version = $paquete.version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            Write-Host "::error::El tag $env:GITHUB_REF_NAME no coincide con la versión $version de Cargo.toml"
+            exit 1
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Preparar la carpeta que se empaqueta
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path publish | Out-Null
+          Copy-Item target/release/ascua.exe publish/
+
+      - name: Instalar vpk
+        run: dotnet tool install -g vpk --version ${{ env.VPK_VERSION }}
+
+      # Primera pasada: solo sirve para recoger lo que hay que firmar.
+      # Squirrel.exe (el futuro Update.exe) queda fuera porque es un binario de
+      # Velopack y las condiciones de SignPath solo admiten firmar lo propio.
+      # Si SignPath lo autoriza, quitar --signExclude de las DOS pasadas y
+      # añadirlo a la configuración de artefacto `binarios`.
+      - name: Recoger los ejecutables
+        shell: pwsh
+        run: |
+          $plantilla = "pwsh -NoProfile -File $PWD\scripts\firmar-con-signpath.ps1 capturar $PWD\sin-firmar {{file}}"
+          vpk pack --packId AscuaBrowser --packVersion $env:VERSION --packDir publish `
+            --runtime win-x64 --mainExe ascua.exe --packTitle "Ascua" `
+            --packAuthors "Ascua Browser" --icon assets/ascua.ico `
+            --signTemplate $plantilla --signExclude 'Squirrel\.exe$' --outputDir captura
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Subir los ejecutables sin firmar
+        id: binarios
+        uses: actions/upload-artifact@v4
+        with:
+          name: sin-firmar
+          path: sin-firmar/
+          if-no-files-found: error
+
+      - name: Firmar los ejecutables (aprobación manual 1)
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ascua
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: binarios
+          github-artifact-id: ${{ steps.binarios.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: firmados
+
+      # Con la versión anterior a mano, `vpk pack` genera además el delta.
+      - name: Descargar la versión anterior
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          vpk download github --repoUrl $env:REPOSITORIO --token $env:TOKEN
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::No se descargó ninguna versión anterior: no habrá delta"
+          }
+          exit 0
+
+      - name: Empaquetar con los ejecutables firmados
+        shell: pwsh
+        run: |
+          $plantilla = "pwsh -NoProfile -File $PWD\scripts\firmar-con-signpath.ps1 sustituir $PWD\firmados {{file}}"
+          vpk pack --packId AscuaBrowser --packVersion $env:VERSION --packDir publish `
+            --runtime win-x64 --mainExe ascua.exe --packTitle "Ascua" `
+            --packAuthors "Ascua Browser" --icon assets/ascua.ico `
+            --signTemplate $plantilla --signExclude 'Squirrel\.exe$'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Subir el instalador sin firmar
+        id: instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: instalador-sin-firmar
+          path: Releases/AscuaBrowser-win-Setup.exe
+          if-no-files-found: error
+
+      - name: Firmar el instalador (aprobación manual 2)
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ascua
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: instalador
+          github-artifact-id: ${{ steps.instalador.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: instalador-firmado
+
+      - name: Comprobar las firmas
+        shell: pwsh
+        run: |
+          Copy-Item instalador-firmado/AscuaBrowser-win-Setup.exe Releases/ -Force
+          $archivos = @('Releases/AscuaBrowser-win-Setup.exe') + (Get-ChildItem firmados -Filter *.exe).FullName
+          foreach ($archivo in $archivos) {
+            $firma = Get-AuthenticodeSignature $archivo
+            if ($firma.Status -ne 'Valid') {
+              Write-Host "::error::$archivo no tiene una firma válida ($($firma.Status))"
+              exit 1
+            }
+          }
+
+      - name: Publicar en GitHub
+        shell: pwsh
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          vpk upload github
+          --repoUrl $env:REPOSITORIO
+          --publish
+          --releaseName "Ascua $env:VERSION"
+          --tag "v$env:VERSION"
+          --token $env:TOKEN
+
+# --------------------------------------------------------------------------
+# Configuraciones de artefacto que habría que crear en SignPath (XML).
+#
+# binarios:
+#   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+#     <parameters><parameter name="version" required="true" /></parameters>
+#     <zip-file>
+#       <pe-file-set product-name="Ascua" product-version="${version}">
+#         <include path="ascua.exe" />
+#         <include path="Ascua_ExecutionStub.exe" />
+#         <for-each><authenticode-sign /></for-each>
+#       </pe-file-set>
+#     </zip-file>
+#   </artifact-configuration>
+#
+# instalador:
+#   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+#     <parameters><parameter name="version" required="true" /></parameters>
+#     <zip-file>
+#       <pe-file path="AscuaBrowser-win-Setup.exe" product-name="Ascua" product-version="${version}">
+#         <authenticode-sign />
+#       </pe-file>
+#     </zip-file>
+#   </artifact-configuration>
