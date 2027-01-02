@@ -2,7 +2,7 @@
 
 *[Leer en español](PRIVACY.es.md)*
 
-This document describes Ascua 0.1.3, the Windows browser published at <https://github.com/ascua-browser/ascua>.
+This document describes Ascua 0.4.0, the Windows browser published at <https://github.com/ascua-browser/ascua>.
 
 Ascua has **no telemetry, no analytics and no crash reporting of its own**, has no user accounts and does not sync your data anywhere. The project runs no servers. Like any browser it uses the network for the pages you visit, and it also makes a few connections on its own, listed below.
 
@@ -16,7 +16,7 @@ Ascua is built on Microsoft's WebView2 runtime, which has its own network behavi
 |---|---|
 | Destination | GitHub: `api.github.com` (release list of `ascua-browser/ascua`) and the release files hosted on GitHub |
 | Purpose | Find out whether there is a newer version and download it |
-| When | About 30 seconds after startup, then every 24 hours, and when you ask for a check in Settings. Only in copies installed or unpacked from a release, not in builds run from source |
+| When | About 30 seconds after startup, then every 24 hours, when you turn the setting back on, and when you ask for a check in Settings. Only in copies installed or unpacked from a release, not in builds run from source |
 | What is sent | An ordinary HTTPS request. Ascua adds no identifier. As with any connection, GitHub sees your IP address and the standard request headers |
 | How to turn it off | Settings → turn off "Check for and install updates automatically", or set the environment variable `ASCUA_NO_UPDATE=1` |
 
@@ -40,11 +40,28 @@ Text typed in the address bar, the command palette or the new tab page that is n
 
 ### Assistant
 
-Ascua has no AI of its own. If you choose an assistant (ChatGPT, Claude or Grok), its website is opened only when you use the button, the shortcut, a command or the new tab link, with your own session, like any other site. When you ask from the command palette, what you typed (or, for "Ask about this page", the page address, never its content) goes in the address that is loaded; some of those sites send the question as soon as they open. The assistant's privacy policy applies. With "None" in Settings none of this exists.
+Ascua has no AI of its own and never sends the content of a page to anyone on its own. If you choose an assistant (ChatGPT, Claude or Grok), its website is opened only when you use the assistant button, the keyboard shortcut, a command or the new tab link, with your own session, like any other site. It shows in a side panel, or in a tab if the window is too narrow or you ask for one.
+
+When you ask from the command palette, the question goes in the address that is loaded, and some of those sites send it as soon as they open:
+
+| Command | What goes in the address |
+|---|---|
+| Ask the assistant what you typed | Your text, up to 2,000 characters |
+| "Ask about this page" | The address of the page without its username or password, including its path, query and fragment. Never the page content. It is only offered on web pages (`http` or `https`) in tabs that are not private |
+
+The assistant is never private: it uses the same cookies and cache as your normal tabs, also when you ask what you typed while a private tab is in front. What you see in the side panel is not added to Ascua's history or saved session. When the assistant opens in a tab it is a normal tab, so its address, which can include your question, is saved in history and in the session.
+
+The assistant's privacy policy applies. With "None" in Settings there is no button, shortcut, command, panel or new tab link.
 
 ### Everything else
 
 Other traffic comes from what you do: the pages you open (including their icons and other resources) and the files you download. The shortcuts on the new tab page (GitHub, YouTube, Reddit and the assistant you choose) connect only if you click them.
+
+## Communication inside your computer
+
+Only one Ascua runs for each data folder. If you start it again, for example by opening a link or a file with it, the new process hands over what you asked for to the one already running and closes. It uses a Windows named pipe that rejects remote connections: nothing goes to the network. The message only carries the web address or local file to open, or the request for a new tab, and it opens in a normal tab.
+
+To avoid installing an update while another copy is running, Ascua also checks which programs are running on the computer. It does not store or send that list.
 
 ## Data stored on your computer
 
@@ -77,7 +94,7 @@ Pages are rendered by the WebView2 runtime, a Microsoft component installed on y
 
 ## Third parties
 
-GitHub, EasyList, the search engine you choose, the sites you visit and Microsoft handle the requests they receive under their own policies. GitHub's is the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+GitHub, EasyList, the search engine and the assistant you choose, the sites you visit and Microsoft handle the requests they receive under their own policies. GitHub's is the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Changes and questions
 

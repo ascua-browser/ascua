@@ -4,7 +4,7 @@
 
 Browser personal ligero para Windows 11: shell en Rust sobre el runtime **WebView2** del sistema (el Chromium de Edge, sin bundlear engine), con adblock nativo ([adblock-rust](https://github.com/brave/adblock-rust), el engine de Brave). No instala servicios de Windows; mientras está abierto, comprueba en segundo plano si hay una versión nueva (una vez al día) y actualiza las listas de bloqueo, y las dos cosas se pueden desactivar.
 
-**Objetivo de diseño:** usar 20-30% menos RAM que Brave con las mismas pestañas; la medición de [RAM](#ram) no se ha repetido recientemente. La compatibilidad con los sitios es la de WebView2 (Chromium), sin extensiones.
+**Objetivo de diseño:** con las pestañas que no se ven suspendidas, usar 20-30% menos RAM que Brave con las mismas pestañas; la última medición de [RAM](#ram), con la 0.4.0, da un 17 % menos (sin suspenderlas, un 33 % más). La compatibilidad con los sitios es la de WebView2 (Chromium), sin extensiones.
 
 ## Estado
 
@@ -48,15 +48,24 @@ La pregunta viaja en la dirección (`?q=`, hasta 2000 caracteres), un parámetro
 
 ### RAM
 
-Con 8 tabs abiertas (7 suspendidas):
+Medido el 2 de enero de 2027 con Ascua 0.4.0 y Brave 159.1.101.68 en un AMD Ryzen AI 9 HX 370 con 31 GB y Windows 11 (26300), con el equipo al 82–87 % de memoria ocupada. Las mismas 8 páginas de prueba locales, medidas tras 360 s sin tocar nada; 3 pasadas, en MB:
 
-| Browser | RAM |
-|---|---|
-| Ascua | 1298 MB |
-| Brave | 1714 MB |
-| Chrome | 1929 MB |
+| Navegador | Memoria (mediana) | Pasadas | Comprometida (mediana) |
+|---|---|---|---|
+| Ascua, 7 pestañas suspendidas | 330 | 332 / 330 / 330 | 1049 |
+| Ascua sin suspender | 527 | 525 / 529 / 527 | 1056 |
+| Brave | 396 | 387 / 396 / 402 | 632 |
 
-Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañas, Ascua sube a 2103 MB (24% peor que Brave): por pestaña activa WebView2 es Chromium stock y no baja de Brave — el ahorro viene de suspender lo que no se está mirando.
+«Memoria» es el conjunto de trabajo privado de todo el árbol de procesos (la columna «Memoria» del Administrador de tareas). Ascua usa un 17 % menos que Brave con las pestañas suspendidas y un 33 % más sin suspenderlas: el ahorro viene solo de la suspensión. La suspensión saca memoria de la RAM pero no la libera del todo: en memoria privada comprometida Ascua queda por encima de Brave. El panel del asistente está cerrado (abierto suma lo que pese su web). Chrome no se midió: en el equipo de la medición un perfil nuevo no llegaba a cargar las páginas.
+
+Para repetirla (Windows, PowerShell 7; unos 7 minutos por navegador y pasada, sin tocar las ventanas):
+
+```
+cargo build --release
+pwsh scripts/medir-ram.ps1
+```
+
+El script usa perfiles nuevos en la carpeta temporal, descarga las listas de bloqueo para Ascua y cierra solo los procesos que arranca. Brave y Chrome se miden si están instalados; una pasada en la que no se carguen todas las páginas no cuenta.
 
 ### Atajos
 
@@ -161,17 +170,19 @@ Ascua no tiene telemetría ni analítica. Por su cuenta consulta GitHub para act
 
 ## Code signing policy
 
-Los binarios publicados **todavía no están firmados**, por eso Windows SmartScreen puede avisar al abrirlos. Se va a solicitar la firma de código gratuita para proyectos de código abierto a [SignPath Foundation](https://signpath.org/); aún no está concedida.
+Los binarios publicados **todavía no están firmados**, por eso Windows SmartScreen puede avisar al abrirlos. La firma de código gratuita para proyectos de código abierto de [SignPath Foundation](https://signpath.org/) aún no está concedida. Cuando lo esté, se aplicará esta atribución:
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 Roles del proyecto:
 
 | Rol | Quién |
 |---|---|
-| Autor | El mantenedor del repositorio |
-| Revisor | El mantenedor del repositorio |
-| Aprobador de cada firma | El mantenedor del repositorio |
+| Autor | [JuanManiglia](https://github.com/JuanManiglia) |
+| Revisor | [JuanManiglia](https://github.com/JuanManiglia) |
+| Aprobador de cada firma | [JuanManiglia](https://github.com/JuanManiglia) |
 
-Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Política de privacidad: [PRIVACY.es.md](PRIVACY.es.md) ([in English](PRIVACY.md)).
+Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Política de privacidad: [PRIVACY.es.md](PRIVACY.es.md) ([in English](PRIVACY.md)). Política completa: [Code signing policy](https://ascua-browser.github.io/ascua/code-signing.html) ([in English](https://ascua-browser.github.io/ascua/en/code-signing.html)).
 
 ## Compilar
 
@@ -179,7 +190,7 @@ Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Po
 cargo run --release
 ```
 
-Requisitos: Rust estable ≥ 1.95 (edition 2024), Windows 11 con runtime WebView2 Evergreen (ya viene con el sistema). Para medir RAM, ver `bench/measure-ram.ps1`.
+Requisitos: Rust estable ≥ 1.95 (edition 2024), Windows 11 con runtime WebView2 Evergreen (ya viene con el sistema). Para medir la memoria, ver [RAM](#ram).
 
 Para generar el instalador en local, `./scripts/pack.ps1` (requiere `vpk`). Los lanzamientos los publica `.github/workflows/release.yml` al subir un tag `vX.Y.Z` que coincida con la versión de `Cargo.toml`.
 

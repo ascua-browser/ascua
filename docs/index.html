@@ -9,11 +9,21 @@
 <meta name="description" content="Ascua: navegador ligero para Windows 11, en beta. Interfaz en Rust sobre WebView2, bloqueador integrado con el motor de Brave, sin telemetría y con suspensión de pestañas inactivas.">
 <meta property="og:title" content="Ascua Browser (beta) — navegador ligero para Windows 11">
 <meta property="og:description" content="Interfaz en Rust sobre WebView2, bloqueador integrado con el motor de Brave y sin telemetría.">
-<meta property="og:image" content="assets/shot-newtab.png">
+<meta property="og:image" content="https://ascua-browser.github.io/ascua/assets/shot-newtab.png">
+<meta property="og:image:width" content="1920">
+<meta property="og:image:height" content="1200">
+<meta property="og:image:alt" content="Página de nueva pestaña de Ascua">
+<meta property="og:url" content="https://ascua-browser.github.io/ascua/">
+<meta property="og:locale" content="es_ES">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://ascua-browser.github.io/ascua/assets/shot-newtab.png">
+<link rel="canonical" href="https://ascua-browser.github.io/ascua/">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-<link rel="alternate" hreflang="es" href="./">
-<link rel="alternate" hreflang="en" href="en/">
+<link rel="alternate" hreflang="es" href="https://ascua-browser.github.io/ascua/">
+<link rel="alternate" hreflang="en" href="https://ascua-browser.github.io/ascua/en/">
+<link rel="alternate" hreflang="x-default" href="https://ascua-browser.github.io/ascua/">
 <noscript><style>.reveal,.bar{opacity:1!important;transform:none!important}.bar .bar__fill{width:var(--pct)!important}</style></noscript>
 <style>
   @font-face{
@@ -265,6 +275,8 @@
   .bar--other .bar__fill{background:rgba(243,237,230,.3)}
   .bar.is-visible .bar__fill{width:var(--pct)}
   .bar__val{font-size:.88rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+  .perf__meta{margin-top:1rem;font-size:.78rem;line-height:1.6;color:var(--fog-50)}
+  .perf__meta a{text-decoration:underline}
   .perf__note{color:var(--fog-70);font-size:.92rem;border-left:2px solid var(--ambar);padding-left:1rem;max-width:52ch}
   @media (max-width:860px){.perf__grid{grid-template-columns:1fr}}
 
@@ -423,7 +435,7 @@
     <div class="wrap">
       <div class="stats__card reveal">
         <div class="stat">
-          <div class="stat__num"><em>−24%</em></div>
+          <div class="stat__num"><em>−17%</em></div>
           <div class="stat__label">de RAM que Brave · 8 pestañas, 7 suspendidas · medición del autor</div>
         </div>
         <div class="stat">
@@ -458,6 +470,26 @@
     </div>
   </section>
 
+  <section id="asistente">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Asistente</span>
+        <h2>Tu asistente, a un atajo</h2>
+        <p>Elige ChatGPT, Claude o Grok y ábrelo en un panel junto a la página, con el botón de la barra superior o con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> (en ventanas estrechas se abre en una pestaña), o pregunta desde la paleta: «Preguntar a …» y «Preguntar sobre esta página». Ascua no tiene IA propia ni envía nada por su cuenta: abre la web del asistente con tu sesión, como una pestaña, sin claves de API y sin leer el contenido de las páginas. Con «Ninguno» en Ajustes desaparece del todo.</p>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="assets/shot-assistant.png"><div class="shot"><img src="assets/shot-assistant.png" alt="Ascua con una guía de Rust y, a su derecha, el panel del asistente con una conversación de ejemplo" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>El panel, junto a la página. La conversación es un ejemplo, no la web del asistente.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="assets/shot-ask.png"><div class="shot"><img src="assets/shot-ask.png" alt="Paleta de comandos de Ascua con una pregunta escrita y la opción «Preguntar a ChatGPT» al final de la lista" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Escribe en la paleta (<kbd>Ctrl</kbd>+<kbd>K</kbd>) y elige «Preguntar a …».</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
   <section id="caracteristicas">
     <div class="wrap">
       <div class="section__head reveal">
@@ -477,8 +509,8 @@
           <div class="feature__icon">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.8 4.3A8 8 0 1 0 20 17a6.5 6.5 0 0 1-3.2-12.7z"/></svg>
           </div>
-          <h3>Suspensión adaptativa</h3>
-          <p>Lo que no miras no gasta RAM. El umbral se aprieta solo cuando el sistema anda justo de memoria.</p>
+          <h3>Lo que no miras gasta menos</h3>
+          <p>Las pestañas que no se ven se suspenden tras un rato y dejan de ocupar RAM activa. Antes, si el equipo anda justo.</p>
         </article>
         <article class="feature reveal">
           <div class="feature__icon">
@@ -566,29 +598,25 @@
     <div class="wrap">
       <div class="section__head reveal">
         <span class="section__kicker">Rendimiento</span>
-        <h2>Menos RAM, sin trucos</h2>
-        <p>Medido por el autor en su equipo, con 8 pestañas abiertas y 7 de ellas suspendidas por inactividad. En el tuyo las cifras serán otras.</p>
+        <h2>Menos RAM cuando dejas de mirar</h2>
+        <p>Medido con la 0.4.0 en el equipo del autor: las mismas 8 pestañas en Ascua y en Brave, tras 6 minutos sin tocar nada, cuando Ascua ya ha suspendido las 7 que no se ven. En el tuyo las cifras serán otras.</p>
       </div>
       <div class="perf__grid">
         <div class="reveal">
           <div class="bars" id="bars">
-            <div class="bar bar--ascua" style="--pct:67%">
+            <div class="bar bar--ascua" style="--pct:83%">
               <span class="bar__name">Ascua</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1298 MB</span>
-            </div>
-            <div class="bar bar--other" style="--pct:89%">
-              <span class="bar__name">Brave</span>
-              <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1714 MB</span>
+              <span class="bar__val">330 MB</span>
             </div>
             <div class="bar bar--other" style="--pct:100%">
-              <span class="bar__name">Chrome</span>
+              <span class="bar__name">Brave</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1929 MB</span>
+              <span class="bar__val">396 MB</span>
             </div>
           </div>
-          <p class="perf__note">Sin suspender pestañas, Ascua sube a 2103 MB, por encima de Brave: por pestaña activa, WebView2 es Chromium estándar. El ahorro viene de suspender lo que no estás mirando.</p>
+          <p class="perf__note">Sin suspender pestañas, Ascua sube a 527 MB, por encima de Brave: por pestaña activa, WebView2 es Chromium estándar. El ahorro viene de suspender lo que no estás mirando, y suspender saca memoria de la RAM sin liberarla del todo: la memoria comprometida de Ascua (alrededor de 1 GB) sigue siendo mayor que la de Brave (632 MB).</p>
+          <p class="perf__meta">AMD Ryzen AI 9 HX 370, 31 GB, Windows 11; 2 de enero de 2027, Brave 159, con el equipo al 82–87 % de memoria ocupada. Mediana de 3 pasadas del conjunto de trabajo privado de todos los procesos, con páginas de prueba locales y el panel del asistente cerrado. Chrome no se ha podido medir. <a href="https://github.com/ascua-browser/ascua/blob/main/scripts/medir-ram.ps1">Script de medición</a>.</p>
         </div>
         <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
           <img src="assets/shot-newtab.png" alt="Ascua con una pestaña activa y las demás suspendidas, atenuadas" loading="lazy">
@@ -656,6 +684,7 @@
               <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Cerrar pestaña</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Paleta de comandos</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>Buscar pestañas</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Panel del asistente</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Descargas</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Ajustes</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Foco en la barra de URL</td></tr>
@@ -699,6 +728,10 @@
           <p>El motor es el Chromium que Microsoft mantiene y actualiza. Ascua es una beta de un proyecto pequeño, sin auditoría externa: no envía telemetría; por su cuenta solo consulta GitHub para actualizarse y descarga las listas de bloqueo. WebView2 tiene además su propio comportamiento de red. El instalador todavía no está firmado y el código es público.</p>
         </details>
         <details>
+          <summary>¿Qué envía Ascua al asistente?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Nada por su cuenta: su web solo se abre cuando usas el botón, el atajo, un comando o el acceso de la nueva pestaña. Si preguntas desde la paleta, lo que has escrito va en la dirección que se carga; con «Preguntar sobre esta página» va la dirección de la página (sin usuario ni contraseña), nunca su contenido, y no se ofrece en pestañas privadas. Ojo: según el servicio y si tienes la sesión iniciada, esa pregunta puede enviarse nada más abrir, sin que pulses Enter. A partir de ahí se aplica la política de privacidad del asistente.</p>
+        </details>
+        <details>
           <summary>¿Hay versión para Linux o Mac?<span class="plus" aria-hidden="true"></span></summary>
           <p>No. WebView2 solo existe en Windows, así que Ascua es exclusivamente para Windows 11.</p>
         </details>
@@ -719,6 +752,7 @@
         <a data-link="releases" href="https://github.com/ascua-browser/ascua/releases" target="_blank" rel="noopener">Versiones</a>
         <a data-link="license" href="https://github.com/ascua-browser/ascua/blob/main/LICENSE" target="_blank" rel="noopener">Licencia</a>
         <a href="https://github.com/ascua-browser/ascua/blob/main/PRIVACY.es.md">Privacidad</a>
+        <a href="code-signing.html" lang="en">Code signing policy</a>
         <a href="https://github.com/ascua-browser/ascua/issues">Issues</a>
         <a href="https://github.com/ascua-browser/ascua">Código</a>
       </div>
