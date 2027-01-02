@@ -44,6 +44,9 @@ pub struct Tab {
     retenida: bool,
     /// Favicon ya decodificado como textura egui.
     pub favicon: Option<egui::TextureHandle>,
+    /// El mismo, en PNG y al tamaño en que se pinta, para guardarlo con la
+    /// sesión si está fijada.
+    pub favicon_guardado: Option<Arc<[u8]>>,
     /// Última vez que la pestaña estuvo activa (para suspender las inactivas).
     pub last_active: Instant,
     /// Si la WebView está suspendida (memoria liberada, estado preservado).
@@ -112,12 +115,20 @@ impl Tab {
             muted: false,
             retenida: false,
             favicon: None,
+            favicon_guardado: None,
             last_active: Instant::now(),
             suspended: false,
             private: false,
             opener: None,
             enlazada: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// Deja el favicon guardado de una pestaña restaurada como si acabara de
+    /// llegar de la vista: se ve sin cargar la página.
+    pub fn restaurar_favicon(&mut self, png: Arc<[u8]>) {
+        *self.favicon_png.lock().unwrap() = Some(png.to_vec());
+        self.favicon_guardado = Some(png);
     }
 
     /// Lo que hay que pedir al motor para crear la vista de esta pestaña.
@@ -869,13 +880,17 @@ impl TabManager {
         outcome
     }
 
-    /// Snapshot (url, título, group_id, fijada) por tab, para persistir sesión.
+    /// Snapshot (url, título, group_id, fijada, favicon) por tab, para persistir
+    /// sesión.
     /// Excluye las pestañas de incógnito (no deben sobrevivir a un reinicio).
     pub fn snapshot(&self) -> Vec<SessionTab> {
         self.tabs
             .iter()
             .filter(|t| !t.private)
-            .map(|t| (t.url.clone(), t.title.clone(), t.group, t.pinned))
+            .map(|t| {
+                let favicon = t.favicon_guardado.clone().filter(|_| t.pinned);
+                (t.url.clone(), t.title.clone(), t.group, t.pinned, favicon)
+            })
             .collect()
     }
 
@@ -918,6 +933,23 @@ impl TabManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn solo_se_guarda_el_favicon_de_las_fijadas_y_se_restaura() {
+        let icono: super::Arc<[u8]> = super::Arc::from([7u8].as_slice());
+        let mut m = super::TabManager::default();
+        for _ in 0..2 {
+            let mut tab = super::Tab::restored("https://a.es/", "");
+            tab.restaurar_favicon(icono.clone());
+            // Queda en la ranura que la interfaz decodifica, sin vista ninguna.
+            assert_eq!(*tab.favicon_png.lock().unwrap(), Some(vec![7]));
+            assert!(tab.live.is_none());
+            m.tabs.push(tab);
+        }
+        m.tabs[0].pinned = true;
+        let guardados: Vec<_> = m.snapshot().into_iter().map(|t| t.4).collect();
+        assert_eq!(guardados, [Some(icono), None]);
+    }
+
     use super::*;
     use crate::motor::falso::MotorFalso;
 
@@ -1327,8 +1359,20 @@ mod tests {
         assert_eq!(
             m.snapshot(),
             [
-                ("https://0.com".to_owned(), "T0".to_owned(), None, false),
-                ("https://2.com".to_owned(), "T2".to_owned(), Some(g), false),
+                (
+                    "https://0.com".to_owned(),
+                    "T0".to_owned(),
+                    None,
+                    false,
+                    None
+                ),
+                (
+                    "https://2.com".to_owned(),
+                    "T2".to_owned(),
+                    Some(g),
+                    false,
+                    None
+                ),
             ]
         );
     }

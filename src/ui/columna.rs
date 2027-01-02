@@ -2,6 +2,7 @@
 //! curso y los botones del pie. Plegada solo enseña iconos; en una ventana
 //! estrecha ocupa el área de la página.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -255,6 +256,13 @@ impl Lista {
     }
 }
 
+/// El favicon reducido, otra vez en PNG: lo que se guarda pesa poco.
+fn a_png(imagen: &image::RgbaImage) -> Option<Arc<[u8]>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    imagen.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner().into())
+}
+
 impl AscuaApp {
     /// Decodifica los favicons PNG que dejó WebView2 a texturas egui (una vez por cambio).
     pub(crate) fn decode_favicons(&mut self, ctx: &egui::Context) {
@@ -267,6 +275,7 @@ impl AscuaApp {
                     .to_rgba8();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([32, 32], rgba.as_raw());
                 self.favicon_seq += 1;
+                tab.favicon_guardado = a_png(&rgba);
                 tab.favicon = Some(ctx.load_texture(
                     format!("fav-{}", self.favicon_seq),
                     ci,

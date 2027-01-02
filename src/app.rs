@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -509,10 +510,13 @@ impl AscuaApp {
             self.tabs.restore_groups(storage.load_groups());
         }
         if restored.is_empty() {
-            restored = vec![(HOME_URL.to_owned(), String::new(), None, false)];
+            restored = vec![(HOME_URL.to_owned(), String::new(), None, false, None)];
         }
-        for (url, title, group, pinned) in &restored {
+        for (url, title, group, pinned, favicon) in &restored {
             let mut tab = tabs::Tab::restored(url, title);
+            if let Some(png) = favicon.as_ref().filter(|_| *pinned) {
+                tab.restaurar_favicon(Arc::clone(png));
+            }
             tab.pinned = *pinned;
             tab.group = group.filter(|_| !pinned);
             self.tabs.tabs.push(tab);
@@ -1313,7 +1317,7 @@ impl AscuaApp {
             active_idx,
             snapshot_tabs
                 .iter()
-                .map(|(u, _, g, p)| format!("{u}#{g:?}#{p}"))
+                .map(|(u, _, g, p, _)| format!("{u}#{g:?}#{p}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
             groups
@@ -1322,9 +1326,10 @@ impl AscuaApp {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        // Los favicons, como los títulos: hay páginas que los cambian sin parar.
         let titulos = snapshot_tabs
             .iter()
-            .map(|t| t.1.as_str())
+            .map(|(_, titulo, _, _, favicon)| format!("{titulo}#{}", huella(favicon.as_deref())))
             .collect::<Vec<_>>()
             .join("\n");
         let titulos_vencidos = titulos != self.titulos_guardados
@@ -1342,6 +1347,13 @@ impl AscuaApp {
             self.ultimo_guardado = Some(Instant::now());
         }
     }
+}
+
+/// Resumen de un favicon, para saber si ha cambiado sin guardar una copia.
+fn huella(favicon: Option<&[u8]>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    favicon.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(crate) fn hwnd_from(window: &impl HasWindowHandle) -> Option<HWND> {
@@ -1375,7 +1387,7 @@ mod tests {
             let storage = app.storage.as_ref().unwrap();
             let tabs = storage.load_session().unwrap().0;
             tabs.into_iter()
-                .map(|(url, _, grupo, fijada)| (url, grupo, fijada))
+                .map(|(url, _, grupo, fijada, _)| (url, grupo, fijada))
                 .collect::<Vec<_>>()
         };
         let fila = |url: &str, grupo, fijada| (url.to_owned(), grupo, fijada);

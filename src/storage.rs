@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::tabs::TabGroup;
+use std::sync::Arc;
 
 pub struct Bookmark {
     pub id: i64,
@@ -13,7 +14,9 @@ pub struct Bookmark {
 }
 
 /// Pestaña guardada en la sesión: (url, título, group_id, fijada).
-pub type SessionTab = (String, String, Option<u32>, bool);
+/// (url, título, grupo, fijada, favicon en PNG). El favicon solo se guarda de
+/// las fijadas: tras reiniciar se ven sin haber cargado su página.
+pub type SessionTab = (String, String, Option<u32>, bool, Option<Arc<[u8]>>);
 
 /// Sesión cargada: pestañas guardadas e índice de la activa.
 pub type SessionData = (Vec<SessionTab>, usize);
@@ -210,7 +213,8 @@ impl Storage {
                 title     TEXT NOT NULL DEFAULT '',
                 is_active INTEGER NOT NULL DEFAULT 0,
                 group_id  INTEGER,
-                pinned    INTEGER NOT NULL DEFAULT 0
+                pinned    INTEGER NOT NULL DEFAULT 0,
+                favicon   BLOB
             );
             CREATE TABLE IF NOT EXISTS tab_groups (
                 id        INTEGER PRIMARY KEY,
@@ -271,6 +275,13 @@ impl Storage {
                 "ALTER TABLE session_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        // Y el favicon de las fijadas, con el mismo cuidado.
+        if !conn
+            .prepare("SELECT 1 FROM pragma_table_info('session_tabs') WHERE name = 'favicon'")?
+            .exists([])?
+        {
+            conn.execute("ALTER TABLE session_tabs ADD COLUMN favicon BLOB", [])?;
         }
         // Igual para el motivo de interrupción de las descargas.
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN reason TEXT", []);
@@ -624,11 +635,20 @@ impl Storage {
     ) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM session_tabs", [])?;
-        for (i, (url, title, group, pinned)) in tabs.iter().enumerate() {
+        for (i, (url, title, group, pinned, favicon)) in tabs.iter().enumerate() {
             tx.execute(
-                "INSERT INTO session_tabs (position, url, title, is_active, group_id, pinned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![i as i64, url, title, (i == active) as i64, group, pinned],
+                "INSERT INTO session_tabs
+                     (position, url, title, is_active, group_id, pinned, favicon)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    i as i64,
+                    url,
+                    title,
+                    (i == active) as i64,
+                    group,
+                    pinned,
+                    favicon.as_deref()
+                ],
             )?;
         }
         tx.execute("DELETE FROM tab_groups", [])?;
@@ -694,7 +714,8 @@ impl Storage {
     /// Devuelve (pestañas, índice activo). Vacío si no hay sesión.
     pub fn load_session(&self) -> rusqlite::Result<SessionData> {
         let mut stmt = self.conn.prepare(
-            "SELECT url, title, is_active, group_id, pinned FROM session_tabs ORDER BY position",
+            "SELECT url, title, is_active, group_id, pinned, favicon
+             FROM session_tabs ORDER BY position",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -703,17 +724,19 @@ impl Storage {
                 r.get::<_, i64>(2)?,
                 r.get::<_, Option<i64>>(3)?,
                 r.get::<_, bool>(4)?,
+                r.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
         let mut tabs = Vec::new();
         let mut active = 0usize;
         for row in rows {
-            let (url, title, is_active, group, pinned) = row?;
+            let (url, title, is_active, group, pinned, favicon) = row?;
             if is_active != 0 {
                 active = tabs.len();
             }
             let group = group.map(|g| g as u32);
-            tabs.push((normalize_legacy_url(url), title, group, pinned));
+            let favicon = favicon.map(Arc::from);
+            tabs.push((normalize_legacy_url(url), title, group, pinned, favicon));
         }
         Ok((tabs, active))
     }
@@ -1197,9 +1220,21 @@ mod tests {
     fn sesion_ida_y_vuelta_con_activa_y_grupos() {
         let mut s = db();
         let tabs = vec![
-            ("https://a.com".to_owned(), "A".to_owned(), None, true),
-            ("https://b.com".to_owned(), "B".to_owned(), Some(3), false),
-            ("https://c.com".to_owned(), "C".to_owned(), Some(0), false),
+            ("https://a.com".to_owned(), "A".to_owned(), None, true, None),
+            (
+                "https://b.com".to_owned(),
+                "B".to_owned(),
+                Some(3),
+                false,
+                None,
+            ),
+            (
+                "https://c.com".to_owned(),
+                "C".to_owned(),
+                Some(0),
+                false,
+                None,
+            ),
         ];
         s.save_session(&tabs, 1, &[]).unwrap();
         assert_eq!(s.load_session().unwrap(), (tabs, 1));
@@ -1209,12 +1244,30 @@ mod tests {
     fn guardar_sesion_reemplaza_la_anterior() {
         let mut s = db();
         let vieja = vec![
-            ("https://a.com".to_owned(), "A".to_owned(), Some(1), false),
-            ("https://b.com".to_owned(), "B".to_owned(), None, false),
+            (
+                "https://a.com".to_owned(),
+                "A".to_owned(),
+                Some(1),
+                false,
+                None,
+            ),
+            (
+                "https://b.com".to_owned(),
+                "B".to_owned(),
+                None,
+                false,
+                None,
+            ),
         ];
         s.save_session(&vieja, 1, &[grupo(1, "Viejo", [1, 2, 3], false)])
             .unwrap();
-        let nueva = vec![("https://c.com".to_owned(), "C".to_owned(), None, false)];
+        let nueva = vec![(
+            "https://c.com".to_owned(),
+            "C".to_owned(),
+            None,
+            false,
+            None,
+        )];
         s.save_session(&nueva, 0, &[]).unwrap();
         assert_eq!(s.load_session().unwrap(), (nueva, 0));
         assert!(s.load_groups().is_empty());
@@ -1224,7 +1277,7 @@ mod tests {
     fn sesion_vacia_o_indice_fuera_de_rango() {
         let mut s = db();
         assert_eq!(s.load_session().unwrap(), (Vec::new(), 0));
-        let tabs = vec![("https://a.com".to_owned(), String::new(), None, false)];
+        let tabs = vec![("https://a.com".to_owned(), String::new(), None, false, None)];
         s.save_session(&tabs, 7, &[]).unwrap();
         assert_eq!(s.load_session().unwrap(), (tabs, 0));
     }
@@ -1255,8 +1308,14 @@ mod tests {
     fn sesion_guardada_con_urls_antiguas_se_normaliza() {
         let mut s = db();
         let tabs = vec![
-            ("kaze://newtab".to_owned(), String::new(), None, false),
-            ("kaze://private".to_owned(), String::new(), None, false),
+            ("kaze://newtab".to_owned(), String::new(), None, false, None),
+            (
+                "kaze://private".to_owned(),
+                String::new(),
+                None,
+                false,
+                None,
+            ),
         ];
         s.save_session(&tabs, 0, &[]).unwrap();
         let urls: Vec<String> = s
@@ -1288,7 +1347,13 @@ mod tests {
         assert_eq!(
             s.load_session().unwrap(),
             (
-                vec![("https://a.com".to_owned(), "A".to_owned(), None, false)],
+                vec![(
+                    "https://a.com".to_owned(),
+                    "A".to_owned(),
+                    None,
+                    false,
+                    None
+                )],
                 0
             )
         );
@@ -1319,8 +1384,20 @@ mod tests {
         .unwrap();
         let mut s = Storage::from_connection(conn).unwrap();
         let antes = vec![
-            ("https://a.com".to_owned(), "A".to_owned(), None, false),
-            ("https://b.com".to_owned(), "B".to_owned(), Some(2), false),
+            (
+                "https://a.com".to_owned(),
+                "A".to_owned(),
+                None,
+                false,
+                None,
+            ),
+            (
+                "https://b.com".to_owned(),
+                "B".to_owned(),
+                Some(2),
+                false,
+                None,
+            ),
         ];
         assert_eq!(s.load_session().unwrap(), (antes.clone(), 1));
         assert_eq!(s.load_groups()[0].name, "Trabajo");
@@ -1330,6 +1407,23 @@ mod tests {
         s.save_session(&fijada, 0, &[]).unwrap();
         let s = Storage::from_connection(s.conn).unwrap();
         assert_eq!(s.load_session().unwrap(), (fijada, 0));
+    }
+
+    #[test]
+    fn el_favicon_de_una_fijada_sobrevive_al_reinicio() {
+        let mut s = db();
+        let icono: Arc<[u8]> = Arc::from([1u8, 2, 3].as_slice());
+        let tabs = vec![(
+            "https://a.com".to_owned(),
+            "A".to_owned(),
+            None,
+            true,
+            Some(icono),
+        )];
+        s.save_session(&tabs, 0, &[]).unwrap();
+        // Volver a abrirla no intenta crear la columna otra vez.
+        let s = Storage::from_connection(s.conn).unwrap();
+        assert_eq!(s.load_session().unwrap(), (tabs, 0));
     }
 
     #[test]
