@@ -9,11 +9,21 @@
 <meta name="description" content="Ascua: a lightweight browser for Windows 11, in beta. Rust UI on top of WebView2, built-in blocker using Brave's engine, no telemetry, and inactive tabs are suspended.">
 <meta property="og:title" content="Ascua Browser (beta) — a lightweight browser for Windows 11">
 <meta property="og:description" content="Rust UI on WebView2, built-in blocker using Brave's engine and no telemetry.">
-<meta property="og:image" content="../assets/en/shot-newtab.png">
+<meta property="og:image" content="https://ascua-browser.github.io/ascua/assets/en/shot-newtab.png">
+<meta property="og:image:width" content="1920">
+<meta property="og:image:height" content="1200">
+<meta property="og:image:alt" content="Ascua's new tab page">
+<meta property="og:url" content="https://ascua-browser.github.io/ascua/en/">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="es_ES">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://ascua-browser.github.io/ascua/assets/en/shot-newtab.png">
+<link rel="canonical" href="https://ascua-browser.github.io/ascua/en/">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
-<link rel="alternate" hreflang="es" href="../">
-<link rel="alternate" hreflang="en" href="./">
+<link rel="alternate" hreflang="es" href="https://ascua-browser.github.io/ascua/">
+<link rel="alternate" hreflang="en" href="https://ascua-browser.github.io/ascua/en/">
+<link rel="alternate" hreflang="x-default" href="https://ascua-browser.github.io/ascua/">
 <noscript><style>.reveal,.bar{opacity:1!important;transform:none!important}.bar .bar__fill{width:var(--pct)!important}</style></noscript>
 <style>
   @font-face{
@@ -265,6 +275,8 @@
   .bar--other .bar__fill{background:rgba(243,237,230,.3)}
   .bar.is-visible .bar__fill{width:var(--pct)}
   .bar__val{font-size:.88rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+  .perf__meta{margin-top:1rem;font-size:.78rem;line-height:1.6;color:var(--fog-50)}
+  .perf__meta a{text-decoration:underline}
   .perf__note{color:var(--fog-70);font-size:.92rem;border-left:2px solid var(--ambar);padding-left:1rem;max-width:52ch}
   @media (max-width:860px){.perf__grid{grid-template-columns:1fr}}
 
@@ -423,7 +435,7 @@
     <div class="wrap">
       <div class="stats__card reveal">
         <div class="stat">
-          <div class="stat__num"><em>−24%</em></div>
+          <div class="stat__num"><em>−17%</em></div>
           <div class="stat__label">RAM vs. Brave · 8 tabs, 7 suspended · measured by the author</div>
         </div>
         <div class="stat">
@@ -453,6 +465,26 @@
         <figure class="reveal">
           <a href="../assets/en/shot-search.png"><div class="shot"><img src="../assets/en/shot-search.png" alt="Ascua tab search filtering by “ru”: the sidebar lists only the matching tabs" loading="lazy" width="1920" height="1200"></div></a>
           <figcaption>Tab search with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>, by title and address.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="assistant">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Assistant</span>
+        <h2>Your assistant, one shortcut away</h2>
+        <p>Pick ChatGPT, Claude or Grok and open it in a panel next to the page, with the button in the top bar or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> (in narrow windows it opens in a tab), or ask from the command palette: “Ask …” and “Ask about this page”. Ascua has no AI of its own and sends nothing by itself: it opens the assistant's website with your own session, like a tab, with no API keys and without reading page content. Set it to “None” in Settings and it disappears completely.</p>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="../assets/en/shot-assistant.png"><div class="shot"><img src="../assets/en/shot-assistant.png" alt="Ascua showing a Rust guide with the assistant panel to its right, holding a sample conversation" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>The panel, next to the page. The conversation is a sample, not the assistant's website.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="../assets/en/shot-ask.png"><div class="shot"><img src="../assets/en/shot-ask.png" alt="Ascua command palette with a typed question and the “Ask ChatGPT” option at the end of the list" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Type in the palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>) and choose “Ask …”.</figcaption>
         </figure>
       </div>
     </div>
@@ -567,28 +599,24 @@
       <div class="section__head reveal">
         <span class="section__kicker">Performance</span>
         <h2>Less RAM, no tricks</h2>
-        <p>Measured by the author on their own machine, with 8 tabs open and 7 of them suspended for inactivity. Your numbers will differ.</p>
+        <p>Measured with 0.4.0 on the author's machine: the same 8 tabs in Ascua and in Brave, after 6 minutes untouched, once Ascua has suspended the 7 you are not looking at. Yours will be different.</p>
       </div>
       <div class="perf__grid">
         <div class="reveal">
           <div class="bars" id="bars">
-            <div class="bar bar--ascua" style="--pct:67%">
+            <div class="bar bar--ascua" style="--pct:83%">
               <span class="bar__name">Ascua</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1298 MB</span>
-            </div>
-            <div class="bar bar--other" style="--pct:89%">
-              <span class="bar__name">Brave</span>
-              <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1714 MB</span>
+              <span class="bar__val">330 MB</span>
             </div>
             <div class="bar bar--other" style="--pct:100%">
-              <span class="bar__name">Chrome</span>
+              <span class="bar__name">Brave</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1929 MB</span>
+              <span class="bar__val">396 MB</span>
             </div>
           </div>
-          <p class="perf__note">Without tab suspension, Ascua goes up to 2103 MB, above Brave: per active tab, WebView2 is stock Chromium. The savings come from suspending what you are not looking at.</p>
+          <p class="perf__note">Without suspending tabs, Ascua goes up to 527 MB, above Brave: per active tab, WebView2 is standard Chromium. The saving comes from suspending what you are not looking at, and suspending moves memory out of RAM without fully freeing it: Ascua's committed memory (about 1 GB) is still higher than Brave's (632 MB).</p>
+          <p class="perf__meta">AMD Ryzen AI 9 HX 370, 31 GB, Windows 11; 2 January 2027, Brave 159, with the machine at 82–87% memory in use. Median of 3 runs of the private working set of every process, with local test pages and the assistant panel closed. Chrome could not be measured. <a href="https://github.com/ascua-browser/ascua/blob/main/scripts/medir-ram.ps1">Measurement script</a>.</p>
         </div>
         <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
           <img src="../assets/en/shot-newtab.png" alt="Ascua with one active tab and the rest suspended, dimmed" loading="lazy">
@@ -656,6 +684,7 @@
               <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Command palette</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>Search tabs</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Assistant panel</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Downloads</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Settings</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Focus the address bar</td></tr>
@@ -697,6 +726,10 @@
         <details>
           <summary>Is it safe?<span class="plus" aria-hidden="true"></span></summary>
           <p>The engine is the Chromium that Microsoft maintains and updates. Ascua is a beta from a small project with no external audit: it sends no telemetry; on its own it only checks GitHub for updates and downloads the blocking lists. WebView2 also has its own network behavior. The installer is not signed yet and the code is public.</p>
+        </details>
+        <details>
+          <summary>What does Ascua send to the assistant?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Nothing by itself: the assistant's website only opens when you use the button, the shortcut, a command or the new tab link. If you ask from the palette, what you typed goes in the address that gets loaded; with “Ask about this page” it is the page's address (without username or password), never its content, and it is not offered in private tabs. Note: depending on the service and on whether you are signed in, that question may be sent as soon as it opens, without you pressing Enter. From there on, the assistant's privacy policy applies.</p>
         </details>
         <details>
           <summary>Is there a Linux or Mac version?<span class="plus" aria-hidden="true"></span></summary>
