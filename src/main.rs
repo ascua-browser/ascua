@@ -14,12 +14,14 @@ mod i18n;
 mod instancias;
 mod memoria;
 mod motor;
+mod peticion;
 mod registro;
 mod settings;
 mod shell;
 mod storage;
 mod tabs;
 mod ui;
+mod unica;
 mod update;
 mod util;
 mod ventana;
@@ -51,6 +53,31 @@ fn main() -> eframe::Result {
         settings::EnvOverrides::read()
             .idioma(&settings::Settings::default(), &shell::idioma_windows()),
     );
+    // Un solo Ascua por perfil (unica.rs). Los arranques del instalador
+    // (`--veloapp-*`) ya han terminado arriba; si alguno siguiera, no entrega.
+    let argumentos: Vec<_> = std::env::args_os().skip(1).collect();
+    let del_instalador = argumentos
+        .first()
+        .is_some_and(|a| a.to_string_lossy().starts_with("--veloapp"));
+    let (peticion, argumento_ignorado) = peticion::Peticion::de_argumentos(argumentos);
+    let mut cerrojo = None;
+    let mut primera = None;
+    if !del_instalador {
+        let nombres = unica::Nombres::del_perfil(&storage::data_dir());
+        match unica::arrancar(&nombres, &peticion, unica::PLAZO, diagnostico::log) {
+            unica::Arranque::Primera(c, p) => (cerrojo, primera) = (Some(c), Some(p)),
+            unica::Arranque::Entregada => return Ok(()),
+            unica::Arranque::SinRespuesta => {
+                // Sin carpeta no se crea: lo impediría la migración del primero.
+                if std::path::Path::new(&storage::data_dir()).is_dir() {
+                    diagnostico::log(
+                        "ERROR: ya hay un Ascua abierto con este perfil y no responde; no se abre otro",
+                    );
+                }
+                std::process::exit(1);
+            }
+        }
+    }
     // Antes de crear nada en %APPDATA%\ascua: mueve los datos de la versión anterior.
     // Si falla se avisa y se sale sin crear nada, para que el siguiente arranque reintente.
     if let Err(e) = storage::migrate_legacy_data_dir() {
@@ -63,6 +90,9 @@ fn main() -> eframe::Result {
     // Antes de escribir ningún log.
     if let Ok(storage) = storage::Storage::new() {
         registro::purgar_logs_antiguos(&storage);
+    }
+    if argumento_ignorado {
+        diagnostico::log("argumento de la línea de órdenes que no se puede abrir: se ignora");
     }
     if saneado.argumentos_conservados {
         diagnostico::log(
@@ -93,7 +123,7 @@ fn main() -> eframe::Result {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    let resultado = eframe::run_native(
         "ascua",
         options,
         Box::new(move |cc| {
@@ -104,11 +134,22 @@ fn main() -> eframe::Result {
             if let Some(hwnd) = hwnd_from(cc) {
                 ventana::poner_icono(hwnd);
             }
+            if let Some(primera) = &primera {
+                primera.conectar(cc.egui_ctx.clone(), hwnd_from(cc));
+            }
             Ok(Box::new(AscuaApp {
                 icons_loaded,
                 custom_titlebar,
+                unica: primera,
+                al_arrancar: match peticion {
+                    peticion::Peticion::Abrir(url) => Some(url),
+                    peticion::Peticion::Nueva => None,
+                },
                 ..Default::default()
             }))
         }),
-    )
+    );
+    // El perfil se suelta al final, con la sesión ya guardada.
+    drop(cerrojo);
+    resultado
 }

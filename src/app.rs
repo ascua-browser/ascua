@@ -21,6 +21,7 @@ use crate::motor::{
     self, Atajo, ErrorMotor, EventoMotor, FalloProceso, Motor, PeticionVentana, TipoFallo,
     TipoMotor, Zona,
 };
+use crate::peticion::Peticion;
 use crate::settings::{EnvOverrides, Key, Settings};
 use crate::shell;
 use crate::storage::Storage;
@@ -31,6 +32,7 @@ use crate::ui::dibujo;
 use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::{BORDE_PAGINA, FONDO};
+use crate::unica::{self, Pedido};
 use crate::update::Actualizador;
 use crate::util::{
     adaptive_threshold, display_url, memory_load, quality_factor, refrescar_barra, url_from_input,
@@ -153,6 +155,10 @@ pub(crate) struct AscuaApp {
     pub(crate) barra_rect: Option<egui::Rect>,
     /// Máscara que redondea la esquina de la página.
     pub(crate) esquina: Esquina,
+    /// Lo que piden otras instancias con este perfil (unica.rs).
+    pub(crate) unica: Option<unica::Primera>,
+    /// Dirección que llegó en la línea de órdenes.
+    pub(crate) al_arrancar: Option<String>,
 }
 
 impl eframe::App for AscuaApp {
@@ -295,6 +301,7 @@ impl AscuaApp {
         diagnostico::phase(5);
         self.drain_accels(&mut pending);
         self.drain_engine_events(&mut pending);
+        self.drain_pedidos(&mut pending);
         diagnostico::phase(6);
         self.collect_shortcuts(ui, &mut pending);
         // Geometría con lo que hay abierto al empezar el cuadro.
@@ -427,6 +434,8 @@ pub(crate) enum Action {
     FocusPage,
     /// Soltar en la columna la pestaña (por id) que se arrastraba.
     MoveTab(u64, Destino),
+    /// Lo que pidió otra instancia con este perfil.
+    Externa(Pedido),
 }
 
 impl AscuaApp {
@@ -509,8 +518,12 @@ impl AscuaApp {
         if let Some(storage) = &self.storage {
             self.tabs.restore_groups(storage.load_groups());
         }
+        // Lo de la línea de órdenes va en una pestaña nueva; sin sesión que
+        // restaurar, en la única.
+        let mut al_arrancar = self.al_arrancar.take();
         if restored.is_empty() {
-            restored = vec![(HOME_URL.to_owned(), String::new(), None, false, None)];
+            let url = al_arrancar.take().unwrap_or_else(|| HOME_URL.to_owned());
+            restored = vec![(url, String::new(), None, false, None)];
         }
         for (url, title, group, pinned, favicon) in &restored {
             let mut tab = tabs::Tab::restored(url, title);
@@ -559,6 +572,10 @@ impl AscuaApp {
             } else if let Some(tab) = self.tabs.tabs.get_mut(inicial) {
                 tab.url = url;
             }
+        }
+        if let Some(url) = al_arrancar {
+            inicial = self.tabs.tabs.len();
+            self.tabs.tabs.push(tabs::Tab::restored(&url, ""));
         }
         let bounds = Zona {
             izquierda: 0,
@@ -860,6 +877,35 @@ impl AscuaApp {
         }
     }
 
+    /// Lo que han mandado otras instancias (unica.rs).
+    fn drain_pedidos(&mut self, pending: &mut Vec<Action>) {
+        let Some(unica) = &self.unica else { return };
+        pending.extend(std::iter::from_fn(|| unica.pedido()).map(Action::Externa));
+    }
+
+    /// Abre en una pestaña nueva lo que pidió otra instancia, deja la ventana a
+    /// la vista y contesta.
+    fn abrir_pedido(&mut self, pedido: Pedido, bounds: Zona) {
+        let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) else {
+            return;
+        };
+        let url = match &pedido.peticion {
+            Peticion::Nueva => HOME_URL,
+            Peticion::Abrir(url) => url,
+        };
+        self.tabs.nueva_suelta(motor.as_ref(), bounds, url, ab);
+        self.filtro.terminar();
+        self.scroll_to_active = true;
+        self.close_overlays();
+        if let Some(hwnd) = self.hwnd {
+            unica::traer_al_frente(hwnd);
+        }
+        if pedido.peticion == Peticion::Nueva {
+            self.request_bar_focus();
+        }
+        let _ = pedido.hecho.send(());
+    }
+
     pub(crate) fn columna_plegada(&self) -> bool {
         self.columna_forzada
             .unwrap_or(self.settings.column_collapsed)
@@ -937,6 +983,7 @@ impl AscuaApp {
         }
         for action in pending {
             match action {
+                Action::Externa(pedido) => self.abrir_pedido(pedido, bounds),
                 Action::NewTab => {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.new_tab(motor.as_ref(), bounds, HOME_URL, ab);

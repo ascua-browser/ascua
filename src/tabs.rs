@@ -253,6 +253,20 @@ impl TabManager {
         self.activate(idx, motor, bounds, adblock);
     }
 
+    /// Nueva pestaña al final y fuera de todo grupo: lo que llega de fuera no
+    /// es parte de lo que se estaba haciendo.
+    pub fn nueva_suelta(
+        &mut self,
+        motor: &dyn Motor,
+        bounds: Zona,
+        url: &str,
+        adblock: &Arc<Adblock>,
+    ) {
+        self.tabs.push(Tab::restored(url, ""));
+        let idx = self.compactar_siguiendo(self.tabs.len() - 1);
+        self.activate(idx, motor, bounds, adblock);
+    }
+
     /// Nueva pestaña de incógnito (sin rastro en disco). No hereda grupo.
     pub fn new_private_tab(&mut self, motor: &dyn Motor, bounds: Zona, adblock: &Arc<Adblock>) {
         let mut tab = Tab::restored(motor::PRIVATE_NEWTAB_URL, "");
