@@ -275,6 +275,8 @@
   .bar--other .bar__fill{background:rgba(243,237,230,.3)}
   .bar.is-visible .bar__fill{width:var(--pct)}
   .bar__val{font-size:.88rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+  .perf__meta{margin-top:1rem;font-size:.78rem;line-height:1.6;color:var(--fog-50)}
+  .perf__meta a{text-decoration:underline}
   .perf__note{color:var(--fog-70);font-size:.92rem;border-left:2px solid var(--ambar);padding-left:1rem;max-width:52ch}
   @media (max-width:860px){.perf__grid{grid-template-columns:1fr}}
 
@@ -433,7 +435,7 @@
     <div class="wrap">
       <div class="stats__card reveal">
         <div class="stat">
-          <div class="stat__num"><em>−24%</em></div>
+          <div class="stat__num"><em>−17%</em></div>
           <div class="stat__label">de RAM que Brave · 8 pestañas, 7 suspendidas · medición del autor</div>
         </div>
         <div class="stat">
@@ -597,28 +599,24 @@
       <div class="section__head reveal">
         <span class="section__kicker">Rendimiento</span>
         <h2>Menos RAM, sin trucos</h2>
-        <p>Medido por el autor en su equipo, con 8 pestañas abiertas y 7 de ellas suspendidas por inactividad. En el tuyo las cifras serán otras.</p>
+        <p>Medido con la 0.4.0 en el equipo del autor: las mismas 8 pestañas en Ascua y en Brave, tras 6 minutos sin tocar nada, cuando Ascua ya ha suspendido las 7 que no se ven. En el tuyo las cifras serán otras.</p>
       </div>
       <div class="perf__grid">
         <div class="reveal">
           <div class="bars" id="bars">
-            <div class="bar bar--ascua" style="--pct:67%">
+            <div class="bar bar--ascua" style="--pct:83%">
               <span class="bar__name">Ascua</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1298 MB</span>
-            </div>
-            <div class="bar bar--other" style="--pct:89%">
-              <span class="bar__name">Brave</span>
-              <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1714 MB</span>
+              <span class="bar__val">330 MB</span>
             </div>
             <div class="bar bar--other" style="--pct:100%">
-              <span class="bar__name">Chrome</span>
+              <span class="bar__name">Brave</span>
               <span class="bar__track"><span class="bar__fill"></span></span>
-              <span class="bar__val">1929 MB</span>
+              <span class="bar__val">396 MB</span>
             </div>
           </div>
-          <p class="perf__note">Sin suspender pestañas, Ascua sube a 2103 MB, por encima de Brave: por pestaña activa, WebView2 es Chromium estándar. El ahorro viene de suspender lo que no estás mirando.</p>
+          <p class="perf__note">Sin suspender pestañas, Ascua sube a 527 MB, por encima de Brave: por pestaña activa, WebView2 es Chromium estándar. El ahorro viene de suspender lo que no estás mirando, y suspender saca memoria de la RAM sin liberarla del todo: la memoria comprometida de Ascua (alrededor de 1 GB) sigue siendo mayor que la de Brave (632 MB).</p>
+          <p class="perf__meta">AMD Ryzen AI 9 HX 370, 31 GB, Windows 11; 2 de enero de 2027, Brave 159, con el equipo al 82–87 % de memoria ocupada. Mediana de 3 pasadas del conjunto de trabajo privado de todos los procesos, con páginas de prueba locales y el panel del asistente cerrado. Chrome no se ha podido medir. <a href="https://github.com/ascua-browser/ascua/blob/main/scripts/medir-ram.ps1">Script de medición</a>.</p>
         </div>
         <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
           <img src="assets/shot-newtab.png" alt="Ascua con una pestaña activa y las demás suspendidas, atenuadas" loading="lazy">
