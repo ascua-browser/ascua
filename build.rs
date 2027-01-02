@@ -2,6 +2,7 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // El icono se regenera con scripts/marca.ps1.
     println!("cargo:rerun-if-changed=assets/ascua.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

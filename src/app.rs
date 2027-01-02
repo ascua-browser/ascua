@@ -85,7 +85,7 @@ pub(crate) struct AscuaApp {
     pub(crate) scroll_to_active: bool,
     pub(crate) editing_group: Option<u32>,
     pub(crate) group_name_buf: String,
-    pub(crate) bolt_texture: Option<egui::TextureHandle>,
+    pub(crate) logo_textura: Option<egui::TextureHandle>,
     pub(crate) favicon_seq: u64,
     pub(crate) tab_menu: Option<usize>,
     pub(crate) group_menu: Option<u32>,

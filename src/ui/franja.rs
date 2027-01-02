@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use eframe::egui;
+use egui::emath::GuiRounding as _;
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
@@ -20,8 +21,8 @@ use crate::ui::disposicion::{
 use crate::ui::theme::{
     AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_BACK, ICON_FORWARD, ICON_GLOBE, ICON_INFO,
     ICON_LOCK, ICON_REFRESH, ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK,
-    PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO,
-    peso_negrita, toolbar_logo_rgba,
+    PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO, logo_rgba,
+    peso_negrita,
 };
 use crate::util::{display_url, quality_factor};
 use crate::ventana::{self, Area, Arrastre};
@@ -104,15 +105,21 @@ fn boton(ui: &egui::Ui, rect: Rect, nombre: &str, activo: bool) -> (egui::Respon
 }
 
 impl AscuaApp {
-    /// Logo de la marca (assets/icon.png), cacheado como textura.
+    /// Logo de la marca a 16 puntos, dibujado al número exacto de píxeles de
+    /// la escala actual y cacheado como textura.
     pub(crate) fn logo_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if self.bolt_texture.is_none() {
-            let (rgba, w, h) = toolbar_logo_rgba(48);
-            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-            self.bolt_texture =
+        let lado = (16.0 * ctx.pixels_per_point()).round() as usize;
+        if self
+            .logo_textura
+            .as_ref()
+            .is_none_or(|tex| tex.size() != [lado, lado])
+        {
+            let rgba = logo_rgba(lado as u32)?;
+            let img = egui::ColorImage::from_rgba_unmultiplied([lado, lado], &rgba);
+            self.logo_textura =
                 Some(ctx.load_texture("ascua-logo", img, egui::TextureOptions::LINEAR));
         }
-        self.bolt_texture.clone()
+        self.logo_textura.clone()
     }
 
     /// Glifo de la fuente de iconos del sistema, o su letra de respaldo.
@@ -302,7 +309,9 @@ impl AscuaApp {
         let logo = Rect::from_min_size(pos2(franja.left() + 17.0, y - 8.0), vec2(16.0, 16.0));
         if let Some(tex) = self.logo_texture(ui.ctx()) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            ui.painter().image(tex.id(), logo, uv, Color32::WHITE);
+            // En píxeles enteros, para que no se emborrone.
+            let pintado = logo.round_to_pixels(ui.ctx().pixels_per_point());
+            ui.painter().image(tex.id(), pintado, uv, Color32::WHITE);
         }
         let resp = ui.interact(logo, ui.id().with("logo"), Sense::click());
         if resp.hovered() {
@@ -377,7 +386,8 @@ impl AscuaApp {
             dibujo::icono_columna(ui.painter(), caja.center(), INK);
         } else if let Some(tex) = self.logo_texture(ui.ctx()) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            let logo = Rect::from_center_size(caja.center(), vec2(16.0, 16.0));
+            let logo = Rect::from_center_size(caja.center(), vec2(16.0, 16.0))
+                .round_to_pixels(ui.ctx().pixels_per_point());
             ui.painter().image(tex.id(), logo, uv, Color32::WHITE);
         }
     }

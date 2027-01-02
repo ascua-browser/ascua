@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, w};
 
 use app::{AscuaApp, hwnd_from};
-use ui::theme::{apply_style, load_fonts, window_icon_rgba};
+use ui::theme::{apply_style, load_fonts};
 use velopack::VelopackApp;
 
 fn main() -> eframe::Result {
@@ -81,14 +81,9 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(tamano)
         .with_title("Ascua")
-        .with_icon(std::sync::Arc::new({
-            let (rgba, width, height) = window_icon_rgba(128);
-            egui::IconData {
-                rgba,
-                width,
-                height,
-            }
-        }));
+        // Vacío: eframe no pone el suyo ni reescala uno a partir de una sola
+        // imagen; se ponen los del ejecutable (ver ventana::poner_icono).
+        .with_icon(std::sync::Arc::new(egui::IconData::default()));
     if !native_titlebar {
         // Que siempre quepa la franja: contador, navegación, barra de
         // direcciones y botones de ventana.
@@ -106,6 +101,9 @@ fn main() -> eframe::Result {
             apply_style(&cc.egui_ctx);
             // Aquí, antes del primer cuadro: el cambio de marco no reentra en él.
             let custom_titlebar = !native_titlebar && hwnd_from(cc).is_some_and(ventana::instalar);
+            if let Some(hwnd) = hwnd_from(cc) {
+                ventana::poner_icono(hwnd);
+            }
             Ok(Box::new(AscuaApp {
                 icons_loaded,
                 custom_titlebar,

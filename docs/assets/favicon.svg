@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<defs>
+<radialGradient id="a-glow" gradientUnits="userSpaceOnUse" cx="30" cy="34" r="34"><stop offset="0" stop-color="#ffc23d"/><stop offset="0.45" stop-color="#ff5a1f"/><stop offset="1" stop-color="#b51f10"/></radialGradient>
+<radialGradient id="a-core" gradientUnits="userSpaceOnUse" cx="28" cy="30" r="21"><stop offset="0" stop-color="#fffbea"/><stop offset="0.35" stop-color="#ffe08a"/><stop offset="0.75" stop-color="#ffb020"/><stop offset="1" stop-color="#ff6a1f"/></radialGradient>
+</defs>
+<path d="M30 1 L55 12 L63 36 L46 60 L20 62 L2 44 L3 18 Z" fill="url(#a-glow)" />
+<path d="M30 15 L48 28 L43 47 L22 48 L15 29 Z" fill="url(#a-core)" />
+</svg>
