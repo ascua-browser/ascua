@@ -14,6 +14,7 @@ use crate::diagnostico;
 use crate::downloads::{self, Descargas, Motivo};
 use crate::esquina::Esquina;
 use crate::i18n::{self, Texto, t};
+use crate::instancias;
 use crate::memoria;
 use crate::motor::{
     self, Atajo, ErrorMotor, EventoMotor, FalloProceso, Motor, PeticionVentana, TipoFallo,
@@ -105,6 +106,9 @@ pub(crate) struct AscuaApp {
     pub(crate) paleta: Paleta,
     /// Actualizaciones (update.rs).
     pub(crate) actualizador: Actualizador,
+    /// Se pidió reiniciar para actualizar con otro Ascua abierto: hasta que
+    /// se confirme o se cancele, se pregunta sobre la página.
+    pub(crate) confirmar_reinicio: bool,
     /// Ajustes guardados por el usuario.
     pub(crate) settings: Settings,
     /// Variables de entorno que pisan ajustes, leídas al arrancar.
@@ -317,6 +321,7 @@ impl AscuaApp {
         diagnostico::phase(9);
         let mut centro = region(ui, geometria.pagina);
         self.draw_permission_prompt(&mut centro);
+        self.draw_aviso_reinicio(&mut centro);
         self.draw_suggestions(&mut centro, &mut pending);
         if let Some(err) = &self.init_error {
             centro.colored_label(egui::Color32::RED, err);
@@ -591,8 +596,9 @@ impl AscuaApp {
             .and_then(|v| self.arrastre_de_depuracion(&v));
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
         // info | comandos | descargas | lista (la de la ventana estrecha) |
-        // menu-pestana | menu-grupo | nombre-grupo abre eso una sola vez al
-        // arrancar (para revisarlo sin clics). Cualquier otro valor se ignora.
+        // menu-pestana | menu-grupo | nombre-grupo | confirmar-actualizacion (el
+        // aviso de que hay otra ventana) abre eso una sola vez al arrancar (para
+        // revisarlo sin clics). Cualquier otro valor se ignora.
         // ASCUA_DEBUG_QUERY es el texto inicial de la paleta (`comandos`) o de la
         // búsqueda del historial, y con `menu-pestana` el número de la pestaña
         // (desde 0).
@@ -642,6 +648,7 @@ impl AscuaApp {
             "info" => self.show_site_info = true,
             "descargas" => self.show_downloads = true,
             "lista" => self.lista_abierta = true,
+            "confirmar-actualizacion" => self.confirmar_reinicio = true,
             // Con la ventana estrecha, los menús van sobre la lista.
             "menu-pestana" => {
                 self.lista_abierta = true;
@@ -756,9 +763,25 @@ impl AscuaApp {
         }
     }
 
-    /// Instala la versión descargada y vuelve a abrir Ascua. Se cierra por la
-    /// vía normal: `on_exit` guarda la sesión e interrumpe las descargas.
+    /// Instala la versión descargada y vuelve a abrir Ascua. El actualizador
+    /// cierra todos los Ascua de la instalación, así que con otro abierto antes
+    /// se pide confirmación.
     pub(crate) fn reiniciar_para_actualizar(&mut self, ctx: &egui::Context) {
+        self.pedir_reinicio(ctx, instancias::hay_otra());
+    }
+
+    fn pedir_reinicio(&mut self, ctx: &egui::Context, hay_otra: bool) {
+        if hay_otra {
+            self.confirmar_reinicio = true;
+        } else {
+            self.aplicar_actualizacion(ctx);
+        }
+    }
+
+    /// Se cierra por la vía normal: `on_exit` guarda la sesión e interrumpe las
+    /// descargas.
+    pub(crate) fn aplicar_actualizacion(&mut self, ctx: &egui::Context) {
+        self.confirmar_reinicio = false;
         // Antes de lanzar el instalador, por si el cierre se torciera.
         self.guardar_sesion_ya();
         match self.actualizador.preparar_reinicio() {
@@ -1381,6 +1404,25 @@ mod tests {
         app.tabs.mover(2, destino);
         app.persist_session_if_changed();
         assert_eq!(guardada(&app)[0], fila("https://c.es/", None, true));
+    }
+
+    #[test]
+    fn con_otro_ascua_abierto_se_pregunta_antes_de_actualizar() {
+        let ctx = egui::Context::default();
+        let mut app = AscuaApp::default();
+        app.pedir_reinicio(&ctx, true);
+        assert!(app.confirmar_reinicio);
+        // Todavía no se ha intentado aplicar nada (sin actualizador fallaría).
+        assert!(app.notice.is_none());
+
+        app.aplicar_actualizacion(&ctx);
+        assert!(!app.confirmar_reinicio);
+        assert!(app.notice.is_some());
+
+        let mut sola = AscuaApp::default();
+        sola.pedir_reinicio(&ctx, false);
+        assert!(!sola.confirmar_reinicio);
+        assert!(sola.notice.is_some());
     }
 
     #[test]

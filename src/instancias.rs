@@ -1,7 +1,8 @@
-//! Detecta otros Ascua en marcha. Antes de aplicar una actualización, el
+//! Detecta otros Ascua en marcha. Al aplicar una actualización, el
 //! actualizador de Velopack mata todos los procesos que se ejecutan desde la
 //! carpeta de instalación: al abrir un segundo Ascua se llevaría por delante
-//! al primero.
+//! al primero (por eso al arrancar no se aplica), y «reiniciar para actualizar»
+//! cerraría al otro (por eso antes se pregunta).
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::ProcessStatus::EnumProcesses;

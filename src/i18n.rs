@@ -228,6 +228,7 @@ textos! {
     ActualizacionSinInstalador,
     ActualizacionesDesactivadas,
     NoSeActualizo,
+    OtraVentanaAlActualizar,
     // Descargas.
     VaciarLista,
     SinDescargas,
@@ -445,6 +446,7 @@ fn espanol(texto: Texto) -> &'static str {
         }
         T::ActualizacionesDesactivadas => "Actualizaciones desactivadas",
         T::NoSeActualizo => "No se pudo iniciar la actualización",
+        T::OtraVentanaAlActualizar => "Hay otra ventana de Ascua abierta; se cerrará al actualizar",
         T::VaciarLista => "Vaciar lista",
         T::SinDescargas => "No hay descargas",
         T::PendienteConfirmacion => "Pendiente de tu confirmación en el aviso de seguridad",
@@ -659,6 +661,7 @@ fn ingles(texto: Texto) -> &'static str {
         T::ActualizacionSinInstalador => "Not installed with the installer: updates are off",
         T::ActualizacionesDesactivadas => "Updates are off",
         T::NoSeActualizo => "Couldn't start the update",
+        T::OtraVentanaAlActualizar => "Another Ascua window is open; the update will close it",
         T::VaciarLista => "Clear list",
         T::SinDescargas => "No downloads",
         T::PendienteConfirmacion => "Waiting for you to confirm in the security warning",

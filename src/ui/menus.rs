@@ -517,6 +517,41 @@ impl AscuaApp {
         ui.ctx().request_repaint();
     }
 
+    /// La pregunta antes de actualizar con otro Ascua abierto. Va en una franja
+    /// sobre la página, como los permisos: así la vista no la tapa.
+    pub(crate) fn draw_aviso_reinicio(&mut self, ui: &mut egui::Ui) {
+        if !self.confirmar_reinicio {
+            return;
+        }
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(URL_FONDO)
+                    .stroke(Stroke::new(1.0, BRASA.gamma_multiply(0.6)))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().interact_size.y = 28.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.visuals_mut().widgets.inactive.bg_stroke =
+                                Stroke::new(1.0, TEXT_SOFT);
+                            ui.label(
+                                egui::RichText::new(t(Texto::OtraVentanaAlActualizar)).size(13.0),
+                            );
+                            ui.add_space(8.0);
+                            if boton(ui, true, t(Texto::ReiniciarYActualizar), false).clicked() {
+                                self.aplicar_actualizacion(ui.ctx());
+                            }
+                            if boton(ui, true, t(Texto::Cancelar), false).clicked() {
+                                self.confirmar_reinicio = false;
+                            }
+                        });
+                    });
+            });
+    }
+
     pub(crate) fn draw_suggestions(&mut self, ui: &mut egui::Ui, pending: &mut Vec<Action>) {
         if !self.suggestions_open || self.suggestions.is_empty() {
             return;

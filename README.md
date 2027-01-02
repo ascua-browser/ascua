@@ -91,7 +91,7 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_LOG_URLS` | Con `1`, los registros guardan las direcciones completas de las pestañas normales (nunca las de las privadas). Sin ella guardan como mucho el host |
 | `ASCUA_DEBUG_URL` | Dirección que abre al arrancar la pestaña activa |
 | `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
-| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo` o `nombre-grupo` |
+| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo`, `nombre-grupo` o `confirmar-actualizacion` (el aviso de que hay otra ventana al actualizar) |
 | `ASCUA_DEBUG_FILTER` | Texto con el que arranca el buscador de pestañas de la columna |
 | `ASCUA_DEBUG_DRAG` | Pinta una pestaña como si se estuviera arrastrando, sin soltarla: número (desde 0) y punto de la ventana en píxeles lógicos, como `2@120,300` |
 | `ASCUA_DEBUG_PIN` | Pestañas de la sesión que se fijan al arrancar, por su número desde 0: `0,2`. Queda guardado |
@@ -116,7 +116,7 @@ Los registros están en `logs\` dentro de la carpeta de datos; cada archivo admi
 
 Descarga el instalador (`AscuaBrowser-win-Setup.exe`) de [los lanzamientos](https://github.com/ascua-browser/ascua/releases) y ejecútalo. Instala Ascua para tu usuario en `%LocalAppData%\AscuaBrowser`; tus datos siguen aparte, en `%APPDATA%\ascua`. El instalador todavía no está firmado, así que Windows SmartScreen puede avisar antes de abrirlo.
 
-Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque, si no hay otra ventana de Ascua abierta.
+Una instalación hecha así se actualiza sola: unos 30 segundos después de arrancar, y luego cada 24 horas, consulta los lanzamientos públicos en GitHub (`api.github.com`), sin ningún identificador, y si hay una versión nueva la descarga. Se instala al reiniciar (desde el menú, la paleta o Ajustes) o en el siguiente arranque, si no hay otra ventana de Ascua abierta. Si al reiniciar para actualizar hay otra abierta, antes se pide confirmación, porque la actualización la cierra.
 
 Para desactivarlo: Ajustes → Actualizaciones, o la variable de entorno `ASCUA_NO_UPDATE=1`. Con el ajuste apagado no se consulta nada, y una versión que ya estuviera descargada no se instala sola al arrancar (solo si lo pides con «reiniciar para actualizar»). Compilado desde el código (`cargo run`) no hay actualizaciones.
 
