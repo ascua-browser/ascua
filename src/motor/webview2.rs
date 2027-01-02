@@ -297,9 +297,19 @@ fn take_process_failures() -> Vec<FalloProceso> {
     PROC_FAILED.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
+/// Si una ventana nueva con esa dirección puede llegar a tener contenido.
+/// Chromium no deja que una página lleve una ventana a `data:`: abrirla dejaría
+/// una pestaña en blanco, y al restaurar la sesión la cargaría Ascua.
+fn admite_ventana_nueva(uri: &str) -> bool {
+    !uri.trim_start()
+        .get(..5)
+        .is_some_and(|esquema| esquema.eq_ignore_ascii_case("data:"))
+}
+
 /// Registra NewWindowRequested: target=_blank / window.open. Si no lo inició
-/// el usuario (popup no solicitado), se bloquea de inmediato como hace Chrome.
-/// Si sí, se encola con un deferral para que la UI decida (abrir como tab).
+/// el usuario (popup no solicitado) o va a `data:`, se bloquea de inmediato como
+/// hace Chrome. Si no, se encola con un deferral para que la UI decida (abrir
+/// como tab).
 fn hook_new_window(
     core: &ICoreWebView2,
     private: bool,
@@ -318,6 +328,11 @@ fn hook_new_window(
                     "NewWindowRequested BLOQUEADO (no iniciado por usuario) uri={}",
                     registro::direccion(&uri, private)
                 ));
+                args.SetHandled(true)?;
+                return Ok(());
+            }
+            if !admite_ventana_nueva(&uri) {
+                log("NewWindowRequested BLOQUEADO (data:)");
                 args.SetHandled(true)?;
                 return Ok(());
             }
@@ -1746,5 +1761,32 @@ fn a_rect(zona: Zona) -> RECT {
         top: zona.arriba,
         right: zona.derecha,
         bottom: zona.abajo,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admite_ventana_nueva;
+
+    #[test]
+    fn no_se_abre_una_ventana_nueva_hacia_data() {
+        for uri in [
+            "data:text/html,<h1>hola</h1>",
+            "DATA:text/html;base64,aG9sYQ==",
+            " data:,x",
+        ] {
+            assert!(!admite_ventana_nueva(uri), "{uri}");
+        }
+        // Las demás siguen: la vacía es la de `window.open()` sin dirección.
+        for uri in [
+            "",
+            "about:blank",
+            "https://a.es/data:x",
+            "database://x",
+            "dat",
+            "añó:x",
+        ] {
+            assert!(admite_ventana_nueva(uri), "{uri}");
+        }
     }
 }
