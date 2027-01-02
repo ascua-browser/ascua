@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::HWND;
 
 use crate::adblock::Adblock;
+use crate::asistente::Asistente;
 use crate::downloads::EventoDescarga;
 use crate::i18n::{Idioma, Permiso};
 
@@ -98,6 +99,11 @@ pub struct NuevaVista<'a> {
     pub cargando: Arc<AtomicBool>,
     /// A `true` mientras el documento emite sonido, aunque esté silenciado.
     pub sonando: Arc<AtomicBool>,
+    /// A `true` mientras un elemento de la página ocupa «pantalla completa».
+    pub pantalla_completa: Arc<AtomicBool>,
+    /// La vista del panel del asistente: Escape avisa (`Atajo::LeavePanel`) y
+    /// recargar, atrás y adelante se quedan dentro de ella.
+    pub lateral: bool,
     /// Si la vista nace silenciada.
     pub silenciada: bool,
     pub privada: bool,
@@ -151,6 +157,10 @@ pub enum Atajo {
     /// Llevar el teclado al buscador de pestañas.
     SearchTabs,
     GotoTab(usize),
+    /// Abrir o cerrar el panel del asistente.
+    Assistant,
+    /// Escape dentro del panel del asistente.
+    LeavePanel,
 }
 
 /// Ventana nueva (`target=_blank` / `window.open`) pendiente de resolver, para
@@ -231,6 +241,10 @@ pub trait Motor {
 
     /// Buscador de las páginas internas que se creen a partir de ahora.
     fn poner_plantilla_busqueda(&self, plantilla: &str);
+
+    /// Asistente elegido: `atajo` dice si se captura el suyo y `acceso`, cuál
+    /// enlazan las nuevas pestañas que se creen a partir de ahora.
+    fn poner_asistente(&self, _atajo: bool, _acceso: Option<&'static Asistente>) {}
 
     /// Carpeta de destino de las descargas que empiecen a partir de ahora.
     fn poner_carpeta_descargas(&self, _carpeta: PathBuf) {}
@@ -340,6 +354,9 @@ pub trait Vista {
     /// Cambia el idioma de una página interna abierta, sin recargarla.
     fn actualizar_idioma(&self, privada: bool, idioma: Idioma);
 
+    /// Cambia el acceso al asistente de una nueva pestaña abierta.
+    fn actualizar_asistente(&self, _acceso: Option<&'static Asistente>) {}
+
     /// Borra las cookies del sitio de `url`.
     fn borrar_cookies(&self, _url: &str) {}
 
@@ -433,6 +450,9 @@ pub(crate) mod falso {
             vista.anotar(format_args!("crear {}", nueva.url.unwrap_or("-")));
             if nueva.silenciada {
                 vista.anotar("silenciada");
+            }
+            if nueva.lateral {
+                vista.anotar("lateral");
             }
             Ok(Box::new(vista))
         }

@@ -151,6 +151,15 @@ textos! {
     Descargas,
     Ajustes,
     AbrirEnPredeterminado,
+    // Asistente.
+    Asistente,
+    AbrirAsistente,
+    PreguntarPagina,
+    CambiarAsistente,
+    SinAsistente,
+    NotaAsistente,
+    ElegirAsistente,
+    AbrirEnPestana,
     Atras,
     Adelante,
     Recargar,
@@ -357,6 +366,16 @@ fn espanol(texto: Texto) -> &'static str {
         T::Descargas => "Descargas",
         T::Ajustes => "Ajustes",
         T::AbrirEnPredeterminado => "Abrir en el predeterminado",
+        T::Asistente => "Asistente",
+        T::AbrirAsistente => "Abrir asistente",
+        T::PreguntarPagina => "Preguntar sobre esta página",
+        T::CambiarAsistente => "Cambiar de asistente",
+        T::SinAsistente => "Ninguno",
+        T::NotaAsistente => {
+            "Ascua no tiene IA propia ni envía nada por su cuenta: abre la web del asistente que elijas, con tu sesión, como una pestaña."
+        }
+        T::ElegirAsistente => "Elige un asistente",
+        T::AbrirEnPestana => "Abrir en una pestaña",
         T::Atras => "Atrás",
         T::Adelante => "Adelante",
         T::Recargar => "Recargar",
@@ -576,6 +595,16 @@ fn ingles(texto: Texto) -> &'static str {
         T::Descargas => "Downloads",
         T::Ajustes => "Settings",
         T::AbrirEnPredeterminado => "Open in default browser",
+        T::Asistente => "Assistant",
+        T::AbrirAsistente => "Open assistant",
+        T::PreguntarPagina => "Ask about this page",
+        T::CambiarAsistente => "Change assistant",
+        T::SinAsistente => "None",
+        T::NotaAsistente => {
+            "Ascua has no AI of its own and sends nothing by itself: it opens the website of the assistant you choose, with your session, like a tab."
+        }
+        T::ElegirAsistente => "Choose an assistant",
+        T::AbrirEnPestana => "Open in a tab",
         T::Atras => "Back",
         T::Adelante => "Forward",
         T::Recargar => "Reload",
@@ -783,6 +812,17 @@ pub fn buscar(idioma: Idioma, consulta: &str) -> String {
     match idioma {
         Idioma::Es => format!("Buscar {consulta}"),
         Idioma::En => format!("Search {consulta}"),
+    }
+}
+
+/// Fila de la paleta que pregunta lo escrito al asistente; `None` mientras no
+/// se haya elegido.
+pub fn preguntar_a(idioma: Idioma, nombre: Option<&str>, consulta: &str) -> String {
+    match (idioma, nombre) {
+        (Idioma::Es, Some(nombre)) => format!("Preguntar a {nombre}: {consulta}"),
+        (Idioma::Es, None) => format!("Preguntar a un asistente: {consulta}"),
+        (Idioma::En, Some(nombre)) => format!("Ask {nombre}: {consulta}"),
+        (Idioma::En, None) => format!("Ask an assistant: {consulta}"),
     }
 }
 

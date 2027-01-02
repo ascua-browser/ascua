@@ -2,7 +2,7 @@
 //! izquierda y la página a sangre en el resto. Todo puro y en píxeles lógicos;
 //! el rectángulo que recibe el motor sale de aquí.
 
-use eframe::egui::{Rect, Vec2, pos2};
+use eframe::egui::{Rect, Vec2, pos2, vec2};
 
 pub(crate) const ALTO_FRANJA: f32 = 48.0;
 pub(crate) const ANCHO_COLUMNA: f32 = 248.0;
@@ -13,6 +13,13 @@ pub(crate) const ANCHO_PANEL: f32 = 308.0;
 pub(crate) const UMBRAL_PLEGADA: f32 = 900.0;
 /// Con menos ancho, la columna desaparece.
 pub(crate) const UMBRAL_OCULTA: f32 = 640.0;
+/// Ancho del panel del asistente, a la derecha de la página.
+pub(crate) const ANCHO_ASISTENTE: f32 = 400.0;
+/// Lo que le queda a la página como poco con el panel al lado; si no llega, el
+/// panel no sale.
+pub(crate) const PAGINA_MINIMA: f32 = 480.0;
+/// Franja de egui del panel, sobre su vista.
+pub(crate) const ALTO_CABECERA_ASISTENTE: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ModoColumna {
@@ -35,6 +42,8 @@ pub(crate) struct Estado {
     pub(crate) contextual: bool,
     /// Se ha abierto la lista de pestañas de la ventana estrecha.
     pub(crate) lista: bool,
+    /// El panel del asistente está abierto y nada a pantalla completa.
+    pub(crate) asistente: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,6 +57,20 @@ pub(crate) struct Disposicion {
     /// La columna (lista o panel) ocupa el área de la página.
     pub(crate) columna_en_pagina: bool,
     pub(crate) pagina_visible: bool,
+    /// Panel del asistente, si se ve: la página se estrecha para hacerle sitio.
+    pub(crate) asistente: Option<Rect>,
+}
+
+/// Si en una ventana así caben la página y el panel del asistente.
+pub(crate) fn cabe_asistente(ancho: f32, plegada: bool, estado: Estado) -> bool {
+    let estado = Estado {
+        asistente: true,
+        sustituye_pagina: false,
+        ..estado
+    };
+    calcular(vec2(ancho, 1.0), plegada, estado)
+        .asistente
+        .is_some()
 }
 
 /// Modo que toca para un ancho de ventana y el ajuste de plegado.
@@ -82,22 +105,33 @@ pub(crate) fn calcular(ventana: Vec2, plegada: bool, estado: Estado) -> Disposic
     let franja = Rect::from_min_max(pos2(0.0, 0.0), pos2(ancho, alto_franja));
     let columna = (modo != ModoColumna::Oculta)
         .then(|| Rect::from_min_max(pos2(0.0, alto_franja), pos2(ancho_columna, alto)));
-    let pagina = Rect::from_min_max(pos2(ancho_columna, alto_franja), pos2(ancho, alto));
+    let mut pagina = Rect::from_min_max(pos2(ancho_columna, alto_franja), pos2(ancho, alto));
     let columna_en_pagina = modo == ModoColumna::Oculta && (estado.lista || estado.panel);
+    let pagina_visible = !estado.sustituye_pagina && !columna_en_pagina;
+    let cabe = pagina.width() - ANCHO_ASISTENTE >= PAGINA_MINIMA;
+    let asistente = (estado.asistente && pagina_visible && cabe).then(|| {
+        Rect::from_min_max(
+            pos2(ancho - ANCHO_ASISTENTE, alto_franja),
+            pos2(ancho, alto),
+        )
+    });
+    if let Some(panel) = asistente {
+        pagina.max.x = panel.left();
+    }
     Disposicion {
         modo,
         franja,
         columna,
         pagina,
         columna_en_pagina,
-        pagina_visible: !estado.sustituye_pagina && !columna_en_pagina,
+        pagina_visible,
+        asistente,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::vec2;
 
     fn en(ancho: f32, plegada: bool) -> Disposicion {
         calcular(vec2(ancho, 800.0), plegada, Estado::default())
@@ -152,6 +186,7 @@ mod tests {
         sustituye_pagina: false,
         contextual: false,
         lista: false,
+        asistente: false,
     };
 
     #[test]
@@ -199,6 +234,54 @@ mod tests {
         let d = con(1280.0, false, estado);
         assert_eq!(d.modo, ModoColumna::Desplegada);
         assert!(!d.pagina_visible);
+    }
+
+    const ASISTENTE: Estado = Estado {
+        panel: false,
+        sustituye_pagina: false,
+        contextual: false,
+        lista: false,
+        asistente: true,
+    };
+
+    #[test]
+    fn el_asistente_estrecha_la_pagina_por_la_derecha() {
+        let d = con(1200.0, false, ASISTENTE);
+        let panel = d.asistente.unwrap();
+        assert_eq!(panel.width(), ANCHO_ASISTENTE);
+        assert_eq!(panel.max, pos2(1200.0, 600.0));
+        assert_eq!(panel.top(), ALTO_FRANJA);
+        assert_eq!(d.pagina.right(), panel.left());
+        assert_eq!(d.pagina.left(), ANCHO_COLUMNA);
+        // Al cerrarlo recupera su ancho.
+        assert_eq!(en(1200.0, false).pagina.right(), 1200.0);
+    }
+
+    #[test]
+    fn el_umbral_depende_de_lo_que_ocupe_la_columna() {
+        let cabe = |ancho, plegada| cabe_asistente(ancho, plegada, Estado::default());
+        let justo = ANCHO_COLUMNA + ANCHO_ASISTENTE + PAGINA_MINIMA;
+        assert!(cabe(justo, false));
+        assert!(!cabe(justo - 1.0, false));
+        assert!(cabe(justo - 1.0, true));
+        assert!(!cabe(
+            ANCHO_PLEGADA + ANCHO_ASISTENTE + PAGINA_MINIMA - 1.0,
+            true
+        ));
+        assert!(!cabe(480.0, false));
+        // Un panel en la columna también cuenta.
+        assert!(!cabe_asistente(1150.0, false, PANEL));
+    }
+
+    #[test]
+    fn el_asistente_no_sale_si_la_pagina_no_se_ve() {
+        let tapada = Estado {
+            sustituye_pagina: true,
+            ..ASISTENTE
+        };
+        let d = con(1400.0, false, tapada);
+        assert_eq!(d.asistente, None);
+        assert_eq!(d.pagina.right(), 1400.0);
     }
 
     #[test]

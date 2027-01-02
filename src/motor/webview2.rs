@@ -39,7 +39,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BytesReceivedChangedEventHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
@@ -60,6 +61,7 @@ use super::{
     TipoMotor, Vista, Zona,
 };
 use crate::adblock::{Adblock, host_of};
+use crate::asistente::Asistente;
 use crate::diagnostico::{log, now_ms, phase};
 use crate::downloads::{self, Estado, EventoDescarga, Motivo};
 use crate::i18n::{self, Idioma, Permiso};
@@ -544,6 +546,27 @@ fn hook_audio(core: &ICoreWebView2, sonando: Arc<AtomicBool>) -> Result<(), webv
     Ok(())
 }
 
+/// Mantiene `completa` mientras un elemento de la página pide pantalla completa.
+fn hook_pantalla_completa(
+    core: &ICoreWebView2,
+    completa: Arc<AtomicBool>,
+) -> Result<(), webview2_com::Error> {
+    let fuente = core.clone();
+    let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |_, _| {
+        let mut hay = BOOL(0);
+        // SAFETY: vista viva durante su propio evento; `hay` es local.
+        unsafe { fuente.ContainsFullScreenElement(&mut hay)? };
+        completa.store(hay.as_bool(), Ordering::Relaxed);
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        core.add_ContainsFullScreenElementChanged(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
 fn set_muted(core: &ICoreWebView2, silenciada: bool) {
     if let Ok(c8) = core.cast::<ICoreWebView2_8>() {
         // SAFETY: llamada COM sobre una vista viva, en su hilo.
@@ -993,6 +1016,10 @@ pub(super) struct MotorWebView2 {
     search_template: RefCell<String>,
     /// Carpeta de destino de las descargas, compartida con los manejadores.
     download_dir: Rc<RefCell<PathBuf>>,
+    /// Si se captura el atajo del asistente, compartido con los manejadores.
+    atajo_asistente: Rc<Cell<bool>>,
+    /// Asistente que enlazan las nuevas pestañas.
+    acceso_asistente: Cell<Option<&'static Asistente>>,
 }
 
 impl MotorWebView2 {
@@ -1049,6 +1076,8 @@ impl MotorWebView2 {
             accel_rx,
             search_template: RefCell::new(search_template.to_owned()),
             download_dir: Rc::default(),
+            atajo_asistente: Rc::default(),
+            acceso_asistente: Cell::new(None),
         })
     }
 
@@ -1084,6 +1113,8 @@ impl MotorWebView2 {
         favicon_slot: FaviconSlot,
         cargando: Arc<AtomicBool>,
         sonando: Arc<AtomicBool>,
+        pantalla_completa: Arc<AtomicBool>,
+        lateral: bool,
         muted: bool,
         private: bool,
         tab_id: u64,
@@ -1121,7 +1152,7 @@ impl MotorWebView2 {
         let controller: ICoreWebView2Controller = rx.recv().expect("recv controller")?;
         phase(21); // controller creado; registrando hooks
 
-        self.hook_accelerators(&controller);
+        self.hook_accelerators(&controller, lateral);
 
         let core = unsafe {
             controller.SetBounds(bounds)?;
@@ -1133,6 +1164,7 @@ impl MotorWebView2 {
         let _ = hook_favicon(&core, favicon_slot);
         let _ = hook_carga(&core, cargando);
         let _ = hook_audio(&core, sonando);
+        let _ = hook_pantalla_completa(&core, pantalla_completa);
         // Antes de navegar: una pestaña silenciada no llega a sonar.
         if muted {
             set_muted(&core, true);
@@ -1151,7 +1183,8 @@ impl MotorWebView2 {
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {
                 let buscador = self.search_template.borrow();
-                navigate_to_string(&core, &newtab_html(&buscador, i18n::idioma()));
+                let acceso = self.acceso_asistente.get();
+                navigate_to_string(&core, &newtab_html(&buscador, i18n::idioma(), acceso));
             } else if url == PRIVATE_NEWTAB_URL {
                 let buscador = self.search_template.borrow();
                 navigate_to_string(&core, &private_html(&buscador, i18n::idioma()));
@@ -1283,8 +1316,9 @@ impl MotorWebView2 {
         Ok(())
     }
 
-    fn hook_accelerators(&self, controller: &ICoreWebView2Controller) {
+    fn hook_accelerators(&self, controller: &ICoreWebView2Controller, lateral: bool) {
         let tx = self.accel_tx.clone();
+        let asistente = Rc::clone(&self.atajo_asistente);
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_ctrl, args| {
             let Some(args) = args else { return Ok(()) };
             unsafe {
@@ -1301,7 +1335,14 @@ impl MotorWebView2 {
                 let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
 
+                // En el panel del asistente, Escape sigue llegando a su web
+                // (para cerrar lo que tenga abierto) y además avisa.
+                if lateral && !ctrl && !alt && vk == 0x1B {
+                    let _ = tx.send(Atajo::LeavePanel);
+                    return Ok(());
+                }
                 let accel = match (ctrl, alt, vk) {
+                    (true, false, 0x45) if shift && asistente.get() => Some(Atajo::Assistant), // Ctrl+Shift+E
                     (true, false, 0x4E) if shift => Some(Atajo::NewPrivate), // Ctrl+Shift+N
                     (true, false, 0x41) if shift => Some(Atajo::SearchTabs), // Ctrl+Shift+A
                     (true, false, 0x54) => Some(Atajo::NewTab),              // Ctrl+T
@@ -1327,6 +1368,10 @@ impl MotorWebView2 {
                     }
                     _ => None,
                 };
+                // Recargar, atrás y adelante, en el panel, son cosa suya.
+                let accel = accel.filter(|a| {
+                    !(lateral && matches!(a, Atajo::Reload | Atajo::Back | Atajo::Forward))
+                });
                 if let Some(accel) = accel {
                     args.SetHandled(true)?;
                     let _ = tx.send(accel);
@@ -1544,6 +1589,8 @@ impl Motor for MotorWebView2 {
             nueva.favicon,
             nueva.cargando,
             nueva.sonando,
+            nueva.pantalla_completa,
+            nueva.lateral,
             nueva.silenciada,
             nueva.privada,
             nueva.pestana,
@@ -1555,6 +1602,11 @@ impl Motor for MotorWebView2 {
 
     fn poner_plantilla_busqueda(&self, plantilla: &str) {
         plantilla.clone_into(&mut self.search_template.borrow_mut());
+    }
+
+    fn poner_asistente(&self, atajo: bool, acceso: Option<&'static Asistente>) {
+        self.atajo_asistente.set(atajo);
+        self.acceso_asistente.set(acceso);
     }
 
     fn poner_carpeta_descargas(&self, carpeta: PathBuf) {
@@ -1735,6 +1787,10 @@ impl Vista for VistaWebView2 {
 
     fn actualizar_idioma(&self, privada: bool, idioma: Idioma) {
         ejecutar_js(&self.core, &paginas::js_de_idioma(privada, idioma));
+    }
+
+    fn actualizar_asistente(&self, acceso: Option<&'static Asistente>) {
+        ejecutar_js(&self.core, &paginas::js_de_asistente(acceso));
     }
 
     fn borrar_cookies(&self, url: &str) {

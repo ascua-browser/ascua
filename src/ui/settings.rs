@@ -6,6 +6,7 @@ use eframe::egui;
 use egui::{Rect, Sense, pos2, vec2};
 
 use crate::app::AscuaApp;
+use crate::asistente::{ASISTENTES, Ajuste};
 use crate::downloads::{ENV_DEBUG_DOWNLOAD_DIR, carpeta_valida};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::settings::{
@@ -19,9 +20,9 @@ use crate::ui::disposicion::{UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::panel::{boton, fila_clicable};
 use crate::ui::theme::{
     AJUSTES_ACTIVA, AJUSTES_LINEA, AJUSTES_NAV, AJUSTES_TARJETA, AMBAR, BRAND_CARBON, BRAND_HOT,
-    BRASA, ICON_CLOSE, ICON_COLUMN, ICON_DOWNLOAD, ICON_GLOBE, ICON_REFRESH, ICON_SEARCH,
-    ICON_SHIELD, ICON_SPEED, INK, SURFACE_FIELD, TEXT_DORMANT, TEXT_SOFT, field_outline,
-    peso_negrita,
+    BRASA, ICON_ASSISTANT, ICON_CLOSE, ICON_COLUMN, ICON_DOWNLOAD, ICON_GLOBE, ICON_REFRESH,
+    ICON_SEARCH, ICON_SHIELD, ICON_SPEED, INK, SURFACE_FIELD, TEXT_DORMANT, TEXT_SOFT,
+    field_outline, peso_negrita,
 };
 use crate::update::{puede_buscar, texto_pintado};
 
@@ -34,9 +35,10 @@ const ANCHO_TARJETA: f32 = 640.0;
 const AREA_MINIMA_CON_NAV: f32 = 620.0;
 
 /// Las secciones, en orden: título e icono.
-const SECCIONES: [(Texto, char); 7] = [
+const SECCIONES: [(Texto, char); 8] = [
     (Texto::SeccionIdioma, ICON_GLOBE),
     (Texto::SeccionBusqueda, ICON_SEARCH),
+    (Texto::Asistente, ICON_ASSISTANT),
     (Texto::Descargas, ICON_DOWNLOAD),
     (Texto::SeccionRendimiento, ICON_SPEED),
     (Texto::SeccionBloqueo, ICON_SHIELD),
@@ -176,6 +178,9 @@ impl AscuaApp {
         // La columna puede estar plegada por la variable de depuración.
         let plegada = self.columna_plegada();
         draft.column_collapsed = plegada;
+        // Lo mismo con el asistente.
+        let asistente = self.asistente();
+        draft.assistant = asistente;
         let env = self.env.clone();
         let usuario = self.carpeta_usuario.to_string_lossy().into_owned();
         let depuracion = self.carpeta_depuracion.clone();
@@ -259,6 +264,23 @@ impl AscuaApp {
                             }
                         }
                         2 => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 16.0;
+                                let opciones = ASISTENTES
+                                    .iter()
+                                    .map(|a| (Ajuste::Elegido(a), a.nombre))
+                                    .chain([(Ajuste::Ninguno, t(Texto::SinAsistente))]);
+                                for (opcion, nombre) in opciones {
+                                    let r = ui.radio_value(&mut draft.assistant, opcion, nombre);
+                                    follow_focus(&r.labelled_by(titulo));
+                                }
+                            });
+                            ui.weak(t(Texto::NotaAsistente));
+                            if draft.assistant.activo() {
+                                ui.weak("Ctrl+Shift+E");
+                            }
+                        }
+                        3 => {
                             let fixed = depuracion.is_some();
                             let label = ui.label(t(Texto::CarpetaDeDestino));
                             ui.horizontal(|ui| {
@@ -308,7 +330,7 @@ impl AscuaApp {
                             }
                             env_note(ui, fixed, ENV_DEBUG_DOWNLOAD_DIR);
                         }
-                        3 => {
+                        4 => {
                             let fixed = env.suspend_secs.is_some();
                             number_row(ui, |ui| {
                                 let label = ui.label(t(Texto::SuspenderTras));
@@ -369,7 +391,7 @@ impl AscuaApp {
                             ui.weak(t(Texto::AlReiniciar));
                             env_note(ui, fixed, ENV_RENDERER_LIMIT);
                         }
-                        4 => {
+                        5 => {
                             checkbox(
                                 ui,
                                 true,
@@ -389,7 +411,7 @@ impl AscuaApp {
                                 ui.colored_label(BRAND_HOT, t(Texto::SinListas));
                             }
                         }
-                        5 => {
+                        6 => {
                             let fixed = env.auto_update.is_some();
                             let mut on = env.auto_update(&draft);
                             if checkbox(ui, !fixed, &mut on, t(Texto::ActualizarAutomaticamente)) {
@@ -446,6 +468,11 @@ impl AscuaApp {
             draft.column_collapsed = self.settings.column_collapsed;
         } else {
             self.columna_forzada = None;
+        }
+        if draft.assistant == asistente {
+            draft.assistant = self.settings.assistant;
+        } else {
+            self.panel.forzado = None;
         }
         let changed: Vec<Key> = Key::ALL
             .into_iter()

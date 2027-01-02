@@ -8,18 +8,20 @@ use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::adblock;
 use crate::app::{Action, AscuaApp};
+use crate::asistente::{Ajuste, admite_pagina, pregunta_sobre};
 use crate::fuzzy::{contiene, puntos_comando, puntos_texto, resaltado};
 use crate::i18n::{self, Idioma, Texto, t};
 use crate::motor;
 use crate::storage::Storage;
 use crate::tabs::{Tab, TabGroup};
+use crate::ui::asistente::Intencion;
 use crate::ui::columna::pintar_sitio;
 use crate::ui::dibujo;
 use crate::ui::theme::{
-    AMBAR, BRASA, ICON_ADD, ICON_BACK, ICON_CLOSE, ICON_COLUMN, ICON_COMMANDS, ICON_DOWNLOAD,
-    ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_PIN, ICON_REFRESH, ICON_SEARCH,
-    ICON_SETTINGS, ICON_SHIELD, ICON_STAR, INK, PALETA_BORDE, PALETA_FONDO, SURFACE_FIELD,
-    TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
+    AMBAR, BRASA, ICON_ADD, ICON_ASSISTANT, ICON_BACK, ICON_CLOSE, ICON_COLUMN, ICON_COMMANDS,
+    ICON_DOWNLOAD, ICON_ENTER, ICON_FORWARD, ICON_HISTORY, ICON_OPEN_OUT, ICON_PIN, ICON_REFRESH,
+    ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_STAR, INK, PALETA_BORDE, PALETA_FONDO,
+    SURFACE_FIELD, TEXT_PRIVATE, TEXT_SOFT, VELO_BORDE, VELO_CENTRO, mezcla, peso_negrita,
 };
 use crate::util::{es_busqueda, short_host, url_from_input};
 
@@ -53,6 +55,8 @@ pub(crate) enum Seccion {
     Marcadores,
     Historial,
     Direccion,
+    /// Preguntar lo escrito al asistente: lo último, para no estorbar.
+    Asistente,
 }
 
 impl Seccion {
@@ -62,7 +66,7 @@ impl Seccion {
             Seccion::Pestanas => Some(Texto::PestanasAbiertas),
             Seccion::Marcadores => Some(Texto::Marcadores),
             Seccion::Historial => Some(Texto::Historial),
-            Seccion::Direccion => None,
+            Seccion::Direccion | Seccion::Asistente => None,
         }
     }
 }
@@ -93,6 +97,12 @@ pub(crate) enum Orden {
     ActivarPestana(usize),
     /// Abrir una dirección en la pestaña actual.
     Abrir(String),
+    AbrirAsistente,
+    /// Preguntar al asistente por la dirección de la página activa.
+    PreguntarPagina,
+    CambiarAsistente,
+    /// Preguntar al asistente lo escrito.
+    Preguntar(String),
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +130,19 @@ pub(crate) struct Fuentes<'a> {
     /// Versión descargada que espera un reinicio.
     pub(crate) actualizacion: Option<&'a str>,
     pub(crate) idioma: Idioma,
+    pub(crate) asistente: Ajuste,
+}
+
+/// Si los comandos del asistente se ofrecen: ninguno con «Ninguno», y el de
+/// preguntar por la página, solo en una web que no sea privada.
+fn ofrece(orden: &Orden, asistente: Ajuste, activa: Option<&Tab>) -> bool {
+    match orden {
+        Orden::AbrirAsistente | Orden::CambiarAsistente => asistente.activo(),
+        Orden::PreguntarPagina => {
+            asistente.activo() && activa.is_some_and(|t| admite_pagina(&t.url, t.private))
+        }
+        _ => true,
+    }
 }
 
 /// Comandos fijos: (orden, etiqueta, atajo, solo en páginas web).
@@ -158,6 +181,14 @@ const COMANDOS: &[(Orden, Texto, &str, bool)] = &[
         "Ctrl+Shift+L",
         false,
     ),
+    (
+        Orden::AbrirAsistente,
+        Texto::AbrirAsistente,
+        "Ctrl+Shift+E",
+        false,
+    ),
+    (Orden::PreguntarPagina, Texto::PreguntarPagina, "", false),
+    (Orden::CambiarAsistente, Texto::CambiarAsistente, "", false),
     (Orden::AlternarBloqueo, Texto::AlternarBloqueo, "", true),
     (
         Orden::NavegadorExterno,
@@ -174,13 +205,13 @@ fn por_puntuacion(mut filas: Vec<Fila>) -> impl Iterator<Item = Fila> {
 }
 
 /// Fila seleccionada mientras no se muevan flechas ni ratón: la de mayor
-/// puntuación (a igualdad, la de más arriba), sin contar la de la dirección,
-/// que solo se elige cuando no hay otra.
+/// puntuación (a igualdad, la de más arriba), sin contar la de la dirección ni
+/// la del asistente, que solo se eligen cuando no hay otra.
 pub(crate) fn seleccion_inicial(filas: &[Fila]) -> usize {
     filas
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.seccion != Seccion::Direccion)
+        .filter(|(_, f)| !matches!(f.seccion, Seccion::Direccion | Seccion::Asistente))
         // `min_by_key` se queda con la primera de las empatadas.
         .min_by_key(|(_, f)| std::cmp::Reverse(f.puntos))
         .map_or(0, |(i, _)| i)
@@ -246,6 +277,7 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
     let comandos = COMANDOS
         .iter()
         .filter(|(.., solo_web)| en_web || !solo_web)
+        .filter(|(orden, ..)| ofrece(orden, fuentes.asistente, activa))
         .filter(|(orden, ..)| fuentes.externo || *orden != Orden::NavegadorExterno)
         .filter(|(orden, ..)| *orden != Orden::AlternarFijada || activa.is_none_or(Tab::fijable))
         .filter(|(orden, ..)| {
@@ -388,6 +420,18 @@ pub(crate) fn construir_filas(consulta: &str, fuentes: &Fuentes) -> Vec<Fila> {
             puntos: 0,
         });
     }
+    if fuentes.asistente.activo() {
+        let nombre = fuentes.asistente.elegido().map(|a| a.nombre);
+        filas.push(Fila {
+            seccion: Seccion::Asistente,
+            etiqueta: i18n::preguntar_a(fuentes.idioma, nombre, consulta),
+            detalle: String::new(),
+            atajo: "",
+            privada: false,
+            orden: Orden::Preguntar(consulta.to_owned()),
+            puntos: 0,
+        });
+    }
     filas
 }
 
@@ -437,6 +481,7 @@ impl AscuaApp {
                 externo: self.navegador_externo,
                 actualizacion: estado.version_lista(),
                 idioma: i18n::idioma(),
+                asistente: self.asistente(),
             },
         )
     }
@@ -464,6 +509,21 @@ impl AscuaApp {
             Orden::Actualizar => self.reiniciar_para_actualizar(ctx),
             Orden::ActivarPestana(i) => pending.push(Action::ActivateTab(i)),
             Orden::Abrir(url) => pending.push(Action::NavigateTo(url)),
+            Orden::AbrirAsistente => self.pedir_asistente(Intencion::Abrir, pending),
+            Orden::CambiarAsistente => self.pedir_asistente(Intencion::Cambiar, pending),
+            Orden::Preguntar(texto) => {
+                self.pedir_asistente(Intencion::Preguntar(texto), pending);
+            }
+            Orden::PreguntarPagina => {
+                let pregunta = self
+                    .tabs
+                    .active_tab()
+                    .filter(|t| admite_pagina(&t.url, t.private))
+                    .map(|t| pregunta_sobre(&t.url));
+                if let Some(pregunta) = pregunta {
+                    self.pedir_asistente(Intencion::Preguntar(pregunta), pending);
+                }
+            }
         }
     }
 
@@ -607,7 +667,9 @@ impl AscuaApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut anterior = None;
                 for (i, fila) in filas.iter().enumerate() {
-                    let rotulo = (anterior != Some(fila.seccion)).then(|| {
+                    // El asistente va pegado a la fila de la dirección.
+                    let nueva = anterior != Some(fila.seccion);
+                    let rotulo = (nueva && fila.seccion != Seccion::Asistente).then(|| {
                         anterior = Some(fila.seccion);
                         dibujar_rotulo(ui, fila.seccion)
                     });
@@ -724,6 +786,13 @@ fn icono_de(fila: &Fila) -> char {
         (_, Seccion::Historial) => ICON_HISTORY,
         (_, Seccion::Marcadores) => ICON_STAR,
         (_, Seccion::Direccion) => ICON_ENTER,
+        (
+            Orden::AbrirAsistente
+            | Orden::PreguntarPagina
+            | Orden::CambiarAsistente
+            | Orden::Preguntar(_),
+            _,
+        ) => ICON_ASSISTANT,
         (Orden::NuevaPestana, _) => ICON_ADD,
         (Orden::NuevaPrivada, _) => ICON_ADD,
         (Orden::CerrarPestana, _) => ICON_CLOSE,
@@ -827,7 +896,7 @@ fn dibujar_fila(
     // Fuera de los comandos la coincidencia es seguida: si está en la
     // dirección, no se resaltan letras sueltas del título.
     let resaltable = match fila.seccion {
-        Seccion::Direccion => false,
+        Seccion::Direccion | Seccion::Asistente => false,
         Seccion::Comandos => true,
         _ => contiene(consulta, &etiqueta),
     };
@@ -888,6 +957,7 @@ mod tests {
                 externo: true,
                 actualizacion: None,
                 idioma: Idioma::Es,
+                asistente: Ajuste::Ninguno,
             },
         )
     }
@@ -914,8 +984,9 @@ mod tests {
                 .iter()
                 .all(|f| matches!(f.seccion, Seccion::Comandos | Seccion::Pestanas))
         );
-        // Las dos pestañas y después todos los comandos, en su orden.
-        assert_eq!(lista.len(), COMANDOS.len() + 2);
+        // Las dos pestañas y después todos los comandos, en su orden, menos los
+        // tres del asistente, que aquí está en «Ninguno».
+        assert_eq!(lista.len(), COMANDOS.len() + 2 - 3);
         assert_eq!(lista[0].orden, Orden::ActivarPestana(0));
         assert_eq!(lista[1].orden, Orden::ActivarPestana(1));
         assert_eq!(lista[2].orden, Orden::NuevaPestana);
@@ -1155,6 +1226,7 @@ mod tests {
                 externo: false,
                 actualizacion: None,
                 idioma: Idioma::Es,
+                asistente: Ajuste::Ninguno,
             },
         );
         assert!(lista.iter().all(|f| f.orden != Orden::NavegadorExterno));
@@ -1175,6 +1247,7 @@ mod tests {
                     externo: false,
                     actualizacion,
                     idioma: Idioma::Es,
+                    asistente: Ajuste::Ninguno,
                 },
             )
         };
@@ -1202,6 +1275,7 @@ mod tests {
                     externo: false,
                     actualizacion: None,
                     idioma: Idioma::En,
+                    asistente: Ajuste::Ninguno,
                 },
             )
         };
@@ -1212,6 +1286,79 @@ mod tests {
             elegida(&lista("localhost:3000")),
             "Go to http://localhost:3000"
         );
+    }
+
+    fn con_asistente(consulta: &str, tabs: &[Tab], asistente: Ajuste) -> Vec<Fila> {
+        construir_filas(
+            consulta,
+            &Fuentes {
+                tabs,
+                grupos: &[],
+                activa: 0,
+                storage: None,
+                buscador: DUCKDUCKGO_TEMPLATE,
+                externo: false,
+                actualizacion: None,
+                idioma: Idioma::Es,
+                asistente,
+            },
+        )
+    }
+
+    #[test]
+    fn los_comandos_del_asistente_siguen_al_ajuste_y_a_la_pagina() {
+        let claude = Ajuste::Elegido(&crate::asistente::ASISTENTES[1]);
+        let suyas = |tabs: &[Tab], ajuste| -> Vec<Orden> {
+            con_asistente("", tabs, ajuste)
+                .into_iter()
+                .map(|f| f.orden)
+                .filter(|o| {
+                    matches!(
+                        o,
+                        Orden::AbrirAsistente | Orden::PreguntarPagina | Orden::CambiarAsistente
+                    )
+                })
+                .collect()
+        };
+        let todas = [
+            Orden::AbrirAsistente,
+            Orden::PreguntarPagina,
+            Orden::CambiarAsistente,
+        ];
+        let sin_pagina = [Orden::AbrirAsistente, Orden::CambiarAsistente];
+        for ajuste in [Ajuste::SinElegir, claude] {
+            assert_eq!(suyas(&pestanas(), ajuste), todas);
+            for (url, privada) in [
+                ("https://a.es/", true),
+                (motor::NEWTAB_URL, false),
+                ("file:///C:/a.html", false),
+            ] {
+                let tabs = vec![pestana(url, "", privada)];
+                assert_eq!(suyas(&tabs, ajuste), sin_pagina, "{url}");
+            }
+        }
+        assert!(suyas(&pestanas(), Ajuste::Ninguno).is_empty());
+    }
+
+    #[test]
+    fn preguntar_va_lo_ultimo_y_no_se_preselecciona() {
+        let claude = Ajuste::Elegido(&crate::asistente::ASISTENTES[1]);
+        let lista = con_asistente("zzzz", &pestanas(), claude);
+        let ultima = lista.last().unwrap();
+        assert_eq!(ultima.etiqueta, "Preguntar a Claude: zzzz");
+        assert_eq!(ultima.orden, Orden::Preguntar("zzzz".to_owned()));
+        assert_eq!(elegida(&lista), "Buscar «zzzz»");
+        assert_eq!(
+            con_asistente("zzzz", &pestanas(), Ajuste::SinElegir)
+                .last()
+                .unwrap()
+                .etiqueta,
+            "Preguntar a un asistente: zzzz"
+        );
+        for (consulta, ajuste) in [("zzzz", Ajuste::Ninguno), ("  ", claude)] {
+            let lista = con_asistente(consulta, &pestanas(), ajuste);
+            assert!(lista.iter().all(|f| f.seccion != Seccion::Asistente));
+        }
     }
 
     #[test]
@@ -1251,6 +1398,7 @@ mod tests {
                 externo: false,
                 actualizacion: None,
                 idioma: Idioma::Es,
+                asistente: Ajuste::Ninguno,
             },
         );
         assert_eq!(lista[0].detalle, "Trabajo · a.es");
