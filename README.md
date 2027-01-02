@@ -27,6 +27,7 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Buscador de pestañas en la columna (Ctrl+Shift+A): filtra por título y dirección, con flechas, Enter y Esc
 - Pestañas que se arrastran en la columna: reordenar, meter o sacar de grupos y fijar o desfijar (Esc o soltar fuera cancela; con el buscador en uso no se arrastra)
 - Paleta de comandos (Ctrl+K)
+- Acceso rápido a [asistentes de IA](#asistente) (ChatGPT, Claude o Grok) en un panel lateral, desde la paleta y desde la nueva pestaña; se puede quitar del todo
 - Altavoz en las pestañas que suenan, para silenciarlas una a una
 - Pestañas fijadas, en una cuadrícula de iconos arriba de la columna (menú contextual o paleta); se conservan entre arranques
 - Descargas con panel propio
@@ -35,6 +36,15 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - El menú muestra la memoria que usa Ascua
 - Instalador y actualizaciones automáticas
 - Una sola ventana por perfil: volver a abrir Ascua (o `ascua.exe <dirección o archivo>`) abre una pestaña en la que ya está
+
+### Asistente
+
+Ascua no tiene IA propia, ni claves de API, ni lee el contenido de las páginas: abre la web del asistente que elijas, con la sesión que ya tengas en ella, igual que una pestaña. En Ajustes → Asistente se elige ChatGPT, Claude, Grok o Ninguno; hasta que se elija, la primera vez que se usa pregunta cuál. Con «Ninguno» desaparecen el botón, el atajo, los comandos, el panel y el acceso de la nueva pestaña.
+
+- **Panel lateral** (botón junto a los de la ventana o Ctrl+Shift+E): 400 px a la derecha de la página, con el mismo perfil, bloqueador y permisos que las pestañas. Sale si a la página le quedan al menos 480 px (con la columna desplegada, una ventana de 1128 px o más; plegada, de 936); si no, el asistente se abre en una pestaña. Se esconde mientras la página no se ve (Ajustes, paleta, información del sitio, vídeo a pantalla completa) y cuando deja de caber. Escape, con el teclado dentro del panel, lo devuelve a la página. Cerrado, se suspende como una pestaña inactiva; no cuenta como pestaña ni se guarda con la sesión.
+- **Paleta**: «Preguntar a …: texto» al final de la lista, «Preguntar sobre esta página» (solo su dirección, sin usuario ni contraseña; no en privadas, páginas de Ascua ni `file:`), «Abrir asistente» y «Cambiar de asistente».
+
+La pregunta viaja en la dirección (`?q=`, hasta 2000 caracteres), un parámetro que ninguno de los tres documenta: Claude la deja escrita sin enviarla, ChatGPT la deja escrita con la sesión iniciada pero la envía sin ella, y con Grok está sin comprobar. Las tres direcciones están en `src/asistente.rs`.
 
 ### RAM
 
@@ -62,6 +72,7 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | Ctrl+Shift+B | Panel de marcadores |
 | Ctrl+Shift+N | Nueva pestaña de incógnito |
 | Ctrl+K / Ctrl+Shift+P | Paleta de comandos |
+| Ctrl+Shift+E | Abrir o cerrar el panel del asistente |
 | Ctrl+J | Descargas |
 | Ctrl+M | Silenciar la pestaña o quitarle el silencio |
 | Ctrl+Shift+L | Plegar o desplegar la columna de pestañas |
@@ -98,7 +109,9 @@ Solo para depurar y hacer pruebas:
 | `ASCUA_DEBUG_LOG_URLS` | Con `1`, los registros guardan las direcciones completas de las pestañas normales (nunca las de las privadas). Sin ella guardan como mucho el host |
 | `ASCUA_DEBUG_URL` | Dirección que abre al arrancar la pestaña activa |
 | `ASCUA_DEBUG_PRIVATE` | Con `1`, `ASCUA_DEBUG_URL` se abre en una pestaña privada nueva |
-| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo`, `nombre-grupo` o `confirmar-actualizacion` (el aviso de que hay otra ventana al actualizar) |
+| `ASCUA_DEBUG_OPEN` | Panel que se abre al arrancar: `menu`, `historial`, `marcadores`, `ajustes`, `info`, `comandos`, `descargas`, `lista` (la de pestañas en ventanas estrechas), `menu-pestana`, `menu-grupo`, `nombre-grupo`, `asistente` (el panel, como con su botón), `elegir-asistente` o `confirmar-actualizacion` (el aviso de que hay otra ventana al actualizar) |
+| `ASCUA_DEBUG_ASSISTANT` | `chatgpt`, `claude`, `grok` o `none`: asistente elegido, sin guardarlo; vacía, sin elegir |
+| `ASCUA_DEBUG_ASSISTANT_URL` | Página que se carga en lugar de la del asistente (para capturas sin cuentas); la pregunta se le añade como `?q=` |
 | `ASCUA_DEBUG_FILTER` | Texto con el que arranca el buscador de pestañas de la columna |
 | `ASCUA_DEBUG_DRAG` | Pinta una pestaña como si se estuviera arrastrando, sin soltarla: número (desde 0) y punto de la ventana en píxeles lógicos, como `2@120,300` |
 | `ASCUA_DEBUG_PIN` | Pestañas de la sesión que se fijan al arrancar, por su número desde 0: `0,2`. Queda guardado |

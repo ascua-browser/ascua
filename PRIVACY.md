@@ -38,9 +38,13 @@ With it off, no request is made and the lists already downloaded are still used,
 
 Text typed in the address bar, the command palette or the new tab page that is not an address is sent to your search engine when you confirm it. The default is DuckDuckGo; you can choose Google, Bing, Brave, Startpage or your own URL in Settings. Address bar suggestions come from your local history: nothing is sent while you type. The search provider's privacy policy applies.
 
+### Assistant
+
+Ascua has no AI of its own. If you choose an assistant (ChatGPT, Claude or Grok), its website is opened only when you use the button, the shortcut, a command or the new tab link, with your own session, like any other site. When you ask from the command palette, what you typed (or, for "Ask about this page", the page address, never its content) goes in the address that is loaded; some of those sites send the question as soon as they open. The assistant's privacy policy applies. With "None" in Settings none of this exists.
+
 ### Everything else
 
-Other traffic comes from what you do: the pages you open (including their icons and other resources) and the files you download. The shortcuts on the new tab page (GitHub, YouTube, Claude, Reddit) connect only if you click them.
+Other traffic comes from what you do: the pages you open (including their icons and other resources) and the files you download. The shortcuts on the new tab page (GitHub, YouTube, Reddit and the assistant you choose) connect only if you click them.
 
 ## Data stored on your computer
 
