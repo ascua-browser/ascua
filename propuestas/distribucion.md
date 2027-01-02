@@ -1,6 +1,6 @@
 # Distribución: firma y winget
 
-Estado al 2027-01-02, versión 0.4.0. **No se ha enviado, dado de alta ni aceptado nada.** Detalle: [SignPath](signpath.md), [winget](../../packaging/winget/README.md).
+Estado al 2027-01-02, versión 0.4.0. **No se ha enviado, dado de alta ni aceptado nada.** Detalle: [SignPath](signpath.md), [winget](../packaging/winget/README.md).
 
 ## Recomendación
 
@@ -28,7 +28,7 @@ No cumple: reputación. Dudosos: cargador de WebView2 (propietario), fuente con 
 
 | Paso | Tiempo según la documentación |
 |---|---|
-| 1. Revisar esta rama y decidir si se publica (la web se sirve desde `docs/`, así que estas notas también quedarían visibles) | |
+| 1. Revisar esta rama y decidir si se publica (estas notas están fuera de `docs/`, así que la web no las sirve) | |
 | 2. Probar los manifiestos en Windows Sandbox | |
 | 3. Fork, pull request y CLA en `microsoft/winget-pkgs` | Sin plazo publicado; sin respuesta a una petición de cambios se cierra a los 10 días |
 | 4. En cada versión: actualizar el manifiesto, a mano o con `wingetcreate` | |
