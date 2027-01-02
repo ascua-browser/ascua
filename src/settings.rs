@@ -2,6 +2,7 @@
 //! variables de entorno. La lógica es pura; la base de datos solo se toca a
 //! través de `Storage::get_setting` / `set_setting`.
 
+use crate::asistente;
 use crate::i18n::{self, Idioma, Texto};
 use crate::storage::Storage;
 
@@ -151,10 +152,11 @@ pub enum Key {
     AutoUpdate,
     UpdateFilterLists,
     ColumnCollapsed,
+    Assistant,
 }
 
 impl Key {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::SearchEngine,
         Self::SearchCustomUrl,
         Self::SuspendSecs,
@@ -167,6 +169,7 @@ impl Key {
         Self::AutoUpdate,
         Self::UpdateFilterLists,
         Self::ColumnCollapsed,
+        Self::Assistant,
     ];
 
     pub fn name(self) -> &'static str {
@@ -183,6 +186,7 @@ impl Key {
             Self::AutoUpdate => "auto_update",
             Self::UpdateFilterLists => "update_filter_lists",
             Self::ColumnCollapsed => "column_collapsed",
+            Self::Assistant => "assistant",
         }
     }
 }
@@ -207,6 +211,8 @@ pub struct Settings {
     pub update_filter_lists: bool,
     /// Columna de pestañas plegada (solo iconos).
     pub column_collapsed: bool,
+    /// Asistente de IA al que se accede (ver asistente.rs).
+    pub assistant: asistente::Ajuste,
 }
 
 impl Default for Settings {
@@ -224,6 +230,7 @@ impl Default for Settings {
             auto_update: true,
             update_filter_lists: true,
             column_collapsed: false,
+            assistant: asistente::Ajuste::SinElegir,
         }
     }
 }
@@ -264,6 +271,9 @@ impl Settings {
             auto_update: flag(Key::AutoUpdate, d.auto_update),
             update_filter_lists: flag(Key::UpdateFilterLists, d.update_filter_lists),
             column_collapsed: flag(Key::ColumnCollapsed, d.column_collapsed),
+            assistant: get(Key::Assistant)
+                .and_then(|v| asistente::Ajuste::desde_id(&v))
+                .unwrap_or(d.assistant),
         }
     }
 
@@ -286,6 +296,7 @@ impl Settings {
             Key::AutoUpdate => self.auto_update.to_string(),
             Key::UpdateFilterLists => self.update_filter_lists.to_string(),
             Key::ColumnCollapsed => self.column_collapsed.to_string(),
+            Key::Assistant => self.assistant.id().to_owned(),
         }
     }
 
@@ -439,6 +450,7 @@ mod tests {
         assert!(s.youtube_adblock);
         assert!(s.auto_update);
         assert!(s.update_filter_lists);
+        assert_eq!(s.assistant, asistente::Ajuste::SinElegir);
         assert_eq!(s.search_template(), DUCKDUCKGO_TEMPLATE);
     }
 
@@ -462,6 +474,7 @@ mod tests {
             ("language", "EN"),
             ("auto_update", "0"),
             ("update_filter_lists", "0"),
+            ("assistant", "copilot"),
         ] {
             assert_eq!(desde(&[(key, value)]), Settings::default(), "{key}={value}");
         }
@@ -623,6 +636,7 @@ mod tests {
             auto_update: false,
             update_filter_lists: false,
             column_collapsed: true,
+            assistant: asistente::Ajuste::Elegido(&asistente::ASISTENTES[1]),
         };
         for key in Key::ALL {
             ajustes.save(&storage, key).unwrap();

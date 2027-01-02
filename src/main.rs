@@ -5,6 +5,7 @@
 
 mod adblock;
 mod app;
+mod asistente;
 mod diagnostico;
 mod downloads;
 mod entorno;
