@@ -468,6 +468,26 @@
     </div>
   </section>
 
+  <section id="asistente">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Asistente</span>
+        <h2>Tu asistente, a un atajo</h2>
+        <p>Elige ChatGPT, Claude o Grok y ábrelo en un panel junto a la página, con el botón de la barra superior o con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> (en ventanas estrechas se abre en una pestaña), o pregunta desde la paleta: «Preguntar a …» y «Preguntar sobre esta página». Ascua no tiene IA propia ni envía nada por su cuenta: abre la web del asistente con tu sesión, como una pestaña, sin claves de API y sin leer el contenido de las páginas. Con «Ninguno» en Ajustes desaparece del todo.</p>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="assets/shot-assistant.png"><div class="shot"><img src="assets/shot-assistant.png" alt="Ascua con una guía de Rust y, a su derecha, el panel del asistente con una conversación de ejemplo" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>El panel, junto a la página. La conversación es un ejemplo, no la web del asistente.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="assets/shot-ask.png"><div class="shot"><img src="assets/shot-ask.png" alt="Paleta de comandos de Ascua con una pregunta escrita y la opción «Preguntar a ChatGPT» al final de la lista" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Escribe en la paleta (<kbd>Ctrl</kbd>+<kbd>K</kbd>) y elige «Preguntar a …».</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
   <section id="caracteristicas">
     <div class="wrap">
       <div class="section__head reveal">
@@ -666,6 +686,7 @@
               <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Cerrar pestaña</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Paleta de comandos</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>Buscar pestañas</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></td><td>Panel del asistente</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Descargas</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Ajustes</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Foco en la barra de URL</td></tr>
@@ -707,6 +728,10 @@
         <details>
           <summary>¿Es seguro?<span class="plus" aria-hidden="true"></span></summary>
           <p>El motor es el Chromium que Microsoft mantiene y actualiza. Ascua es una beta de un proyecto pequeño, sin auditoría externa: no envía telemetría; por su cuenta solo consulta GitHub para actualizarse y descarga las listas de bloqueo. WebView2 tiene además su propio comportamiento de red. El instalador todavía no está firmado y el código es público.</p>
+        </details>
+        <details>
+          <summary>¿Qué envía Ascua al asistente?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Nada por su cuenta: su web solo se abre cuando usas el botón, el atajo, un comando o el acceso de la nueva pestaña. Si preguntas desde la paleta, lo que has escrito va en la dirección que se carga; con «Preguntar sobre esta página» va la dirección de la página (sin usuario ni contraseña), nunca su contenido, y no se ofrece en pestañas privadas. Ojo: según el servicio y si tienes la sesión iniciada, esa pregunta puede enviarse nada más abrir, sin que pulses Enter. A partir de ahí se aplica la política de privacidad del asistente.</p>
         </details>
         <details>
           <summary>¿Hay versión para Linux o Mac?<span class="plus" aria-hidden="true"></span></summary>
