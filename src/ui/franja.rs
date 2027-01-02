@@ -16,7 +16,7 @@ use crate::i18n::{self, Idioma, Texto, t};
 use crate::memoria;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{
-    ANCHO_COLUMNA, ANCHO_PANEL, ANCHO_PLEGADA, ModoColumna, UMBRAL_PLEGADA,
+    ANCHO_COLUMNA, ANCHO_PANEL, ANCHO_PLEGADA, ModoColumna, SEPARACION_ASISTENTE, UMBRAL_PLEGADA,
 };
 use crate::ui::theme::{
     AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_ASSISTANT, ICON_BACK, ICON_FORWARD, ICON_GLOBE,
@@ -91,7 +91,12 @@ fn texto_de_pagina_interna(idioma: Idioma, nombre: Texto) -> String {
 }
 
 /// Botón de la franja: fondo al pasar el ratón.
-fn boton(ui: &egui::Ui, rect: Rect, nombre: &str, activo: bool) -> (egui::Response, Color32) {
+pub(crate) fn boton(
+    ui: &egui::Ui,
+    rect: Rect,
+    nombre: &str,
+    activo: bool,
+) -> (egui::Response, Color32) {
     let resp = ui.interact(rect, ui.id().with(("franja", nombre)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, nombre));
     let mut color = INK;
@@ -169,6 +174,7 @@ impl AscuaApp {
         &mut self,
         ui: &mut egui::Ui,
         modo: ModoColumna,
+        panel: Option<Rect>,
         pending: &mut Vec<Action>,
     ) {
         let franja = ui.max_rect();
@@ -286,6 +292,13 @@ impl AscuaApp {
                 self.alternar_asistente(pending);
             }
             huecos.push(caja);
+        }
+
+        // Encima del panel, su rótulo y sus controles; la barra de direcciones
+        // se queda sobre la página.
+        if let Some(panel) = panel {
+            self.draw_cabecera_asistente(ui, panel.left(), derecha, y, &mut huecos, pending);
+            derecha = derecha.min(panel.left() - SEPARACION_ASISTENTE);
         }
 
         let margen = if estrecha { 2.0 } else { 6.0 };

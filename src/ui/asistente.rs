@@ -1,21 +1,21 @@
 //! El asistente en la interfaz: cuándo se abre el panel y cuándo una pestaña,
-//! la cabecera del panel y la elección de asistente. La web va en su propia
-//! vista, debajo de la cabecera: egui no puede pintar encima de ella.
+//! su rótulo en la franja y la elección de asistente. La web va en su
+//! propia vista: egui no puede pintar encima de ella.
 
 use eframe::egui;
 use egui::{Rect, Stroke, pos2, vec2};
 
-use crate::app::{Action, AscuaApp};
+use crate::app::{Action, AscuaApp, zona};
 use crate::asistente::{ASISTENTES, Ajuste, Asistente, con_pregunta};
 use crate::i18n::{Texto, t};
-use crate::motor::Zona;
 use crate::settings::Key;
 use crate::ui::dibujo;
-use crate::ui::disposicion::{self, ALTO_CABECERA_ASISTENTE};
+use crate::ui::disposicion;
+use crate::ui::franja::boton;
 use crate::ui::panel::fila_clicable;
 use crate::ui::theme::{
-    AJUSTES_ACTIVA, AJUSTES_LINEA, AJUSTES_TARJETA, FONDO, ICON_CLOSE, ICON_OPEN_OUT, ICON_SWITCH,
-    INK, LINEA, TEXT_SOFT, peso_negrita,
+    AJUSTES_ACTIVA, AJUSTES_LINEA, AJUSTES_TARJETA, ICON_OPEN_OUT, ICON_SWITCH, INK, TEXT_SOFT,
+    TEXTO_MARCA, peso_negrita,
 };
 
 /// Lo que se quería hacer cuando hubo que elegir asistente.
@@ -45,19 +45,6 @@ pub(crate) struct Panel {
     creando: bool,
     /// `ASCUA_DEBUG_OPEN=asistente`: abrir en cuanto se sepa el ancho.
     pub(crate) abrir_al_medir: bool,
-}
-
-/// Zona de la vista, en píxeles físicos: bajo la cabecera y sin la raya que la
-/// separa de la página.
-fn zona_web(panel: Rect, escala: f32) -> Zona {
-    let px = |v: f32| (v * escala).round() as i32;
-    let arriba = (panel.top() + ALTO_CABECERA_ASISTENTE).min(panel.bottom());
-    Zona {
-        izquierda: px(panel.left() + 1.0),
-        arriba: px(arriba),
-        derecha: px(panel.right()),
-        abajo: px(panel.bottom()),
-    }
 }
 
 impl AscuaApp {
@@ -202,7 +189,7 @@ impl AscuaApp {
         if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
             self.tabs.mostrar_lateral(
                 motor.as_ref(),
-                zona_web(rect, escala),
+                zona(rect, escala),
                 a,
                 url.as_deref(),
                 &inicio,
@@ -217,69 +204,70 @@ impl AscuaApp {
         }
     }
 
-    /// La franja de egui del panel: nombre, abrir en pestaña, cambiar y cerrar.
-    pub(crate) fn draw_asistente(
+    /// El rótulo y los controles del panel, en la franja y sobre su tarjeta.
+    /// `derecha` es donde empieza el botón que lo abre y lo cierra.
+    pub(crate) fn draw_cabecera_asistente(
         &mut self,
         ui: &mut egui::Ui,
-        panel: Rect,
+        izquierda: f32,
+        derecha: f32,
+        y: f32,
+        huecos: &mut Vec<Rect>,
         pending: &mut Vec<Action>,
     ) {
         let Some(a) = self.asistente().elegido() else {
             return;
         };
-        ui.painter().rect_filled(panel, 0.0, FONDO);
-        ui.painter()
-            .vline(panel.left() + 0.5, panel.y_range(), Stroke::new(1.0, LINEA));
-        let y = panel.top() + ALTO_CABECERA_ASISTENTE / 2.0;
+        let caja =
+            |n: f32| Rect::from_center_size(pos2(derecha - 18.0 - 34.0 * n, y), vec2(32.0, 32.0));
         let galera = dibujo::linea(
             ui.painter(),
             a.nombre,
-            peso_negrita(),
-            14.0,
-            INK,
-            panel.width() - 130.0,
+            egui::FontFamily::Proportional,
+            13.0,
+            TEXTO_MARCA,
+            caja(1.0).left() - izquierda - 24.0,
         );
-        dibujo::a_la_izquierda(ui.painter(), panel.left() + 14.0, y, galera, INK);
-        let caja = |n: f32| {
-            Rect::from_center_size(pos2(panel.right() - 20.0 - 32.0 * n, y), vec2(28.0, 28.0))
-        };
-        if self.boton_icono(
-            ui,
-            caja(0.0),
-            "asistente-cerrar",
-            ICON_CLOSE,
-            10.0,
-            Texto::Cerrar,
-        ) {
-            self.cerrar_asistente(pending);
-        }
-        if self.boton_icono(
-            ui,
-            caja(1.0),
-            "asistente-cambiar",
-            ICON_SWITCH,
-            12.0,
-            Texto::CambiarAsistente,
-        ) {
-            self.pedir_asistente(Intencion::Cambiar, pending);
-        }
-        if self.boton_icono(
-            ui,
-            caja(2.0),
-            "asistente-pestana",
-            ICON_OPEN_OUT,
-            12.0,
-            Texto::AbrirEnPestana,
-        ) {
-            // Lo que se está viendo, con su conversación.
-            let url = self
-                .tabs
-                .vista_lateral()
-                .map(|v| v.url())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| self.inicio_de(a));
-            self.tabs.panel_abierto = false;
-            pending.push(Action::AbrirPestana(url));
+        dibujo::a_la_izquierda(ui.painter(), izquierda + 14.0, y, galera, TEXTO_MARCA);
+
+        let botones = [
+            (ICON_SWITCH, "asistente-cambiar", Texto::CambiarAsistente),
+            (ICON_OPEN_OUT, "asistente-pestana", Texto::AbrirEnPestana),
+        ];
+        for (n, (glifo, id, nombre)) in botones.into_iter().enumerate() {
+            let caja = caja(n as f32);
+            let (resp, color) = boton(ui, caja, id, false);
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t(nombre))
+            });
+            dibujo::glifo(
+                ui.painter(),
+                self.icons_loaded,
+                caja.center(),
+                glifo,
+                13.0,
+                color,
+            );
+            if resp.hovered() {
+                self.hover_hint = t(nombre).to_owned();
+            }
+            huecos.push(caja);
+            if !resp.clicked() {
+                continue;
+            }
+            if n == 0 {
+                self.pedir_asistente(Intencion::Cambiar, pending);
+            } else {
+                // Lo que se está viendo, con su conversación.
+                let url = self
+                    .tabs
+                    .vista_lateral()
+                    .map(|v| v.url())
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or_else(|| self.inicio_de(a));
+                self.tabs.panel_abierto = false;
+                pending.push(Action::AbrirPestana(url));
+            }
         }
     }
 
@@ -432,19 +420,5 @@ mod tests {
         a.alternar_asistente(&mut pendientes);
         assert!(!a.tabs.panel_abierto && a.show_menu);
         assert!(matches!(pendientes.as_slice(), [Action::FocusPage]));
-    }
-
-    #[test]
-    fn la_vista_va_bajo_la_cabecera_y_tras_la_raya() {
-        let panel = Rect::from_min_max(pos2(800.0, 48.0), pos2(1200.0, 800.0));
-        assert_eq!(
-            zona_web(panel, 1.5),
-            Zona {
-                izquierda: 1202,
-                arriba: 132,
-                derecha: 1800,
-                abajo: 1200
-            }
-        );
     }
 }

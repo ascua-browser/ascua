@@ -14,7 +14,7 @@ use crate::adblock::Adblock;
 use crate::asistente::Ajuste;
 use crate::diagnostico;
 use crate::downloads::{self, Descargas, Motivo};
-use crate::esquina::Esquina;
+use crate::esquina::{Esquina, Lado};
 use crate::i18n::{self, Texto, t};
 use crate::instancias;
 use crate::memoria;
@@ -157,8 +157,9 @@ pub(crate) struct AscuaApp {
     pub(crate) ancho_ventana: f32,
     /// Dónde quedó la barra de direcciones (para alinear las sugerencias).
     pub(crate) barra_rect: Option<egui::Rect>,
-    /// Máscara que redondea la esquina de la página.
-    pub(crate) esquina: Esquina,
+    /// Máscaras que redondean las esquinas: la izquierda de la página, su
+    /// derecha y la del panel del asistente (estas dos, solo con el panel).
+    pub(crate) esquinas: [Esquina; 3],
     /// Lo que piden otras instancias con este perfil (unica.rs).
     pub(crate) unica: Option<unica::Primera>,
     /// Dirección que llegó en la línea de órdenes.
@@ -235,7 +236,7 @@ impl eframe::App for AscuaApp {
         if let Some(motor) = &self.motor {
             motor.cancelar_todas_las_descargas();
         }
-        self.esquina.destruir();
+        self.esquinas.iter_mut().for_each(Esquina::destruir);
     }
 }
 
@@ -319,7 +320,10 @@ impl AscuaApp {
             self.lista_abierta = false;
         }
         if std::mem::take(&mut self.panel.abrir_al_medir) {
+            // Con `ajustes+asistente`, Ajustes se queda delante del panel.
+            let ajustes = self.show_settings;
             self.pedir_asistente(Intencion::Abrir, &mut pending);
+            self.show_settings |= ajustes;
         }
         // La columna y el panel antes que la franja: su ayuda se escribe en la
         // barra.
@@ -329,13 +333,11 @@ impl AscuaApp {
             let plegada = geometria.modo == ModoColumna::Plegada;
             self.draw_column(&mut hijo, plegada, false, &mut pending);
         }
-        if let Some(rect) = geometria.asistente {
-            self.draw_asistente(&mut region(ui, rect), rect, &mut pending);
-        }
         diagnostico::phase(8);
         self.draw_strip(
             &mut region(ui, geometria.franja),
             geometria.modo,
+            geometria.asistente,
             &mut pending,
         );
 
@@ -368,15 +370,11 @@ impl AscuaApp {
             self.draw_column(&mut hijo, false, true, &mut pending);
         }
         let ppp = ui.ctx().pixels_per_point();
-        let bounds = Zona {
-            izquierda: (content.left() * ppp).round() as i32,
-            arriba: (content.top() * ppp).round() as i32,
-            derecha: (content.right() * ppp).round() as i32,
-            abajo: (content.bottom().max(content.top()) * ppp).round() as i32,
-        };
+        let bounds = zona(content, ppp);
 
+        let con_panel = geometria.asistente.is_some();
         if !ahora.columna_en_pagina {
-            dibujo::borde_pagina(ui.painter(), bounds, ppp);
+            dibujo::borde_pagina(ui.painter(), bounds, ppp, con_panel);
         }
 
         diagnostico::phase(12);
@@ -385,17 +383,6 @@ impl AscuaApp {
         diagnostico::phase(13);
         self.tabs.set_bounds_active(bounds);
         self.tabs.set_active_visible(visible);
-        if let Some(hwnd) = self.hwnd {
-            let con_vista = self.tabs.active_tab().is_some_and(|t| t.live.is_some());
-            self.esquina.colocar(
-                hwnd,
-                bounds.izquierda,
-                bounds.arriba,
-                ppp,
-                (FONDO, BORDE_PAGINA),
-                visible && con_vista,
-            );
-        }
 
         // Con lo que han dejado abierto las acciones de este cuadro.
         let final_ = disposicion::calcular(ventana, plegada, self.estado_disposicion());
@@ -403,11 +390,49 @@ impl AscuaApp {
             ui.ctx().request_repaint();
         }
         self.sincronizar_asistente(final_.asistente, ppp);
+        let panel = final_.asistente.map(|r| zona(r, ppp));
+        if let Some(panel) = panel {
+            dibujo::borde_pagina(ui.painter(), panel, ppp, false);
+        }
+
+        // Las máscaras, después de las vistas: así quedan encima.
+        if let Some(hwnd) = self.hwnd {
+            let con_vista = self.tabs.active_tab().is_some_and(|t| t.live.is_some());
+            let pagina = visible && con_vista;
+            let lateral = panel.filter(|_| self.tabs.vista_lateral().is_some());
+            let puestas = [
+                ((bounds.izquierda, bounds.arriba), Lado::Izquierda, pagina),
+                (
+                    (bounds.derecha, bounds.arriba),
+                    Lado::Derecha,
+                    pagina && con_panel,
+                ),
+                (
+                    lateral.map_or((0, 0), |z| (z.izquierda, z.arriba)),
+                    Lado::Izquierda,
+                    lateral.is_some(),
+                ),
+            ];
+            for (esquina, (vertice, lado, visible)) in self.esquinas.iter_mut().zip(puestas) {
+                esquina.colocar(hwnd, vertice, lado, ppp, (FONDO, BORDE_PAGINA), visible);
+            }
+        }
 
         diagnostico::phase(14);
         self.sync_engine_state(ui.ctx());
         diagnostico::phase(15);
         self.persist_session_if_changed();
+    }
+}
+
+/// Un rectángulo de egui en píxeles físicos, como lo pide el motor.
+pub(crate) fn zona(r: egui::Rect, escala: f32) -> Zona {
+    let px = |v: f32| (v * escala).round() as i32;
+    Zona {
+        izquierda: px(r.left()),
+        arriba: px(r.top()),
+        derecha: px(r.right()),
+        abajo: px(r.bottom().max(r.top())),
     }
 }
 
@@ -660,9 +685,9 @@ impl AscuaApp {
         // revisarlo sin clics). Cualquier otro valor se ignora.
         // ASCUA_DEBUG_QUERY es el texto inicial de la paleta (`comandos`) o de la
         // búsqueda del historial, y con `menu-pestana` el número de la pestaña
-        // (desde 0).
-        if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
-            self.open_panel(&panel);
+        // (desde 0). Con `+` se abren dos a la vez, como `menu+asistente`.
+        if let Ok(paneles) = std::env::var("ASCUA_DEBUG_OPEN") {
+            paneles.split('+').for_each(|panel| self.open_panel(panel));
         }
     }
 

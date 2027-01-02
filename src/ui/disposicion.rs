@@ -18,8 +18,8 @@ pub(crate) const ANCHO_ASISTENTE: f32 = 400.0;
 /// Lo que le queda a la página como poco con el panel al lado; si no llega, el
 /// panel no sale.
 pub(crate) const PAGINA_MINIMA: f32 = 480.0;
-/// Franja de egui del panel, sobre su vista.
-pub(crate) const ALTO_CABECERA_ASISTENTE: f32 = 40.0;
+/// Hueco del color del fondo entre la tarjeta de la página y la del panel.
+pub(crate) const SEPARACION_ASISTENTE: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ModoColumna {
@@ -108,7 +108,7 @@ pub(crate) fn calcular(ventana: Vec2, plegada: bool, estado: Estado) -> Disposic
     let mut pagina = Rect::from_min_max(pos2(ancho_columna, alto_franja), pos2(ancho, alto));
     let columna_en_pagina = modo == ModoColumna::Oculta && (estado.lista || estado.panel);
     let pagina_visible = !estado.sustituye_pagina && !columna_en_pagina;
-    let cabe = pagina.width() - ANCHO_ASISTENTE >= PAGINA_MINIMA;
+    let cabe = pagina.width() - ANCHO_ASISTENTE - SEPARACION_ASISTENTE >= PAGINA_MINIMA;
     let asistente = (estado.asistente && pagina_visible && cabe).then(|| {
         Rect::from_min_max(
             pos2(ancho - ANCHO_ASISTENTE, alto_franja),
@@ -116,7 +116,7 @@ pub(crate) fn calcular(ventana: Vec2, plegada: bool, estado: Estado) -> Disposic
         )
     });
     if let Some(panel) = asistente {
-        pagina.max.x = panel.left();
+        pagina.max.x = panel.left() - SEPARACION_ASISTENTE;
     }
     Disposicion {
         modo,
@@ -251,7 +251,9 @@ mod tests {
         assert_eq!(panel.width(), ANCHO_ASISTENTE);
         assert_eq!(panel.max, pos2(1200.0, 600.0));
         assert_eq!(panel.top(), ALTO_FRANJA);
-        assert_eq!(d.pagina.right(), panel.left());
+        assert_eq!(d.pagina.right(), panel.left() - SEPARACION_ASISTENTE);
+        // Las dos tarjetas empiezan y acaban a la misma altura.
+        assert_eq!(d.pagina.y_range(), panel.y_range());
         assert_eq!(d.pagina.left(), ANCHO_COLUMNA);
         // Al cerrarlo recupera su ancho.
         assert_eq!(en(1200.0, false).pagina.right(), 1200.0);
@@ -260,14 +262,14 @@ mod tests {
     #[test]
     fn el_umbral_depende_de_lo_que_ocupe_la_columna() {
         let cabe = |ancho, plegada| cabe_asistente(ancho, plegada, Estado::default());
-        let justo = ANCHO_COLUMNA + ANCHO_ASISTENTE + PAGINA_MINIMA;
+        let sobra = SEPARACION_ASISTENTE + ANCHO_ASISTENTE + PAGINA_MINIMA;
+        let justo = ANCHO_COLUMNA + sobra;
+        assert_eq!(justo, 1136.0);
         assert!(cabe(justo, false));
         assert!(!cabe(justo - 1.0, false));
         assert!(cabe(justo - 1.0, true));
-        assert!(!cabe(
-            ANCHO_PLEGADA + ANCHO_ASISTENTE + PAGINA_MINIMA - 1.0,
-            true
-        ));
+        assert!(cabe(ANCHO_PLEGADA + sobra, true));
+        assert!(!cabe(ANCHO_PLEGADA + sobra - 1.0, true));
         assert!(!cabe(480.0, false));
         // Un panel en la columna también cuenta.
         assert!(!cabe_asistente(1150.0, false, PANEL));
