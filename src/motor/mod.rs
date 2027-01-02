@@ -87,6 +87,9 @@ pub struct OpcionesMotor<'a> {
 
 /// Petición de una vista nueva.
 pub struct NuevaVista<'a> {
+    /// Si la vista pide a su web un esquema de color propio, con independencia
+    /// del de Windows. `None` en las pestañas.
+    pub tema: Option<TemaVista>,
     pub zona: Zona,
     /// Dirección inicial (puede ser una interna). `None` para una ventana
     /// emergente: la navega el motor cuando la vista la adopta.
@@ -112,6 +115,14 @@ pub struct NuevaVista<'a> {
     pub enlazada: Arc<AtomicBool>,
     /// Id de la pestaña, que vuelve en los eventos que la afectan.
     pub pestana: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TemaVista {
+    /// `prefers-color-scheme` de la web: oscuro o claro.
+    pub oscuro: bool,
+    /// Color (rojo, verde, azul) de la vista mientras no hay nada pintado.
+    pub fondo: (u8, u8, u8),
 }
 
 #[derive(Debug)]

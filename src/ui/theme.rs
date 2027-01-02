@@ -1,3 +1,4 @@
+use crate::motor::TemaVista;
 use eframe::egui;
 
 // Glifos de Segoe Fluent Icons / Segoe MDL2 Assets (fuente del sistema Windows).
@@ -264,6 +265,19 @@ pub(crate) const TEXT_DORMANT: egui::Color32 = egui::Color32::from_rgb(0x85, 0x7
 /// Título de pestañas privadas (rojo aclarado para que se lea como texto).
 pub(crate) const TEXT_PRIVATE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x6b, 0x55);
 
+/// El tema de la interfaz. Hoy solo existe el oscuro; de aquí sale también lo
+/// que se le pide a la web del panel del asistente.
+const TEMA: egui::Theme = egui::Theme::Dark;
+
+/// Lo que la vista del panel pide a su web para ir a juego con la interfaz, y
+/// el color de la tarjeta mientras carga.
+pub(crate) fn tema_del_panel() -> TemaVista {
+    TemaVista {
+        oscuro: TEMA == egui::Theme::Dark,
+        fondo: (AJUSTES_FONDO.r(), AJUSTES_FONDO.g(), AJUSTES_FONDO.b()),
+    }
+}
+
 /// Tema propio "Brasa": carbón cálido con acento naranja de marca.
 pub(crate) fn apply_style(ctx: &egui::Context) {
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
@@ -308,8 +322,8 @@ pub(crate) fn apply_style(ctx: &egui::Context) {
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(6.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.set_style_of(egui::Theme::Dark, style);
+    ctx.set_theme(TEMA);
+    ctx.set_style_of(TEMA, style);
 }
 
 /// Borde de un campo de texto sobre el fondo de la columna, donde su relleno

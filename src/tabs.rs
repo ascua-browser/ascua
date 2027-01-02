@@ -156,6 +156,7 @@ impl Tab {
             sonando: Arc::clone(&self.sonando),
             pantalla_completa: Arc::clone(&self.pantalla_completa),
             lateral: false,
+            tema: None,
             silenciada: self.muted,
             privada: self.private,
             enlazada: Arc::clone(&self.enlazada),
@@ -834,6 +835,7 @@ impl TabManager {
         let mut tab = Tab::restored(url.unwrap_or(inicio), "");
         let pedido = NuevaVista {
             lateral: true,
+            tema: Some(crate::ui::theme::tema_del_panel()),
             ..tab.pedir_vista(zona, Some(url.unwrap_or(inicio)), adblock)
         };
         if let Ok(vista) = motor.crear_vista(pedido) {
