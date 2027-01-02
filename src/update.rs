@@ -66,10 +66,14 @@ pub fn puede_buscar(estado: &Estado, activo: bool) -> bool {
     activo && matches!(estado, Estado::Inactivo | Estado::AlDia | Estado::Error(_))
 }
 
-/// Frase de estado de la página de ajustes.
+/// Frase de estado de la página de ajustes y del menú.
 pub fn texto_estado(idioma: Idioma, estado: &Estado, activo: bool) -> String {
     let texto = match estado {
-        Estado::Lista { version } => return i18n::actualizacion_lista(idioma, version),
+        Estado::Lista { version } if activo => {
+            return i18n::actualizacion_lista(idioma, version);
+        }
+        // Apagado, al arrancar no se instala sola (ver main.rs).
+        Estado::Lista { version } => return i18n::actualizacion_lista_apagadas(idioma, version),
         _ if !activo => Texto::ActualizacionesDesactivadas,
         Estado::Error(error) => return i18n::fallo_actualizacion(idioma, error),
         Estado::Desactivado => Texto::ActualizacionSinInstalador,
@@ -282,14 +286,35 @@ mod tests {
             es(&Estado::Desactivado, true),
             "No instalado con el instalador: actualizaciones desactivadas"
         );
-        assert_eq!(es(&Estado::AlDia, false), "Actualizaciones desactivadas");
-        // Lo ya descargado se anuncia aunque el ajuste se haya apagado.
-        for activo in [true, false] {
+        // Apagadas, no se dice que se está buscando ni que está al día.
+        for estado in [
+            Estado::Desactivado,
+            Estado::Inactivo,
+            Estado::Comprobando,
+            Estado::Descargando,
+            Estado::AlDia,
+            Estado::Error("sin red".to_owned()),
+        ] {
             assert_eq!(
-                es(&lista("0.2.0"), activo),
-                "Versión 0.2.0 lista: se instalará al reiniciar"
+                es(&estado, false),
+                "Actualizaciones automáticas desactivadas",
+                "{estado:?}"
+            );
+            assert_eq!(
+                texto_estado(Idioma::En, &estado, false),
+                "Automatic updates are off"
             );
         }
+        assert_eq!(
+            es(&lista("0.2.0"), true),
+            "Versión 0.2.0 lista: se instalará al reiniciar"
+        );
+        // Lo ya descargado se anuncia, sin prometer que se instalará solo.
+        assert_eq!(
+            es(&lista("0.2.0"), false),
+            "Actualizaciones automáticas desactivadas. La versión 0.2.0 ya está descargada: \
+             solo se instalará si pulsas reiniciar para actualizar"
+        );
         assert!(es(&Estado::Error("sin red".to_owned()), true).contains("sin red"));
         assert_eq!(
             texto_estado(Idioma::En, &lista("0.2.0"), true),

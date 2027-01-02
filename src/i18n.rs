@@ -444,7 +444,7 @@ fn espanol(texto: Texto) -> &'static str {
         T::ActualizacionSinInstalador => {
             "No instalado con el instalador: actualizaciones desactivadas"
         }
-        T::ActualizacionesDesactivadas => "Actualizaciones desactivadas",
+        T::ActualizacionesDesactivadas => "Actualizaciones automáticas desactivadas",
         T::NoSeActualizo => "No se pudo iniciar la actualización",
         T::OtraVentanaAlActualizar => "Hay otra ventana de Ascua abierta; se cerrará al actualizar",
         T::VaciarLista => "Vaciar lista",
@@ -659,7 +659,7 @@ fn ingles(texto: Texto) -> &'static str {
         T::ActualizacionDescargando => "Downloading…",
         T::ActualizacionAlDia => "Up to date",
         T::ActualizacionSinInstalador => "Not installed with the installer: updates are off",
-        T::ActualizacionesDesactivadas => "Updates are off",
+        T::ActualizacionesDesactivadas => "Automatic updates are off",
         T::NoSeActualizo => "Couldn't start the update",
         T::OtraVentanaAlActualizar => "Another Ascua window is open; the update will close it",
         T::VaciarLista => "Clear list",
@@ -1103,6 +1103,20 @@ pub fn actualizacion_lista(idioma: Idioma, version: &str) -> String {
     match idioma {
         Idioma::Es => format!("Versión {version} lista: se instalará al reiniciar"),
         Idioma::En => format!("Version {version} ready: it will be installed on restart"),
+    }
+}
+
+/// Con las actualizaciones automáticas apagadas y una versión ya descargada.
+pub fn actualizacion_lista_apagadas(idioma: Idioma, version: &str) -> String {
+    match idioma {
+        Idioma::Es => format!(
+            "Actualizaciones automáticas desactivadas. La versión {version} ya está \
+             descargada: solo se instalará si pulsas reiniciar para actualizar"
+        ),
+        Idioma::En => format!(
+            "Automatic updates are off. Version {version} is already downloaded: it will \
+             only be installed if you choose to restart and update"
+        ),
     }
 }
 
