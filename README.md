@@ -170,17 +170,19 @@ Ascua no tiene telemetría ni analítica. Por su cuenta consulta GitHub para act
 
 ## Code signing policy
 
-Los binarios publicados **todavía no están firmados**, por eso Windows SmartScreen puede avisar al abrirlos. Se va a solicitar la firma de código gratuita para proyectos de código abierto a [SignPath Foundation](https://signpath.org/); aún no está concedida.
+Los binarios publicados **todavía no están firmados**, por eso Windows SmartScreen puede avisar al abrirlos. La firma de código gratuita para proyectos de código abierto de [SignPath Foundation](https://signpath.org/) aún no está concedida. Cuando lo esté, se aplicará esta atribución:
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 Roles del proyecto:
 
 | Rol | Quién |
 |---|---|
-| Autor | El mantenedor del repositorio |
-| Revisor | El mantenedor del repositorio |
-| Aprobador de cada firma | El mantenedor del repositorio |
+| Autor | [JuanManiglia](https://github.com/JuanManiglia) |
+| Revisor | [JuanManiglia](https://github.com/JuanManiglia) |
+| Aprobador de cada firma | [JuanManiglia](https://github.com/JuanManiglia) |
 
-Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Política de privacidad: [PRIVACY.es.md](PRIVACY.es.md) ([in English](PRIVACY.md)).
+Miembros de la organización: <https://github.com/orgs/ascua-browser/people>. Política de privacidad: [PRIVACY.es.md](PRIVACY.es.md) ([in English](PRIVACY.md)). Política completa: [Code signing policy](https://ascua-browser.github.io/ascua/code-signing.html) ([in English](https://ascua-browser.github.io/ascua/en/code-signing.html)).
 
 ## Compilar
 
