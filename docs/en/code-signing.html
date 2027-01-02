@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#16130f">
+<title>Code signing policy — Ascua Browser</title>
+<meta name="description" content="Ascua code signing policy: status, team roles and privacy.">
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="alternate" hreflang="es" href="../code-signing.html">
+<link rel="alternate" hreflang="en" href="code-signing.html">
+<style>
+  @font-face{font-family:"Space Grotesk";src:url("../assets/fonts/SpaceGrotesk.ttf") format("truetype");font-weight:300 700;font-style:normal;font-display:swap}
+  :root{--ambar:#ffb020;--brasa:#ff5a1f;--surface:#1e1a16;--carbon:#16130f;--fog:#f3ede6;--fog-70:rgba(243,237,230,.72);--fog-50:rgba(243,237,230,.5);--border:rgba(243,237,230,.12);color-scheme:dark}
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--carbon);color:var(--fog);font-family:"Space Grotesk",system-ui,-apple-system,sans-serif;line-height:1.6;-webkit-text-size-adjust:100%}
+  a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+  a:hover{color:var(--ambar)}
+  :focus-visible{outline:2px solid var(--ambar);outline-offset:3px;border-radius:4px}
+  .wrap{max-width:780px;margin-inline:auto;padding-inline:clamp(1rem,4vw,2rem)}
+  .nav{border-bottom:1px solid var(--border)}
+  .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .brand{display:flex;align-items:center;gap:.6rem;font-weight:700;letter-spacing:.04em;text-decoration:none}
+  .lang{font-size:.82rem;font-weight:700;color:var(--fog-70);border:1px solid var(--border);border-radius:999px;padding:.4rem .7rem;text-decoration:none}
+  main{padding-block:clamp(2.5rem,7vw,4.5rem)}
+  h1{font-size:clamp(1.9rem,5vw,2.6rem);line-height:1.15;margin-bottom:1.2rem}
+  h2{font-size:1.25rem;margin:2.2rem 0 .7rem}
+  p,ul{color:var(--fog-70);margin-bottom:.9rem}
+  ul{padding-left:1.2rem}
+  .estado{background:var(--surface);border:1px solid rgba(255,176,32,.35);border-radius:14px;padding:1rem 1.2rem;color:var(--fog)}
+  table{width:100%;border-collapse:collapse;font-size:.92rem;margin-bottom:.9rem}
+  th,td{text-align:left;padding:.55rem .4rem;border-top:1px solid var(--border);color:var(--fog-70);vertical-align:top}
+  th{color:var(--fog)}
+  footer{border-top:1px solid var(--border);padding-block:1.6rem;font-size:.82rem;color:var(--fog-50)}
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="../assets/favicon.svg" alt="" width="26" height="26">ASCUA</a>
+    <a class="lang" href="../code-signing.html">ES</a>
+  </div>
+</header>
+<main class="wrap">
+  <h1>Code signing policy</h1>
+  <p class="estado"><strong>Status:</strong> released binaries are <strong>not signed yet</strong>. SignPath Foundation's free code signing for open source projects has not been granted yet; Windows SmartScreen may warn you when you open the installer.</p>
+  <h2>Who signs</h2>
+  <p>Once SignPath Foundation accepts the project, this attribution applies:</p>
+  <p>Free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</p>
+  <p>Windows will show "SignPath Foundation" as the publisher, not Ascua.</p>
+  <h2>Team roles</h2>
+  <table>
+    <tr><th scope="col">Role</th><th scope="col">What it allows</th><th scope="col">Who</th></tr>
+    <tr><td>Author</td><td>Change the source code without additional review</td><td><a href="https://github.com/JuanManiglia">JuanManiglia</a></td></tr>
+    <tr><td>Reviewer</td><td>Review changes proposed by non-authors</td><td><a href="https://github.com/JuanManiglia">JuanManiglia</a></td></tr>
+    <tr><td>Approver</td><td>Manually approve each signing request</td><td><a href="https://github.com/JuanManiglia">JuanManiglia</a></td></tr>
+  </table>
+  <p>Ascua has a single maintainer, who holds all three roles. <a href="https://github.com/orgs/ascua-browser/people">Organization members</a>.</p>
+  <h2>What gets signed</h2>
+  <ul>
+    <li>Only binaries built by GitHub Actions from the <a href="https://github.com/ascua-browser/ascua">public repository</a>, using the <a href="https://github.com/ascua-browser/ascua/blob/main/.github/workflows/release.yml">release workflow</a> stored in it.</li>
+    <li>Every release needs manual approval by an approver.</li>
+    <li>Repository and SignPath accounts use multi-factor authentication.</li>
+  </ul>
+  <h2>Privacy</h2>
+  <p>Ascua has no telemetry or analytics. On its own it checks GitHub for updates and downloads the blocking lists, and both can be turned off. WebView2, the Microsoft component that renders pages, has <a href="https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy">its own data handling</a>. Full details: <a href="https://github.com/ascua-browser/ascua/blob/main/PRIVACY.md">privacy policy</a>.</p>
+  <h2>Reporting a problem</h2>
+  <p>Open an <a href="https://github.com/ascua-browser/ascua/issues">issue</a>. If a signed file breaks SignPath Foundation's conditions, you can also email <a href="mailto:support@signpath.io">support@signpath.io</a>.</p>
+</main>
+<footer>
+  <div class="wrap">Ascua Browser · MPL-2.0</div>
+</footer>
+</body>
+</html>
