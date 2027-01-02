@@ -4,7 +4,7 @@
 
 Browser personal ligero para Windows 11: shell en Rust sobre el runtime **WebView2** del sistema (el Chromium de Edge, sin bundlear engine), con adblock nativo ([adblock-rust](https://github.com/brave/adblock-rust), el engine de Brave). No instala servicios de Windows; mientras está abierto, comprueba en segundo plano si hay una versión nueva (una vez al día) y actualiza las listas de bloqueo, y las dos cosas se pueden desactivar.
 
-**Objetivo de diseño:** usar 20-30% menos RAM que Brave con las mismas pestañas; la última medición de [RAM](#ram), con la 0.4.0, da un 17 % menos. La compatibilidad con los sitios es la de WebView2 (Chromium), sin extensiones.
+**Objetivo de diseño:** con las pestañas que no se ven suspendidas, usar 20-30% menos RAM que Brave con las mismas pestañas; la última medición de [RAM](#ram), con la 0.4.0, da un 17 % menos (sin suspenderlas, un 33 % más). La compatibilidad con los sitios es la de WebView2 (Chromium), sin extensiones.
 
 ## Estado
 
