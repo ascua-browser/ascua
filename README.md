@@ -34,6 +34,7 @@ MVP completo (Fases 1-3) más trabajo de robustez; en uso diario por el autor.
 - Interfaz en español e inglés
 - El menú muestra la memoria que usa Ascua
 - Instalador y actualizaciones automáticas
+- Una sola ventana por perfil: volver a abrir Ascua (o `ascua.exe <dirección o archivo>`) abre una pestaña en la que ya está
 
 ### RAM
 
@@ -68,6 +69,12 @@ Ascua usa un 24% menos de RAM que Brave en este escenario. Sin suspender pestañ
 | Ctrl+, | Ajustes |
 | Ctrl+R / F5 | Recargar |
 | Alt+← / Alt+→ | Atrás / adelante |
+
+### Línea de órdenes y segunda apertura
+
+`ascua.exe <dirección o archivo>` abre en una pestaña nueva una dirección `http`, `https` o `file` local, o un archivo que la página sepa enseñar (HTML, PDF, SVG, texto o imagen). Lo demás se ignora.
+
+Con la misma carpeta de datos solo hay un Ascua: un segundo arranque le pasa lo pedido (sin argumento, una pestaña nueva), la ventana se restaura y sale. Si el primero no responde en 8 segundos, el segundo sale con error sin abrir otra ventana y lo anota en `logs\engine.log`. Con otra `ASCUA_DATA_DIR` se puede tener otro a la vez. Las variables `ASCUA_DEBUG_*` del segundo arranque no se pasan al primero.
 
 ### Variables de entorno
 
