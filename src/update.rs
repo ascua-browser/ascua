@@ -85,6 +85,26 @@ pub fn texto_estado(idioma: Idioma, estado: &Estado, activo: bool) -> String {
     i18n::en_idioma(idioma, texto).to_owned()
 }
 
+/// Estado que `ASCUA_DEBUG_UPDATE` pinta en lugar del real, para hacer
+/// capturas. Solo se conoce `al-dia`.
+pub fn estado_de_depuracion(valor: &str) -> Option<Estado> {
+    (valor == "al-dia").then_some(Estado::AlDia)
+}
+
+/// [`texto_estado`] con el estado de depuración, si lo hay, en lugar del real.
+/// Solo cambia la frase: comprobar, descargar y reiniciar siguen como estaban.
+pub fn texto_pintado(
+    idioma: Idioma,
+    depuracion: Option<&Estado>,
+    estado: &Estado,
+    activo: bool,
+) -> String {
+    match depuracion {
+        Some(fingido) => texto_estado(idioma, fingido, true),
+        None => texto_estado(idioma, estado, activo),
+    }
+}
+
 /// Lo que comparten la interfaz y el hilo.
 struct Compartido {
     /// El ajuste vigente: apagado, no se comprueba nada.
@@ -319,6 +339,25 @@ mod tests {
         assert_eq!(
             texto_estado(Idioma::En, &lista("0.2.0"), true),
             "Version 0.2.0 ready: it will be installed on restart"
+        );
+    }
+
+    #[test]
+    fn el_estado_de_depuracion_solo_cambia_la_frase() {
+        let al_dia = estado_de_depuracion("al-dia");
+        assert_eq!(al_dia, Some(Estado::AlDia));
+        for valor in ["", "AL-DIA", "al-dia ", "lista", "1"] {
+            assert_eq!(estado_de_depuracion(valor), None, "{valor:?}");
+        }
+        // También con las actualizaciones apagadas, como en las capturas.
+        let pintado = |idioma, fingido: Option<&Estado>| {
+            texto_pintado(idioma, fingido, &Estado::Desactivado, false)
+        };
+        assert_eq!(pintado(Idioma::Es, al_dia.as_ref()), "Al día");
+        assert_eq!(pintado(Idioma::En, al_dia.as_ref()), "Up to date");
+        assert_eq!(
+            pintado(Idioma::Es, None),
+            "Actualizaciones automáticas desactivadas"
         );
     }
 

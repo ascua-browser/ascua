@@ -13,7 +13,7 @@ use crate::ui::theme::{
     ICON_HISTORY, ICON_OPEN_OUT, ICON_REFRESH, ICON_SETTINGS, INK, LINEA_PANEL, MENU_DESTACADO,
     PESTANA_ENCIMA, TEXT_PRIVATE, TEXT_SOFT, peso_medio,
 };
-use crate::update::texto_estado;
+use crate::update::texto_pintado;
 
 enum Icono {
     Glifo(char),
@@ -195,7 +195,12 @@ impl AscuaApp {
         let estado = self.actualizador.estado();
         let auto = self.env.auto_update(&self.settings);
         ui.add_space(2.0);
-        parrafo(ui, &texto_estado(idioma, &estado, auto), TEXT_SOFT);
+        let fingido = self.actualizacion_fingida.as_ref();
+        parrafo(
+            ui,
+            &texto_pintado(idioma, fingido, &estado, auto),
+            TEXT_SOFT,
+        );
         ui.add_space(8.0);
     }
 }
