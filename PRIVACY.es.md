@@ -38,9 +38,13 @@ Apagado no se hace ninguna petición y se siguen usando las listas ya descargada
 
 Lo que escribes en la barra de direcciones, la paleta de comandos o la página de nueva pestaña y no es una dirección se envía a tu buscador cuando lo confirmas. El predeterminado es DuckDuckGo; en Ajustes puedes elegir Google, Bing, Brave, Startpage o una URL propia. Las sugerencias de la barra salen de tu historial local: mientras escribes no se envía nada. Se aplica la política de privacidad del buscador.
 
+### Asistente
+
+Ascua no tiene IA propia. Si eliges un asistente (ChatGPT, Claude o Grok), su web solo se abre cuando usas el botón, el atajo, un comando o el acceso de la nueva pestaña, con tu sesión, como cualquier otra. Al preguntar desde la paleta, lo que has escrito (o, en «Preguntar sobre esta página», la dirección de la página, nunca su contenido) va en la dirección que se carga; algunas de esas webs envían la pregunta en cuanto se abre. Se aplica la política de privacidad del asistente. Con «Ninguno» en Ajustes no queda nada de esto.
+
 ### Todo lo demás
 
-El resto del tráfico sale de lo que haces tú: las páginas que abres (incluidos sus iconos y demás recursos) y los archivos que descargas. Los accesos directos de la página de nueva pestaña (GitHub, YouTube, Claude, Reddit) solo conectan si pulsas en ellos.
+El resto del tráfico sale de lo que haces tú: las páginas que abres (incluidos sus iconos y demás recursos) y los archivos que descargas. Los accesos directos de la página de nueva pestaña (GitHub, YouTube, Reddit y el asistente que elijas) solo conectan si pulsas en ellos.
 
 ## Datos que se guardan en tu equipo
 

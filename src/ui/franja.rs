@@ -16,13 +16,13 @@ use crate::i18n::{self, Idioma, Texto, t};
 use crate::memoria;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{
-    ANCHO_COLUMNA, ANCHO_PANEL, ANCHO_PLEGADA, ModoColumna, UMBRAL_PLEGADA,
+    ANCHO_COLUMNA, ANCHO_PANEL, ANCHO_PLEGADA, ModoColumna, SEPARACION_ASISTENTE, UMBRAL_PLEGADA,
 };
 use crate::ui::theme::{
-    AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_BACK, ICON_FORWARD, ICON_GLOBE, ICON_INFO,
-    ICON_LOCK, ICON_REFRESH, ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED, INK,
-    PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO, logo_rgba,
-    peso_negrita,
+    AMBAR, BRAND_HOT, BRASA, ESCUDO_FONDO, ICON_ASSISTANT, ICON_BACK, ICON_FORWARD, ICON_GLOBE,
+    ICON_INFO, ICON_LOCK, ICON_REFRESH, ICON_SETTINGS, ICON_SHIELD, ICON_STAR, ICON_STAR_FILLED,
+    INK, PESTANA_ENCIMA, PIE_ACTIVO, TEXT_SOFT, TEXTO_MARCA, TEXTO_PIE, URL_BORDE, URL_FONDO,
+    logo_rgba, peso_negrita,
 };
 use crate::util::{display_url, quality_factor};
 use crate::ventana::{self, Area, Arrastre};
@@ -91,7 +91,12 @@ fn texto_de_pagina_interna(idioma: Idioma, nombre: Texto) -> String {
 }
 
 /// Botón de la franja: fondo al pasar el ratón.
-fn boton(ui: &egui::Ui, rect: Rect, nombre: &str, activo: bool) -> (egui::Response, Color32) {
+pub(crate) fn boton(
+    ui: &egui::Ui,
+    rect: Rect,
+    nombre: &str,
+    activo: bool,
+) -> (egui::Response, Color32) {
     let resp = ui.interact(rect, ui.id().with(("franja", nombre)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, nombre));
     let mut color = INK;
@@ -169,6 +174,7 @@ impl AscuaApp {
         &mut self,
         ui: &mut egui::Ui,
         modo: ModoColumna,
+        panel: Option<Rect>,
         pending: &mut Vec<Action>,
     ) {
         let franja = ui.max_rect();
@@ -188,7 +194,12 @@ impl AscuaApp {
         } else {
             0.0
         };
-        let derecha = franja.right() - botones_ventana;
+        let mut derecha = franja.right() - botones_ventana;
+        // El botón del asistente, junto a los de la ventana.
+        let asistente = self.asistente().activo().then(|| {
+            derecha -= ancho_boton;
+            Rect::from_center_size(pos2(derecha + ancho_boton / 2.0, y), vec2(32.0, 32.0))
+        });
 
         let mut x = match modo {
             ModoColumna::Desplegada | ModoColumna::Panel => {
@@ -263,11 +274,31 @@ impl AscuaApp {
 
         if self.custom_titlebar {
             let area = Rect::from_min_max(
-                pos2(derecha, franja.top()),
+                pos2(franja.right() - botones_ventana, franja.top()),
                 pos2(franja.right(), franja.top() + ALTO_BOTONES_VENTANA),
             );
             self.draw_window_buttons(ui, area);
             huecos.push(area);
+        }
+
+        if let Some(caja) = asistente {
+            let abierto = self.asistente_a_la_vista();
+            let (resp, color) = boton(ui, caja, t(Texto::AbrirAsistente), abierto);
+            self.glifo(ui, caja.center(), ICON_ASSISTANT, "IA", color, 14.0);
+            if resp.hovered() {
+                self.hover_hint = format!("{} (Ctrl+Shift+E)", t(Texto::AbrirAsistente));
+            }
+            if resp.clicked() {
+                self.alternar_asistente(pending);
+            }
+            huecos.push(caja);
+        }
+
+        // Encima del panel, su rótulo y sus controles; la barra de direcciones
+        // se queda sobre la página.
+        if let Some(panel) = panel {
+            self.draw_cabecera_asistente(ui, panel.left(), derecha, y, &mut huecos, pending);
+            derecha = derecha.min(panel.left() - SEPARACION_ASISTENTE);
         }
 
         let margen = if estrecha { 2.0 } else { 6.0 };

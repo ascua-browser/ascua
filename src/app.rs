@@ -11,9 +11,10 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
 use crate::adblock::Adblock;
+use crate::asistente::Ajuste;
 use crate::diagnostico;
 use crate::downloads::{self, Descargas, Motivo};
-use crate::esquina::Esquina;
+use crate::esquina::{Esquina, Lado};
 use crate::i18n::{self, Texto, t};
 use crate::instancias;
 use crate::memoria;
@@ -27,6 +28,7 @@ use crate::shell;
 use crate::storage::Storage;
 use crate::tabs::{self, Destino, TabManager};
 use crate::ui::arrastre::{Arrastre, Zonas};
+use crate::ui::asistente::{Intencion, Panel};
 use crate::ui::buscador::Buscador;
 use crate::ui::dibujo;
 use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
@@ -155,12 +157,15 @@ pub(crate) struct AscuaApp {
     pub(crate) ancho_ventana: f32,
     /// Dónde quedó la barra de direcciones (para alinear las sugerencias).
     pub(crate) barra_rect: Option<egui::Rect>,
-    /// Máscara que redondea la esquina de la página.
-    pub(crate) esquina: Esquina,
+    /// Máscaras que redondean las esquinas: la izquierda de la página, su
+    /// derecha y la del panel del asistente (estas dos, solo con el panel).
+    pub(crate) esquinas: [Esquina; 3],
     /// Lo que piden otras instancias con este perfil (unica.rs).
     pub(crate) unica: Option<unica::Primera>,
     /// Dirección que llegó en la línea de órdenes.
     pub(crate) al_arrancar: Option<String>,
+    /// Panel del asistente (ui/asistente.rs).
+    pub(crate) panel: Panel,
 }
 
 impl eframe::App for AscuaApp {
@@ -231,7 +236,7 @@ impl eframe::App for AscuaApp {
         if let Some(motor) = &self.motor {
             motor.cancelar_todas_las_descargas();
         }
-        self.esquina.destruir();
+        self.esquinas.iter_mut().for_each(Esquina::destruir);
     }
 }
 
@@ -314,7 +319,14 @@ impl AscuaApp {
         if geometria.columna.is_some() {
             self.lista_abierta = false;
         }
-        // La columna antes que la franja: su ayuda se escribe en la barra.
+        if std::mem::take(&mut self.panel.abrir_al_medir) {
+            // Con `ajustes+asistente`, Ajustes se queda delante del panel.
+            let ajustes = self.show_settings;
+            self.pedir_asistente(Intencion::Abrir, &mut pending);
+            self.show_settings |= ajustes;
+        }
+        // La columna y el panel antes que la franja: su ayuda se escribe en la
+        // barra.
         diagnostico::phase(7);
         if let Some(rect) = geometria.columna {
             let mut hijo = region(ui, rect);
@@ -325,6 +337,7 @@ impl AscuaApp {
         self.draw_strip(
             &mut region(ui, geometria.franja),
             geometria.modo,
+            geometria.asistente,
             &mut pending,
         );
 
@@ -357,15 +370,11 @@ impl AscuaApp {
             self.draw_column(&mut hijo, false, true, &mut pending);
         }
         let ppp = ui.ctx().pixels_per_point();
-        let bounds = Zona {
-            izquierda: (content.left() * ppp).round() as i32,
-            arriba: (content.top() * ppp).round() as i32,
-            derecha: (content.right() * ppp).round() as i32,
-            abajo: (content.bottom().max(content.top()) * ppp).round() as i32,
-        };
+        let bounds = zona(content, ppp);
 
+        let con_panel = geometria.asistente.is_some();
         if !ahora.columna_en_pagina {
-            dibujo::borde_pagina(ui.painter(), bounds, ppp);
+            dibujo::borde_pagina(ui.painter(), bounds, ppp, con_panel);
         }
 
         diagnostico::phase(12);
@@ -374,22 +383,56 @@ impl AscuaApp {
         diagnostico::phase(13);
         self.tabs.set_bounds_active(bounds);
         self.tabs.set_active_visible(visible);
+
+        // Con lo que han dejado abierto las acciones de este cuadro.
+        let final_ = disposicion::calcular(ventana, plegada, self.estado_disposicion());
+        if final_.asistente != geometria.asistente {
+            ui.ctx().request_repaint();
+        }
+        self.sincronizar_asistente(final_.asistente, ppp);
+        let panel = final_.asistente.map(|r| zona(r, ppp));
+        if let Some(panel) = panel {
+            dibujo::borde_pagina(ui.painter(), panel, ppp, false);
+        }
+
+        // Las máscaras, después de las vistas: así quedan encima.
         if let Some(hwnd) = self.hwnd {
             let con_vista = self.tabs.active_tab().is_some_and(|t| t.live.is_some());
-            self.esquina.colocar(
-                hwnd,
-                bounds.izquierda,
-                bounds.arriba,
-                ppp,
-                (FONDO, BORDE_PAGINA),
-                visible && con_vista,
-            );
+            let pagina = visible && con_vista;
+            let lateral = panel.filter(|_| self.tabs.vista_lateral().is_some());
+            let puestas = [
+                ((bounds.izquierda, bounds.arriba), Lado::Izquierda, pagina),
+                (
+                    (bounds.derecha, bounds.arriba),
+                    Lado::Derecha,
+                    pagina && con_panel,
+                ),
+                (
+                    lateral.map_or((0, 0), |z| (z.izquierda, z.arriba)),
+                    Lado::Izquierda,
+                    lateral.is_some(),
+                ),
+            ];
+            for (esquina, (vertice, lado, visible)) in self.esquinas.iter_mut().zip(puestas) {
+                esquina.colocar(hwnd, vertice, lado, ppp, (FONDO, BORDE_PAGINA), visible);
+            }
         }
 
         diagnostico::phase(14);
         self.sync_engine_state(ui.ctx());
         diagnostico::phase(15);
         self.persist_session_if_changed();
+    }
+}
+
+/// Un rectángulo de egui en píxeles físicos, como lo pide el motor.
+pub(crate) fn zona(r: egui::Rect, escala: f32) -> Zona {
+    let px = |v: f32| (v * escala).round() as i32;
+    Zona {
+        izquierda: px(r.left()),
+        arriba: px(r.top()),
+        derecha: px(r.right()),
+        abajo: px(r.bottom().max(r.top())),
     }
 }
 
@@ -438,6 +481,8 @@ pub(crate) enum Action {
     MoveTab(u64, Destino),
     /// Lo que pidió otra instancia con este perfil.
     Externa(Pedido),
+    /// Pestaña nueva con esa dirección y el teclado en ella.
+    AbrirPestana(String),
 }
 
 impl AscuaApp {
@@ -508,6 +553,14 @@ impl AscuaApp {
             .ok()
             .and_then(|v| update::estado_de_depuracion(&v));
         self.navegador_externo = !shell::es_ascua_el_predeterminado();
+        // Depuración: ASCUA_DEBUG_ASSISTANT=chatgpt|claude|grok|none pisa el
+        // ajuste sin guardarlo (vacía: sin elegir), y
+        // ASCUA_DEBUG_ASSISTANT_URL carga esa página en lugar de la suya.
+        self.panel.forzado = std::env::var_os("ASCUA_DEBUG_ASSISTANT")
+            .and_then(|v| v.to_str().and_then(Ajuste::desde_id));
+        self.panel.url_depuracion = std::env::var("ASCUA_DEBUG_ASSISTANT_URL")
+            .ok()
+            .filter(|v| !v.is_empty());
 
         match self.new_motor(hwnd) {
             Ok(motor) => self.motor = Some(motor),
@@ -516,6 +569,8 @@ impl AscuaApp {
                 return;
             }
         }
+        // Antes de crear ninguna vista: la nueva pestaña lo enlaza.
+        self.aplicar_asistente();
 
         let (mut restored, active) = self
             .storage
@@ -624,14 +679,15 @@ impl AscuaApp {
             .and_then(|v| self.arrastre_de_depuracion(&v));
         // Depuración: ASCUA_DEBUG_OPEN = menu | historial | marcadores | ajustes |
         // info | comandos | descargas | lista (la de la ventana estrecha) |
-        // menu-pestana | menu-grupo | nombre-grupo | confirmar-actualizacion (el
-        // aviso de que hay otra ventana) abre eso una sola vez al arrancar (para
+        // menu-pestana | menu-grupo | nombre-grupo | asistente (el panel, como
+        // con su botón) | elegir-asistente | confirmar-actualizacion (el aviso
+        // de que hay otra ventana) abre eso una sola vez al arrancar (para
         // revisarlo sin clics). Cualquier otro valor se ignora.
         // ASCUA_DEBUG_QUERY es el texto inicial de la paleta (`comandos`) o de la
         // búsqueda del historial, y con `menu-pestana` el número de la pestaña
-        // (desde 0).
-        if let Ok(panel) = std::env::var("ASCUA_DEBUG_OPEN") {
-            self.open_panel(&panel);
+        // (desde 0). Con `+` se abren dos a la vez, como `menu+asistente`.
+        if let Ok(paneles) = std::env::var("ASCUA_DEBUG_OPEN") {
+            paneles.split('+').for_each(|panel| self.open_panel(panel));
         }
     }
 
@@ -675,6 +731,8 @@ impl AscuaApp {
             "ajustes" => self.show_settings = true,
             "info" => self.show_site_info = true,
             "descargas" => self.show_downloads = true,
+            "asistente" => self.panel.abrir_al_medir = true,
+            "elegir-asistente" => self.panel.eligiendo = Some(Intencion::Abrir),
             "lista" => self.lista_abierta = true,
             "confirmar-actualizacion" => self.confirmar_reinicio = true,
             // Con la ventana estrecha, los menús van sobre la lista.
@@ -740,12 +798,14 @@ impl AscuaApp {
         }
         self.actualizador
             .activar(self.env.auto_update(&self.settings));
+        self.aplicar_asistente();
     }
 
     /// Guarda los ajustes que han cambiado y los aplica.
     pub(crate) fn commit_settings(&mut self, new: Settings, changed: &[Key]) {
         let template_changed = new.search_template() != self.settings.search_template();
         let idioma_anterior = i18n::idioma();
+        let asistente_anterior = self.asistente();
         self.settings = new;
         if let Some(storage) = &self.storage {
             let failed = changed
@@ -773,6 +833,9 @@ impl AscuaApp {
             if let Some(motor) = &self.motor {
                 motor.poner_plantilla_busqueda(template);
             }
+        }
+        if self.asistente() != asistente_anterior {
+            self.tabs.update_assistant_link(self.asistente().elegido());
         }
         let idioma_cambiado = i18n::idioma() != idioma_anterior;
         if template_changed || idioma_cambiado {
@@ -848,6 +911,8 @@ impl AscuaApp {
                 Atajo::GotoTab(n) => {
                     pending.extend(self.tabs.en_posicion(n).map(Action::ActivateTab));
                 }
+                Atajo::Assistant => self.alternar_asistente(pending),
+                Atajo::LeavePanel => pending.push(Action::FocusPage),
             }
         }
     }
@@ -991,6 +1056,17 @@ impl AscuaApp {
         for action in pending {
             match action {
                 Action::Externa(pedido) => self.abrir_pedido(pedido, bounds),
+                Action::AbrirPestana(url) => {
+                    if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
+                        self.tabs.new_tab(motor.as_ref(), bounds, &url, ab);
+                    }
+                    if let Some(vista) = self.tabs.active_tab().and_then(|t| t.live.as_ref()) {
+                        vista.enfocar();
+                    }
+                    self.filtro.terminar();
+                    self.scroll_to_active = true;
+                    self.close_overlays();
+                }
                 Action::NewTab => {
                     if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
                         self.tabs.new_tab(motor.as_ref(), bounds, HOME_URL, ab);
@@ -1215,6 +1291,11 @@ impl AscuaApp {
                 }
                 Action::ProcessFailed(ev) => match ev.tipo {
                     TipoFallo::RenderizadorCaido => {
+                        let panel = self.tabs.lateral.as_ref().map(|l| l.tab.id);
+                        if panel == Some(ev.pestana) {
+                            // Se creará otra al volver a abrirlo.
+                            self.tabs.destruir_lateral();
+                        }
                         if let Some(i) = self.tabs.index_of(ev.pestana) {
                             if i == self.tabs.active {
                                 // La visible se recarga ya.
@@ -1263,6 +1344,7 @@ impl AscuaApp {
                 return;
             }
         }
+        self.aplicar_asistente();
         if let (Some(motor), Some(ab)) = (&self.motor, &self.adblock) {
             self.tabs
                 .activate(self.tabs.active, motor.as_ref(), bounds, ab);

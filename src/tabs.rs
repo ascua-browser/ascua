@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::adblock::Adblock;
+use crate::asistente::Asistente;
 use crate::i18n::{self, Idioma, Texto};
 use crate::motor::{self, FaviconSlot, Motor, NuevaVista, TipoMotor, Vista, Zona};
 use crate::storage::SessionTab;
@@ -37,6 +38,8 @@ pub struct Tab {
     pub cargando: Arc<AtomicBool>,
     /// Si la página emite sonido, silenciada o no (lo escribe el motor).
     pub sonando: Arc<AtomicBool>,
+    /// Si la página está en «pantalla completa» (lo escribe el motor).
+    pub pantalla_completa: Arc<AtomicBool>,
     /// Silenciada por el usuario. No se guarda entre arranques.
     pub muted: bool,
     /// `tick_suspend` no podía suspenderla en su última pasada (sonaba o tenía
@@ -55,6 +58,9 @@ pub struct Tab {
     pub private: bool,
     /// Pestaña que la abrió como ventana emergente.
     pub opener: Option<u64>,
+    /// Emergente del panel del asistente: la pestaña que estaba a la vista, a
+    /// la que se vuelve cuando se cierra sola.
+    volver_a: Option<u64>,
     /// Si la página conserva `window.opener` (lo escribe el motor). Solo
     /// significa algo con `opener`.
     pub enlazada: Arc<AtomicBool>,
@@ -112,6 +118,7 @@ impl Tab {
             favicon_png: Arc::new(Mutex::new(None)),
             cargando: Arc::new(AtomicBool::new(false)),
             sonando: Arc::new(AtomicBool::new(false)),
+            pantalla_completa: Arc::new(AtomicBool::new(false)),
             muted: false,
             retenida: false,
             favicon: None,
@@ -120,6 +127,7 @@ impl Tab {
             suspended: false,
             private: false,
             opener: None,
+            volver_a: None,
             enlazada: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -146,6 +154,9 @@ impl Tab {
             favicon: Arc::clone(&self.favicon_png),
             cargando: Arc::clone(&self.cargando),
             sonando: Arc::clone(&self.sonando),
+            pantalla_completa: Arc::clone(&self.pantalla_completa),
+            lateral: false,
+            tema: None,
             silenciada: self.muted,
             privada: self.private,
             enlazada: Arc::clone(&self.enlazada),
@@ -224,8 +235,21 @@ pub struct SyncOutcome {
     pub title_changed: bool,
 }
 
+/// La vista del panel del asistente. Por dentro es una pestaña (mismo perfil,
+/// bloqueador, permisos y suspensión), pero no está en `tabs`: ni se ve en la
+/// columna, ni se guarda con la sesión, ni se cuenta entre las cerradas.
+pub struct Lateral {
+    pub tab: Tab,
+    /// El asistente cuya web tiene cargada.
+    pub asistente: &'static Asistente,
+}
+
 #[derive(Default)]
 pub struct TabManager {
+    /// `None` hasta que el panel se abre por primera vez.
+    pub lateral: Option<Lateral>,
+    /// Si el usuario tiene el panel abierto (aunque ahora no se vea).
+    pub panel_abierto: bool,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub groups: Vec<TabGroup>,
@@ -290,13 +314,17 @@ impl TabManager {
         opener: u64,
     ) -> Option<&dyn Vista> {
         let opener_idx = self.index_of(opener);
+        let del_panel = self.lateral.as_ref().is_some_and(|l| l.tab.id == opener);
         let inherit = opener_idx
             .and_then(|i| self.tabs[i].group)
-            .or_else(|| self.active_tab().and_then(|t| t.group));
+            .or_else(|| self.active_tab().and_then(|t| t.group))
+            // La del panel no es parte de lo que se estaba haciendo.
+            .filter(|_| !del_panel);
         let mut tab = Tab::restored(url, "");
         tab.group = inherit;
         tab.private = private;
         tab.opener = Some(opener);
+        tab.volver_a = self.active_tab().map(|t| t.id).filter(|_| del_panel);
         tab.motor = motor.tipo();
         let idx = opener_idx.map(|i| i + 1).unwrap_or(self.tabs.len());
         self.tabs.insert(idx, tab);
@@ -690,6 +718,7 @@ impl TabManager {
         for idx in 0..self.tabs.len() {
             self.drop_webview(idx);
         }
+        self.destruir_lateral();
     }
 
     /// Ids de las dos puntas de cada relación `window.opener` viva: suspender la
@@ -700,8 +729,12 @@ impl TabManager {
             if tab.live.is_none() || !tab.enlazada.load(Ordering::Relaxed) {
                 continue;
             }
-            let abridora = tab.opener.and_then(|o| self.index_of(o));
-            if let Some(abridora) = abridora.map(|i| &self.tabs[i])
+            let abridora = tab.opener.and_then(|o| {
+                let panel = self.lateral.as_ref().map(|l| &l.tab);
+                let en_columna = self.index_of(o).map(|i| &self.tabs[i]);
+                en_columna.or(panel.filter(|p| p.id == o))
+            });
+            if let Some(abridora) = abridora
                 && abridora.live.is_some()
             {
                 ids.extend([tab.id, abridora.id]);
@@ -745,17 +778,102 @@ impl TabManager {
                 n += 1;
             }
         }
+        // El panel cerrado, como una inactiva más; abierto (aunque algo lo tape
+        // un momento) no se duerme: cortaría una respuesta a medias.
+        if let Some(Lateral { tab, .. }) = &mut self.lateral {
+            if self.panel_abierto || tab.sonido() == Sonido::Sonando || enlazadas.contains(&tab.id)
+            {
+                tab.last_active = now;
+            } else if !tab.suspended
+                && let Some(vista) = &tab.live
+                && now.duration_since(tab.last_active) >= idle
+                && vista.suspender()
+            {
+                tab.suspended = true;
+                n += 1;
+            }
+        }
         n
+    }
+
+    // ---- Panel del asistente ----
+
+    /// Deja la vista del panel visible en `zona` con la web de `asistente`; la
+    /// crea si hace falta. `url` es lo que hay que cargar; `None` deja lo que
+    /// tuviera (o `inicio`, si es nueva o de otro asistente).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mostrar_lateral(
+        &mut self,
+        motor: &dyn Motor,
+        zona: Zona,
+        asistente: &'static Asistente,
+        url: Option<&str>,
+        inicio: &str,
+        adblock: &Arc<Adblock>,
+    ) {
+        if let Some(Lateral {
+            tab,
+            asistente: cargado,
+        }) = &mut self.lateral
+            && tab.live.is_some()
+        {
+            if tab.suspended {
+                tab.despertar();
+            }
+            tab.last_active = Instant::now();
+            let cambia = *cargado != asistente;
+            *cargado = asistente;
+            if let Some(vista) = &tab.live {
+                if let Some(url) = url.or(cambia.then_some(inicio)) {
+                    vista.navegar(url);
+                }
+                vista.poner_zona(zona);
+                vista.poner_visible(true);
+            }
+            return;
+        }
+        let mut tab = Tab::restored(url.unwrap_or(inicio), "");
+        let pedido = NuevaVista {
+            lateral: true,
+            tema: Some(crate::ui::theme::tema_del_panel()),
+            ..tab.pedir_vista(zona, Some(url.unwrap_or(inicio)), adblock)
+        };
+        if let Ok(vista) = motor.crear_vista(pedido) {
+            tab.live = Some(vista);
+            self.lateral = Some(Lateral { tab, asistente });
+        } else {
+            self.panel_abierto = false;
+        }
+    }
+
+    /// La vista del panel, si la hay.
+    pub fn vista_lateral(&self) -> Option<&dyn Vista> {
+        self.lateral.as_ref().and_then(|l| l.tab.live.as_deref())
+    }
+
+    pub fn ocultar_lateral(&self) {
+        if let Some(vista) = self.vista_lateral() {
+            vista.poner_visible(false);
+        }
+    }
+
+    /// Cierra de verdad la vista del panel (ya no hay asistente, o se ha caído).
+    pub fn destruir_lateral(&mut self) {
+        self.panel_abierto = false;
+        if let Some(vista) = self.lateral.take().and_then(|l| l.tab.live) {
+            vista.cerrar();
+        }
     }
 
     /// Índice de la pestaña `id`, que se va a cerrar sin que lo pida el usuario.
     /// Si es la activa, antes pasa el turno a la que la abrió.
     pub fn prepare_self_close(&mut self, id: u64) -> Option<usize> {
         let idx = self.index_of(id)?;
+        let destino = self.tabs[idx].volver_a.or(self.tabs[idx].opener);
         if idx == self.active
-            && let Some(opener) = self.tabs[idx].opener.and_then(|o| self.index_of(o))
+            && let Some(destino) = destino.and_then(|o| self.index_of(o))
         {
-            self.active = opener;
+            self.active = destino;
         }
         Some(idx)
     }
@@ -814,7 +932,8 @@ impl TabManager {
 
     /// Lleva la carpeta de descargas vigente a las pestañas ya creadas.
     pub fn update_download_dir(&self, carpeta: &std::path::Path) {
-        for vista in self.tabs.iter().filter_map(|t| t.live.as_ref()) {
+        let vistas = self.tabs.iter().filter_map(|t| t.live.as_deref());
+        for vista in vistas.chain(self.vista_lateral()) {
             vista.poner_carpeta_descargas(carpeta);
         }
     }
@@ -827,7 +946,8 @@ impl TabManager {
 
     /// Aplica la escala de rasterización a todas las pestañas vivas no suspendidas.
     pub fn set_rasterization_scale(&self, scale: f64) {
-        for tab in &self.tabs {
+        let panel = self.lateral.as_ref().map(|l| &l.tab);
+        for tab in self.tabs.iter().chain(panel) {
             if !tab.suspended
                 && let Some(vista) = &tab.live
             {
@@ -842,6 +962,22 @@ impl TabManager {
     pub fn set_active_visible(&self, visible: bool) {
         if let Some(vista) = self.active_tab().and_then(|t| t.live.as_ref()) {
             vista.poner_visible(visible);
+        }
+    }
+
+    /// Lleva el asistente elegido a las nuevas pestañas ya abiertas.
+    pub fn update_assistant_link(&mut self, acceso: Option<&'static Asistente>) {
+        for tab in &mut self.tabs {
+            if tab.url != motor::NEWTAB_URL || tab.live.is_none() {
+                continue;
+            }
+            if tab.suspended {
+                tab.despertar();
+                tab.last_active = Instant::now();
+            }
+            if let Some(vista) = &tab.live {
+                vista.actualizar_asistente(acceso);
+            }
         }
     }
 
@@ -1754,6 +1890,133 @@ mod tests {
         motor.registro.borrow_mut().clear();
         m.close(0, &motor, Zona::default(), motor::NEWTAB_URL, &ab);
         assert_eq!(motor.registro.borrow()[0], format!("{a}:cerrar"));
+    }
+
+    const CHATGPT: &Asistente = &crate::asistente::ASISTENTES[0];
+    const CLAUDE: &Asistente = &crate::asistente::ASISTENTES[1];
+
+    fn abrir_panel(
+        m: &mut TabManager,
+        motor: &MotorFalso,
+        a: &'static Asistente,
+        url: Option<&str>,
+    ) {
+        m.panel_abierto = true;
+        let (zona, ab) = (Zona::default(), Adblock::sin_listas());
+        m.mostrar_lateral(motor, zona, a, url, a.inicio, &ab);
+    }
+
+    fn cerrar_panel(m: &mut TabManager) {
+        m.panel_abierto = false;
+        m.ocultar_lateral();
+    }
+
+    /// Lo que ha recibido la vista del panel, sin las órdenes de visibilidad.
+    fn del_panel(m: &TabManager, motor: &MotorFalso) -> Vec<String> {
+        let prefijo = format!("{}:", m.lateral.as_ref().unwrap().tab.id);
+        let mut registro = motor.registro.borrow_mut();
+        let suyas = registro
+            .iter()
+            .filter_map(|r| r.strip_prefix(&prefijo))
+            .filter(|o| *o != "ver" && *o != "ocultar")
+            .map(str::to_owned)
+            .collect();
+        registro.clear();
+        suyas
+    }
+
+    #[test]
+    fn el_panel_no_es_una_pestana_y_conserva_su_pagina() {
+        let motor = MotorFalso::default();
+        let mut m = gestor(1);
+        assert!(m.lateral.is_none());
+        abrir_panel(&mut m, &motor, CHATGPT, None);
+        assert_eq!(m.tabs.len(), 1);
+        assert_eq!(m.snapshot().len(), 1);
+        assert_eq!(
+            del_panel(&m, &motor),
+            ["crear https://chatgpt.com/", "lateral"]
+        );
+        // Volver a abrirlo no recarga nada; una pregunta sí navega, y otro
+        // asistente lleva a su inicio.
+        cerrar_panel(&mut m);
+        abrir_panel(&mut m, &motor, CHATGPT, None);
+        assert!(del_panel(&m, &motor).is_empty());
+        abrir_panel(&mut m, &motor, CHATGPT, Some("https://chatgpt.com/?q=a"));
+        assert_eq!(del_panel(&m, &motor), ["navegar https://chatgpt.com/?q=a"]);
+        abrir_panel(&mut m, &motor, CLAUDE, None);
+        assert_eq!(del_panel(&m, &motor), ["navegar https://claude.ai/new"]);
+        // Con el motor caído no queda nada.
+        m.invalidate_all();
+        assert!(m.lateral.is_none() && !m.panel_abierto);
+    }
+
+    #[test]
+    fn el_panel_cerrado_se_suspende_y_abierto_no() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = gestor(1);
+        abrir_panel(&mut m, &motor, CLAUDE, None);
+        let dormido = |m: &TabManager| m.lateral.as_ref().unwrap().tab.suspended;
+        // Abierto, aunque lo tape Ajustes.
+        m.ocultar_lateral();
+        assert_eq!(m.tick_suspend(Duration::ZERO), 0);
+        cerrar_panel(&mut m);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 0);
+        m.lateral.as_mut().unwrap().tab.last_active -= Duration::from_secs(60);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 1);
+        assert!(dormido(&m));
+        motor.registro.borrow_mut().clear();
+        abrir_panel(&mut m, &motor, CLAUDE, None);
+        assert!(!dormido(&m));
+        assert!(del_panel(&m, &motor).contains(&"reanudar".to_owned()));
+    }
+
+    #[test]
+    fn el_panel_no_impide_que_se_suspendan_las_demas() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let mut m = con_una_en_segundo_plano(&motor);
+        abrir_panel(&mut m, &motor, CLAUDE, None);
+        assert_eq!(m.tick_suspend(Duration::from_secs(60)), 1);
+        assert!(m.tabs[1].suspended);
+    }
+
+    #[test]
+    fn la_emergente_del_panel_lo_mantiene_despierto_y_vuelve_a_donde_se_estaba() {
+        let motor = MotorFalso {
+            suspende: true,
+            ..Default::default()
+        };
+        let ab = Adblock::sin_listas();
+        let mut m = gestor(3);
+        m.load_all(&motor, Zona::default(), &ab);
+        m.create_group(0);
+        abrir_panel(&mut m, &motor, CLAUDE, None);
+        let panel = m.lateral.as_ref().unwrap().tab.id;
+        let estaba = m.tabs[0].id;
+        let vista = m.new_popup_tab(&motor, Zona::default(), "", &ab, false, panel);
+        assert!(vista.is_some());
+        // No hereda el grupo de la que se estaba viendo.
+        assert_eq!(m.tabs[m.active].group, None);
+        let emergente = m.tabs[m.active].id;
+        cerrar_panel(&mut m);
+        m.activate(0, &motor, Zona::default(), &ab);
+        assert_eq!(m.tick_suspend(Duration::ZERO), 2, "solo las otras dos");
+        assert!(!m.lateral.as_ref().unwrap().tab.suspended);
+        let idx = m.index_of(emergente).unwrap();
+        assert!(!m.tabs[idx].suspended);
+        m.activate(idx, &motor, Zona::default(), &ab);
+        // `window.close()` en la emergente.
+        let idx = m.prepare_script_close(emergente).unwrap();
+        m.close(idx, &motor, Zona::default(), "", &ab);
+        assert_eq!(m.tabs[m.active].id, estaba);
+        // La página del panel no puede cerrar pestañas llamándose a sí misma.
+        assert_eq!(m.prepare_script_close(panel), None);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
     COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
@@ -32,17 +32,19 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
     ICoreWebView2_9, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2Controller,
-    ICoreWebView2Controller3, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2Environment8, ICoreWebView2Environment10,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2NewWindowRequestedEventArgs,
-    ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Deferral,
+    ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment8,
+    ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BytesReceivedChangedEventHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    FaviconChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
+    BytesReceivedChangedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    GetCookiesCompletedHandler, GetFaviconCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
@@ -56,10 +58,11 @@ use windows::core::{BOOL, Error as WinError, HSTRING, Interface, PCWSTR, PWSTR, 
 use super::paginas::{self, NEWTAB_URL, PRIVATE_NEWTAB_URL, newtab_html, private_html};
 use super::{
     Atajo, AvisoSeguridad, Capacidades, ClavePermiso, ErrorMotor, EventoMotor, FalloProceso,
-    FaviconSlot, Motor, NuevaVista, PermisoPendiente, PermisoRecordado, PeticionVentana, TipoFallo,
-    TipoMotor, Vista, Zona,
+    FaviconSlot, Motor, NuevaVista, PermisoPendiente, PermisoRecordado, PeticionVentana, TemaVista,
+    TipoFallo, TipoMotor, Vista, Zona,
 };
 use crate::adblock::{Adblock, host_of};
+use crate::asistente::Asistente;
 use crate::diagnostico::{log, now_ms, phase};
 use crate::downloads::{self, Estado, EventoDescarga, Motivo};
 use crate::i18n::{self, Idioma, Permiso};
@@ -544,6 +547,27 @@ fn hook_audio(core: &ICoreWebView2, sonando: Arc<AtomicBool>) -> Result<(), webv
     Ok(())
 }
 
+/// Mantiene `completa` mientras un elemento de la página pide pantalla completa.
+fn hook_pantalla_completa(
+    core: &ICoreWebView2,
+    completa: Arc<AtomicBool>,
+) -> Result<(), webview2_com::Error> {
+    let fuente = core.clone();
+    let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |_, _| {
+        let mut hay = BOOL(0);
+        // SAFETY: vista viva durante su propio evento; `hay` es local.
+        unsafe { fuente.ContainsFullScreenElement(&mut hay)? };
+        completa.store(hay.as_bool(), Ordering::Relaxed);
+        Ok(())
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        core.add_ContainsFullScreenElementChanged(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
 fn set_muted(core: &ICoreWebView2, silenciada: bool) {
     if let Ok(c8) = core.cast::<ICoreWebView2_8>() {
         // SAFETY: llamada COM sobre una vista viva, en su hilo.
@@ -993,6 +1017,10 @@ pub(super) struct MotorWebView2 {
     search_template: RefCell<String>,
     /// Carpeta de destino de las descargas, compartida con los manejadores.
     download_dir: Rc<RefCell<PathBuf>>,
+    /// Si se captura el atajo del asistente, compartido con los manejadores.
+    atajo_asistente: Rc<Cell<bool>>,
+    /// Asistente que enlazan las nuevas pestañas.
+    acceso_asistente: Cell<Option<&'static Asistente>>,
 }
 
 impl MotorWebView2 {
@@ -1049,6 +1077,8 @@ impl MotorWebView2 {
             accel_rx,
             search_template: RefCell::new(search_template.to_owned()),
             download_dir: Rc::default(),
+            atajo_asistente: Rc::default(),
+            acceso_asistente: Cell::new(None),
         })
     }
 
@@ -1084,6 +1114,9 @@ impl MotorWebView2 {
         favicon_slot: FaviconSlot,
         cargando: Arc<AtomicBool>,
         sonando: Arc<AtomicBool>,
+        pantalla_completa: Arc<AtomicBool>,
+        lateral: bool,
+        tema: Option<TemaVista>,
         muted: bool,
         private: bool,
         tab_id: u64,
@@ -1121,7 +1154,7 @@ impl MotorWebView2 {
         let controller: ICoreWebView2Controller = rx.recv().expect("recv controller")?;
         phase(21); // controller creado; registrando hooks
 
-        self.hook_accelerators(&controller);
+        self.hook_accelerators(&controller, lateral);
 
         let core = unsafe {
             controller.SetBounds(bounds)?;
@@ -1133,6 +1166,7 @@ impl MotorWebView2 {
         let _ = hook_favicon(&core, favicon_slot);
         let _ = hook_carga(&core, cargando);
         let _ = hook_audio(&core, sonando);
+        let _ = hook_pantalla_completa(&core, pantalla_completa);
         // Antes de navegar: una pestaña silenciada no llega a sonar.
         if muted {
             set_muted(&core, true);
@@ -1151,10 +1185,13 @@ impl MotorWebView2 {
         if let Some(url) = navigate_to {
             if url == NEWTAB_URL {
                 let buscador = self.search_template.borrow();
-                navigate_to_string(&core, &newtab_html(&buscador, i18n::idioma()));
+                let acceso = self.acceso_asistente.get();
+                navigate_to_string(&core, &newtab_html(&buscador, i18n::idioma(), acceso));
             } else if url == PRIVATE_NEWTAB_URL {
                 let buscador = self.search_template.borrow();
                 navigate_to_string(&core, &private_html(&buscador, i18n::idioma()));
+            } else if let Some(tema) = tema {
+                navegar_con_tema(&controller, &core, tema, url);
             } else {
                 navigate(&core, url);
             }
@@ -1283,8 +1320,9 @@ impl MotorWebView2 {
         Ok(())
     }
 
-    fn hook_accelerators(&self, controller: &ICoreWebView2Controller) {
+    fn hook_accelerators(&self, controller: &ICoreWebView2Controller, lateral: bool) {
         let tx = self.accel_tx.clone();
+        let asistente = Rc::clone(&self.atajo_asistente);
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_ctrl, args| {
             let Some(args) = args else { return Ok(()) };
             unsafe {
@@ -1301,7 +1339,14 @@ impl MotorWebView2 {
                 let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
 
+                // En el panel del asistente, Escape sigue llegando a su web
+                // (para cerrar lo que tenga abierto) y además avisa.
+                if lateral && !ctrl && !alt && vk == 0x1B {
+                    let _ = tx.send(Atajo::LeavePanel);
+                    return Ok(());
+                }
                 let accel = match (ctrl, alt, vk) {
+                    (true, false, 0x45) if shift && asistente.get() => Some(Atajo::Assistant), // Ctrl+Shift+E
                     (true, false, 0x4E) if shift => Some(Atajo::NewPrivate), // Ctrl+Shift+N
                     (true, false, 0x41) if shift => Some(Atajo::SearchTabs), // Ctrl+Shift+A
                     (true, false, 0x54) => Some(Atajo::NewTab),              // Ctrl+T
@@ -1327,6 +1372,10 @@ impl MotorWebView2 {
                     }
                     _ => None,
                 };
+                // Recargar, atrás y adelante, en el panel, son cosa suya.
+                let accel = accel.filter(|a| {
+                    !(lateral && matches!(a, Atajo::Reload | Atajo::Back | Atajo::Forward))
+                });
                 if let Some(accel) = accel {
                     args.SetHandled(true)?;
                     let _ = tx.send(accel);
@@ -1450,6 +1499,79 @@ fn navigate(core: &ICoreWebView2, url: &str) {
     }
 }
 
+/// Parámetros de `Emulation.setEmulatedMedia` para pedir un esquema de color.
+fn parametros_de_esquema(oscuro: bool) -> String {
+    let valor = if oscuro { "dark" } else { "light" };
+    format!(r#"{{"features":[{{"name":"prefers-color-scheme","value":"{valor}"}}]}}"#)
+}
+
+/// Navega pidiendo antes a la web el esquema de color de `tema`, solo en esta
+/// vista (el del perfil cambiaría también las pestañas). La navegación espera a
+/// que la petición esté hecha, sin bloquear; si falla, se anota y se navega
+/// igual.
+fn navegar_con_tema(
+    controller: &ICoreWebView2Controller,
+    core: &ICoreWebView2,
+    tema: TemaVista,
+    url: &str,
+) {
+    poner_fondo_mientras_carga(controller, core, tema.fondo);
+    let destino = (core.clone(), url.to_owned());
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, _| {
+        if let Err(e) = hr {
+            crate::diagnostico::log(&format!("panel: sin esquema de color: {e}"));
+        }
+        navigate(&destino.0, &destino.1);
+        Ok(())
+    }));
+    let parametros = HSTRING::from(parametros_de_esquema(tema.oscuro));
+    // SAFETY: llamada COM sobre una vista viva, en su hilo.
+    let pedido = unsafe {
+        core.CallDevToolsProtocolMethod(
+            w!("Emulation.setEmulatedMedia"),
+            PCWSTR(parametros.as_ptr()),
+            &handler,
+        )
+    };
+    if let Err(e) = pedido {
+        crate::diagnostico::log(&format!("panel: sin esquema de color: {e}"));
+        navigate(core, url);
+    }
+}
+
+/// Pinta la vista de `fondo` hasta que acaba la primera carga, para que no
+/// destelle en blanco. Después vuelve el blanco: una página sin fondo propio
+/// cuenta con él.
+fn poner_fondo_mientras_carga(
+    controller: &ICoreWebView2Controller,
+    core: &ICoreWebView2,
+    fondo: (u8, u8, u8),
+) {
+    let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() else {
+        return;
+    };
+    let color = |(r, g, b): (u8, u8, u8)| COREWEBVIEW2_COLOR {
+        A: 255,
+        R: r,
+        G: g,
+        B: b,
+    };
+    // SAFETY: llamada COM sobre una vista viva, en su hilo.
+    if unsafe { c2.SetDefaultBackgroundColor(color(fondo)) }.is_err() {
+        return;
+    }
+    let blanco = color((255, 255, 255));
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+        // SAFETY: el controlador vive mientras su vista emite eventos.
+        unsafe { c2.SetDefaultBackgroundColor(blanco) }
+    }));
+    let mut token: i64 = 0;
+    // SAFETY: registro sobre una vista viva, en su hilo.
+    unsafe {
+        let _ = core.add_NavigationCompleted(&handler, &mut token);
+    }
+}
+
 /// Suspende la WebView (TrySuspend de ICoreWebView2_3): libera memoria del
 /// renderer preservando el estado (scroll, formularios). Solo funciona si la
 /// vista NO es visible — por eso se aplica a pestañas inactivas.
@@ -1544,6 +1666,9 @@ impl Motor for MotorWebView2 {
             nueva.favicon,
             nueva.cargando,
             nueva.sonando,
+            nueva.pantalla_completa,
+            nueva.lateral,
+            nueva.tema,
             nueva.silenciada,
             nueva.privada,
             nueva.pestana,
@@ -1555,6 +1680,11 @@ impl Motor for MotorWebView2 {
 
     fn poner_plantilla_busqueda(&self, plantilla: &str) {
         plantilla.clone_into(&mut self.search_template.borrow_mut());
+    }
+
+    fn poner_asistente(&self, atajo: bool, acceso: Option<&'static Asistente>) {
+        self.atajo_asistente.set(atajo);
+        self.acceso_asistente.set(acceso);
     }
 
     fn poner_carpeta_descargas(&self, carpeta: PathBuf) {
@@ -1737,6 +1867,10 @@ impl Vista for VistaWebView2 {
         ejecutar_js(&self.core, &paginas::js_de_idioma(privada, idioma));
     }
 
+    fn actualizar_asistente(&self, acceso: Option<&'static Asistente>) {
+        ejecutar_js(&self.core, &paginas::js_de_asistente(acceso));
+    }
+
     fn borrar_cookies(&self, url: &str) {
         clear_site_cookies(&self.core, url);
     }
@@ -1788,5 +1922,19 @@ mod tests {
         ] {
             assert!(admite_ventana_nueva(uri), "{uri}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_de_tema {
+    use super::*;
+
+    #[test]
+    fn el_esquema_de_color_va_como_preferencia_de_la_web() {
+        assert_eq!(
+            parametros_de_esquema(true),
+            r#"{"features":[{"name":"prefers-color-scheme","value":"dark"}]}"#
+        );
+        assert!(parametros_de_esquema(false).contains(r#""value":"light""#));
     }
 }

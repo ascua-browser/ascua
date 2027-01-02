@@ -25,6 +25,9 @@ impl AscuaApp {
         if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::A)) {
             self.buscar_pestanas();
         }
+        if self.asistente().activo() && ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::E)) {
+            self.alternar_asistente(pending);
+        }
         // Antes que Ctrl+L: egui deja pasar Mayús al comparar modificadores.
         if ui.input_mut(|i| i.consume_key(ctrl_shift, egui::Key::L)) {
             self.alternar_columna();

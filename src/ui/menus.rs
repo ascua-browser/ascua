@@ -564,7 +564,10 @@ impl AscuaApp {
         let (banda, _) = ui.allocate_exact_size(vec2(disponible.width(), alto), Sense::hover());
         // Alineadas con la píldora, que está arriba; estrecha, a todo lo ancho.
         let (izquierda, derecha) = match self.barra_rect {
-            Some(barra) if barra.width() >= 360.0 => (barra.left(), barra.right()),
+            // Con el panel del asistente, la banda acaba antes que la píldora.
+            Some(barra) if barra.width() >= 360.0 => {
+                (barra.left(), barra.right().min(banda.right() - 8.0))
+            }
             _ => (banda.left() + 8.0, banda.right() - 8.0),
         };
         let caja = Rect::from_min_max(

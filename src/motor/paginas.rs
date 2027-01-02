@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use crate::asistente::Asistente;
 use crate::i18n::{self, Idioma, Texto};
 
 /// URL interna de la página de nueva pestaña (no sale a la red; se renderiza
@@ -95,7 +96,7 @@ fn traducir_pagina(plantilla: &str, privada: bool, idioma: Idioma) -> String {
 
 /// HTML de la nueva pestaña con el buscador y el idioma vigentes. Logo y fuente
 /// se embeben una vez; lo demás se sustituye en cada petición.
-pub fn newtab_html(search_template: &str, idioma: Idioma) -> String {
+pub fn newtab_html(search_template: &str, idioma: Idioma, asistente: Option<&Asistente>) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
     let base = HTML.get_or_init(|| {
         include_str!("../../assets/newtab.html")
@@ -112,8 +113,32 @@ pub fn newtab_html(search_template: &str, idioma: Idioma) -> String {
                 include_str!("../../assets/spacegrotesk.b64").trim(),
             )
     });
+    let acceso = match asistente {
+        Some(a) => format!(
+            r#"<a id="asistente" href="{}">{}</a>"#,
+            escapar_html(a.inicio),
+            escapar_html(a.nombre)
+        ),
+        None => r#"<a id="asistente" hidden></a>"#.to_owned(),
+    };
     // La plantilla del usuario, al final: no se interpreta como marcador.
-    traducir_pagina(base, false, idioma).replace("__SEARCH__", &js_string(search_template))
+    traducir_pagina(base, false, idioma)
+        .replace("__ASISTENTE__", &acceso)
+        .replace("__SEARCH__", &js_string(search_template))
+}
+
+/// Script que pone o quita el acceso al asistente en una nueva pestaña abierta.
+pub fn js_de_asistente(asistente: Option<&Asistente>) -> String {
+    let (oculto, inicio, nombre) = match asistente {
+        Some(a) => (false, a.inicio, a.nombre),
+        None => (true, "", ""),
+    };
+    format!(
+        "(function(a){{if(!a)return;a.hidden={oculto};a.href={};a.textContent={};}})\
+         (document.getElementById('asistente'));",
+        js_string(inicio),
+        js_string(nombre),
+    )
 }
 
 /// HTML de la nueva pestaña privada.
@@ -165,7 +190,7 @@ mod tests {
     fn las_paginas_internas_salen_completas_en_cada_idioma() {
         for idioma in [Idioma::Es, Idioma::En] {
             for html in [
-                newtab_html("https://a.es/?q=%s", idioma),
+                newtab_html("https://a.es/?q=%s", idioma, None),
                 private_html("https://a.es/?q=%s", idioma),
             ] {
                 assert!(html.contains(&format!("<html lang=\"{}\">", idioma.codigo())));
@@ -173,11 +198,24 @@ mod tests {
                 assert!(!html.contains("**no"));
             }
         }
-        let nueva = newtab_html("https://a.es/?q=%s", Idioma::Es);
+        let nueva = newtab_html("https://a.es/?q=%s", Idioma::Es, None);
         assert!(nueva.contains("<svg class=\"logo\""));
         let privada = private_html("https://a.es/?q=%s", Idioma::En);
         assert!(privada.contains("<title>Private browsing</title>"));
         assert!(privada.contains("<b>doesn&#39;t save</b>"));
+    }
+
+    #[test]
+    fn la_nueva_pestana_solo_enlaza_al_asistente_elegido() {
+        use crate::asistente::ASISTENTES;
+        let sin = newtab_html("https://a.es/?q=%s", Idioma::Es, None);
+        assert!(sin.contains(r#"<a id="asistente" hidden></a>"#));
+        assert!(!sin.contains("claude.ai") && !sin.contains("__ASISTENTE__"));
+        let grok = newtab_html("https://a.es/?q=%s", Idioma::Es, Some(&ASISTENTES[2]));
+        assert!(grok.contains(r#"<a id="asistente" href="https://grok.com/">Grok</a>"#));
+        let js = js_de_asistente(Some(&ASISTENTES[0]));
+        assert!(js.contains("a.hidden=false") && js.contains("\"ChatGPT\""));
+        assert!(js_de_asistente(None).contains("a.hidden=true"));
     }
 
     #[test]

@@ -41,6 +41,8 @@ impl AscuaApp {
             self.overlay_settings(&mut hijo, area);
         } else if self.show_site_info {
             self.tarjeta_info(&mut hijo, area);
+        } else if self.panel.eligiendo.is_some() {
+            self.overlay_elegir_asistente(&mut hijo, area, pending);
         }
         // Cerrar con Escape.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -87,6 +89,7 @@ impl AscuaApp {
         self.show_downloads = false;
         self.paleta.abierta = false;
         self.lista_abierta = false;
+        self.panel.eligiendo = None;
     }
 
     pub(crate) fn toggle_menu(&mut self) {

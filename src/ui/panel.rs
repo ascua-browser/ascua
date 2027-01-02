@@ -4,6 +4,8 @@
 //! Aquí no hay emergentes ni globos de egui: se saldrían de la columna y la
 //! ventana nativa de la página los taparía.
 
+use std::sync::atomic::Ordering;
+
 use eframe::egui;
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -53,10 +55,19 @@ impl AscuaApp {
     pub(crate) fn estado_disposicion(&self) -> disposicion::Estado {
         disposicion::Estado {
             panel: self.panel_lateral().is_some(),
-            sustituye_pagina: self.show_settings || self.show_site_info || self.paleta.abierta,
+            sustituye_pagina: self.show_settings
+                || self.show_site_info
+                || self.paleta.abierta
+                || self.panel.eligiendo.is_some(),
             // Buscar desde la columna plegada la despliega, como un menú.
             contextual: self.hay_contextual() || self.filtro.desplegar,
             lista: self.lista_abierta,
+            // A pantalla completa, la página se queda el hueco.
+            asistente: self.tabs.panel_abierto
+                && !self
+                    .tabs
+                    .active_tab()
+                    .is_some_and(|t| t.pantalla_completa.load(Ordering::Relaxed)),
         }
     }
 

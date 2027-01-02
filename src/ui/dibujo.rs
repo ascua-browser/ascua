@@ -10,47 +10,63 @@ use crate::esquina;
 use crate::motor::Zona;
 use crate::ui::theme::BORDE_PAGINA;
 
-/// Las dos rectas del borde de la página (izquierda y arriba), por fuera de
-/// ella y hasta donde empieza la máscara de la esquina. Todo en píxeles
-/// físicos.
-fn rectas_de_borde(pagina: Zona, radio: f32, grosor: f32) -> [Rect; 2] {
-    let (x, y) = (pagina.izquierda as f32, pagina.arriba as f32);
-    let (derecha, abajo) = (pagina.derecha as f32, pagina.abajo as f32);
-    [
-        Rect::from_min_max(pos2(x - grosor, y + radio), pos2(x, abajo.max(y + radio))),
-        Rect::from_min_max(pos2(x + radio, y - grosor), pos2(derecha.max(x + radio), y)),
-    ]
+/// Las rectas del borde de una vista (izquierda, arriba y, con `derecha`, la
+/// de ese lado), por fuera de ella y hasta donde empiezan las máscaras de las
+/// esquinas. Todo en píxeles físicos.
+fn rectas_de_borde(vista: Zona, radio: f32, grosor: f32, derecha: bool) -> Vec<Rect> {
+    let (x, y) = (vista.izquierda as f32, vista.arriba as f32);
+    let (x2, abajo) = (vista.derecha as f32, vista.abajo as f32);
+    let fin = if derecha { x2 - radio } else { x2 };
+    let lado = |desde: f32| {
+        Rect::from_min_max(
+            pos2(desde, y + radio),
+            pos2(desde + grosor, abajo.max(y + radio)),
+        )
+    };
+    let mut rectas = vec![
+        lado(x - grosor),
+        Rect::from_min_max(pos2(x + radio, y - grosor), pos2(fin.max(x + radio), y)),
+    ];
+    if derecha {
+        rectas.push(lado(x2));
+    }
+    rectas
 }
 
-/// Borde fino alrededor de la página, fuera de su rectángulo: dentro manda la
-/// ventana de la vista. El arco lo tapa la máscara de la esquina, que dibuja el
-/// suyo; este se ve cuando la vista está oculta (Ajustes, paleta).
-pub(crate) fn borde_pagina(painter: &egui::Painter, pagina: Zona, escala: f32) {
+/// Borde fino alrededor de una vista, fuera de su rectángulo: dentro manda la
+/// ventana de la vista. Los arcos los tapan las máscaras de las esquinas, que
+/// dibujan el suyo; estos se ven cuando la vista está oculta (Ajustes, paleta).
+/// El lado derecho solo va si no es el de la ventana.
+pub(crate) fn borde_pagina(painter: &egui::Painter, vista: Zona, escala: f32, derecha: bool) {
     let (radio, grosor) = esquina::medidas(escala);
     let (radio, grosor) = (radio as f32, grosor as f32);
-    for recta in rectas_de_borde(pagina, radio, grosor) {
+    for recta in rectas_de_borde(vista, radio, grosor, derecha) {
         let logica = Rect::from_min_max(
             (recta.min.to_vec2() / escala).to_pos2(),
             (recta.max.to_vec2() / escala).to_pos2(),
         );
         painter.rect_filled(logica, 0.0, BORDE_PAGINA);
     }
-    let centro = vec2(
-        pagina.izquierda as f32 + radio,
-        pagina.arriba as f32 + radio,
-    );
+    let arriba = vista.arriba as f32 + radio;
+    // Centro del cuarto de círculo y el ángulo, en medias vueltas, donde empieza.
+    let mut arcos = vec![(vec2(vista.izquierda as f32 + radio, arriba), 1.0)];
+    if derecha {
+        arcos.push((vec2(vista.derecha as f32 - radio, arriba), 1.5));
+    }
     let medio = radio + grosor / 2.0;
-    let arco: Vec<Pos2> = (0..=12)
-        .map(|n| {
-            let angulo = std::f32::consts::PI * (1.0 + n as f32 / 24.0);
-            let punto = centro + medio * vec2(angulo.cos(), angulo.sin());
-            (punto / escala).to_pos2()
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        arco,
-        Stroke::new(grosor / escala, BORDE_PAGINA),
-    ));
+    for (centro, desde) in arcos {
+        let arco: Vec<Pos2> = (0..=12)
+            .map(|n| {
+                let angulo = std::f32::consts::PI * (desde + n as f32 / 24.0);
+                let punto = centro + medio * vec2(angulo.cos(), angulo.sin());
+                (punto / escala).to_pos2()
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            arco,
+            Stroke::new(grosor / escala, BORDE_PAGINA),
+        ));
+    }
 }
 
 /// Texto de una línea, cortado con «…» si pasa de `ancho`.
@@ -355,7 +371,10 @@ mod tests {
             derecha: 1200,
             abajo: 760,
         };
-        let [izquierda, arriba] = rectas_de_borde(pagina, 10.0, 1.0);
+        let rectas = rectas_de_borde(pagina, 10.0, 1.0, false);
+        let [izquierda, arriba] = rectas[..] else {
+            panic!("{rectas:?}");
+        };
         assert_eq!(
             izquierda,
             Rect::from_min_max(pos2(247.0, 58.0), pos2(248.0, 760.0))
@@ -363,6 +382,13 @@ mod tests {
         assert_eq!(
             arriba,
             Rect::from_min_max(pos2(258.0, 47.0), pos2(1200.0, 48.0))
+        );
+        // Con el panel al lado la página cierra también por la derecha.
+        let rectas = rectas_de_borde(pagina, 10.0, 1.0, true);
+        assert_eq!(rectas[1].right(), 1190.0);
+        assert_eq!(
+            rectas[2],
+            Rect::from_min_max(pos2(1200.0, 58.0), pos2(1201.0, 760.0))
         );
     }
 }

@@ -1,11 +1,12 @@
-//! Esquina superior izquierda redondeada de la página. El WebView es una ventana
-//! nativa rectangular, así que encima de su rincón va una ventana hija en capas
-//! con el color de la franja fuera del cuarto de círculo y transparente dentro.
-//! El ratón la atraviesa y no toma el foco.
+//! Esquinas superiores redondeadas de una vista (la página y el panel del
+//! asistente). El WebView es una ventana nativa rectangular, así que encima de
+//! su rincón va una ventana hija en capas con el color de la franja fuera del
+//! cuarto de círculo y transparente dentro. El ratón la atraviesa y no toma el
+//! foco.
 //!
-//! La página lleva alrededor un borde fino que va fuera de su rectángulo. Las
+//! La vista lleva alrededor un borde fino que va fuera de su rectángulo. Las
 //! rectas las pinta egui (`borde_pagina`); el arco, esta máscara, que por eso
-//! sobresale de la página el grosor del borde por arriba y por la izquierda.
+//! sobresale de la vista el grosor del borde por arriba y por su lado.
 //!
 //! Windows solo crea hijas en capas si el manifiesto del ejecutable declara
 //! `supportedOS` (ver `build.rs`).
@@ -17,10 +18,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GetWindow, HTTRANSPARENT,
-    HWND_TOP, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SetWindowPos,
-    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GetClassNameW, GetWindow,
+    HTTRANSPARENT, HWND_TOP, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY,
     WS_EX_TRANSPARENT,
 };
 use windows::core::{PCWSTR, w};
@@ -37,6 +38,22 @@ pub(crate) fn medidas(escala: f32) -> (u32, u32) {
 }
 const CLASE: PCWSTR = w!("AscuaEsquina");
 
+/// Qué esquina superior de la vista tapa.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Lado {
+    Izquierda,
+    Derecha,
+}
+
+/// Dónde va la máscara, dada la esquina de la vista.
+fn posicion(x: i32, y: i32, lado: Lado, radio: u32, grosor: u32) -> (i32, i32) {
+    let dx = match lado {
+        Lado::Izquierda => grosor,
+        Lado::Derecha => radio,
+    };
+    (x - dx as i32, y - grosor as i32)
+}
+
 /// Lo que determina los píxeles de la máscara.
 #[derive(Clone, Copy, PartialEq)]
 struct Dibujo {
@@ -44,6 +61,7 @@ struct Dibujo {
     grosor: u32,
     fondo: egui::Color32,
     borde: egui::Color32,
+    esquina: Lado,
 }
 
 impl Dibujo {
@@ -67,13 +85,13 @@ pub(crate) struct Esquina {
 
 impl Esquina {
     /// Llamar en cada cuadro, después de colocar la vista. `x` e `y` son la
-    /// esquina de la página en píxeles físicos del área cliente. `colores` son
-    /// el de fuera de la página y el de su borde.
+    /// esquina `lado` de la vista en píxeles físicos del área cliente.
+    /// `colores` son el de fuera de la vista y el de su borde.
     pub(crate) fn colocar(
         &mut self,
         padre: HWND,
-        x: i32,
-        y: i32,
+        (x, y): (i32, i32),
+        lado: Lado,
         escala: f32,
         colores: (egui::Color32, egui::Color32),
         visible: bool,
@@ -87,8 +105,10 @@ impl Esquina {
             grosor,
             fondo: colores.0,
             borde: colores.1,
+            esquina: lado,
         };
-        let puesta = (x - grosor as i32, y - grosor as i32, dibujo.lado());
+        let (x, y) = posicion(x, y, lado, radio, grosor);
+        let puesta = (x, y, dibujo.lado());
         if let Err(e) = self.aplicar(padre, puesta, dibujo, visible) {
             diagnostico::log(&format!("esquina: {e}"));
             self.destruir();
@@ -120,7 +140,7 @@ impl Esquina {
                 self.pintada = Some(dibujo);
             }
             // Una vista nueva nace por encima: hay que volver a ponerse arriba.
-            let tapada = GetWindow(h, GW_HWNDPREV).is_ok();
+            let tapada = tapada(h);
             if tapada || self.puesta != Some(puesta) {
                 SetWindowPos(
                     h,
@@ -155,6 +175,27 @@ impl Esquina {
     }
 }
 
+/// Si hay encima algo que no sea otra máscara: entre ellas no se solapan, y
+/// disputarse el primer puesto las recolocaría en cada cuadro.
+///
+/// # Safety
+/// `h` debe ser una ventana válida del hilo actual.
+unsafe fn tapada(h: HWND) -> bool {
+    let mut actual = h;
+    let mut clase = [0u16; 32];
+    // SAFETY: recorrido de ventanas hermanas; el búfer es local.
+    unsafe {
+        while let Ok(previa) = GetWindow(actual, GW_HWNDPREV) {
+            let n = GetClassNameW(previa, &mut clase);
+            if clase[..n.max(0) as usize] != *CLASE.as_wide() {
+                return true;
+            }
+            actual = previa;
+        }
+    }
+    false
+}
+
 /// Qué parte de un píxel del rincón es fondo y qué parte borde (0 a 1); lo que
 /// falte hasta 1 es página. El centro del cuarto de círculo es el vértice
 /// inferior derecho de la máscara.
@@ -185,7 +226,12 @@ fn pixeles(dibujo: Dibujo) -> Vec<u8> {
     let mut p = Vec::with_capacity((lado * lado * 4) as usize);
     for y in 0..lado {
         for x in 0..lado {
-            let (f, b) = cobertura(x, y, dibujo.radio, dibujo.grosor);
+            // La de la derecha es la de la izquierda en un espejo.
+            let columna = match dibujo.esquina {
+                Lado::Izquierda => x,
+                Lado::Derecha => lado - 1 - x,
+            };
+            let (f, b) = cobertura(columna, y, dibujo.radio, dibujo.grosor);
             let v = |c: u8, d: u8| (f32::from(c) * f + f32::from(d) * b).round() as u8;
             let (c, d) = (dibujo.fondo, dibujo.borde);
             p.extend([
@@ -337,12 +383,40 @@ mod tests {
     }
 
     #[test]
+    fn la_esquina_derecha_es_el_espejo_de_la_izquierda() {
+        let dibujo = |esquina| Dibujo {
+            radio: 13,
+            grosor: 1,
+            fondo: egui::Color32::from_rgb(30, 20, 10),
+            borde: egui::Color32::from_rgb(60, 50, 40),
+            esquina,
+        };
+        let (a, b) = (
+            pixeles(dibujo(Lado::Izquierda)),
+            pixeles(dibujo(Lado::Derecha)),
+        );
+        let fila = |p: &[u8], y: usize| p[y * 56..(y + 1) * 56].to_vec();
+        for y in 0..14 {
+            let mut vuelta: Vec<[u8; 4]> = fila(&b, y)
+                .chunks(4)
+                .map(|c| [c[0], c[1], c[2], c[3]])
+                .collect();
+            vuelta.reverse();
+            assert_eq!(fila(&a, y), vuelta.concat(), "fila {y}");
+        }
+        // Por fuera sobresale solo el grosor del borde.
+        assert_eq!(posicion(100, 50, Lado::Izquierda, 13, 1), (99, 49));
+        assert_eq!(posicion(100, 50, Lado::Derecha, 13, 1), (87, 49));
+    }
+
+    #[test]
     fn los_pixeles_van_premultiplicados_y_en_bgra() {
         let p = pixeles(Dibujo {
             radio: 10,
             grosor: 1,
             fondo: egui::Color32::from_rgb(30, 20, 10),
             borde: egui::Color32::from_rgb(60, 50, 40),
+            esquina: Lado::Izquierda,
         });
         assert_eq!(p.len(), 11 * 11 * 4);
         assert_eq!(p[..4], [10, 20, 30, 255]);
