@@ -21,6 +21,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi,
 };
@@ -30,10 +31,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HTCAPTION, HTCLIENT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_DPICHANGED, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsZoomed, LR_DEFAULTCOLOR,
+    LoadImageW, NCCALCSIZE_PARAMS, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSMICON, SM_CYSIZEFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetWindowPos, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DPICHANGED, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_SETICON,
 };
+use windows::core::PCWSTR;
 
 const ID_SUBCLASE: usize = 0x4153_4355; // "ASCU"
 /// Píxeles que se dejan libres para que asome una barra de tareas oculta.
@@ -154,6 +158,38 @@ pub(crate) fn instalar(hwnd: HWND) -> bool {
         );
     }
     true
+}
+
+/// Pone en la ventana el icono incrustado en el ejecutable (recurso 1, ver
+/// build.rs), pidiendo a cada tamaño su entrada del `.ico`: así el pequeño usa
+/// el dibujo simplificado ajustado a sus píxeles.
+pub(crate) fn poner_icono(hwnd: HWND) {
+    // SAFETY: `hwnd` es la ventana viva de eframe y estamos en su hilo. Los
+    // dos iconos se cargan una vez y viven lo que el proceso.
+    unsafe {
+        let Ok(modulo) = GetModuleHandleW(None) else {
+            return;
+        };
+        let dpi = GetDpiForWindow(hwnd);
+        for (tipo, metrica) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let lado = GetSystemMetricsForDpi(metrica, dpi);
+            if let Ok(icono) = LoadImageW(
+                Some(modulo.into()),
+                PCWSTR(std::ptr::without_provenance(1)),
+                IMAGE_ICON,
+                lado,
+                lado,
+                LR_DEFAULTCOLOR,
+            ) {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(tipo as usize)),
+                    Some(LPARAM(icono.0 as isize)),
+                );
+            }
+        }
+    }
 }
 
 /// Grosor del marco de redimensionado vertical para el DPI de la ventana.

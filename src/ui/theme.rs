@@ -326,91 +326,62 @@ pub(crate) fn field_outline(ui: &egui::Ui, resp: &egui::Response) {
     );
 }
 
-// ---------- Logos de marca (PNG embebidos) ----------
+// ---------- Logo de la marca ----------
 
-/// Decodifica un PNG embebido a RGBA cuadrado de `size`px. None si no decodifica.
-fn png_rgba(bytes: &[u8], size: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img
-        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some((rgba.into_raw(), w, h))
+/// El mismo `.ico` que lleva el ejecutable (lo genera scripts/marca.ps1).
+const ICO: &[u8] = include_bytes!("../../assets/ascua.ico");
+
+/// Los PNG de un `.ico`, cada uno con su lado en píxeles.
+fn entradas_ico(ico: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    let total = ico.get(4).copied().unwrap_or(0);
+    (0..usize::from(total)).filter_map(|i| {
+        let entrada = ico.get(6 + 16 * i..22 + 16 * i)?;
+        // En el directorio, 256 se escribe como 0.
+        let lado = match entrada[0] {
+            0 => 256,
+            lado => u32::from(lado),
+        };
+        let largo = u32::from_le_bytes(entrada[8..12].try_into().ok()?) as usize;
+        let inicio = u32::from_le_bytes(entrada[12..16].try_into().ok()?) as usize;
+        Some((lado, ico.get(inicio..inicio + largo)?))
+    })
 }
 
-/// Respaldo si un PNG no decodifica: cuadrado de color de marca.
-fn solid_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    let c = BRAND_PRIMARY;
-    let px = [c.r(), c.g(), c.b(), 0xff];
-    (px.repeat((size * size) as usize), size, size)
-}
-
-/// Icono de ventana (assets/icon-tile.png: icono sobre cuadrado oscuro).
-pub(crate) fn window_icon_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    png_rgba(include_bytes!("../../assets/icon-tile.png"), size).unwrap_or_else(|| solid_rgba(size))
-}
-
-/// Logo de la franja superior (assets/icon.png, fondo transparente).
-pub(crate) fn toolbar_logo_rgba(size: u32) -> (Vec<u8>, u32, u32) {
-    png_rgba(include_bytes!("../../assets/icon.png"), size).unwrap_or_else(|| solid_rgba(size))
+/// Logo para la interfaz, en RGBA de `lado`×`lado` píxeles. Siempre la variante
+/// simplificada (las entradas de hasta 32 px del icono): la del tamaño exacto o,
+/// si no la hay, la siguiente reducida.
+pub(crate) fn logo_rgba(lado: u32) -> Option<Vec<u8>> {
+    let mini = || entradas_ico(ICO).filter(|&(l, _)| l <= 32);
+    let (origen, png) = mini().find(|&(l, _)| l >= lado).or_else(|| mini().last())?;
+    let mut img = image::load_from_memory(png).ok()?;
+    if origen != lado {
+        img = img.resize_exact(lado, lado, image::imageops::FilterType::Lanczos3);
+    }
+    Some(img.to_rgba8().into_raw())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Tamaños que lleva el icono del ejecutable y del instalador.
-    const TAMANOS_ICO: [u32; 6] = [16, 24, 32, 48, 64, 256];
-    const RUTA_ICO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ascua.ico");
-
-    /// Un `.ico` con una entrada PNG por tamaño, del mismo dibujo que el icono
-    /// de ventana.
-    fn ico() -> Vec<u8> {
-        let imagenes: Vec<Vec<u8>> = TAMANOS_ICO
-            .iter()
-            .map(|&lado| {
-                let (rgba, w, h) = window_icon_rgba(lado);
-                let mut png = std::io::Cursor::new(Vec::new());
-                image::RgbaImage::from_raw(w, h, rgba)
-                    .unwrap()
-                    .write_to(&mut png, image::ImageFormat::Png)
-                    .unwrap();
-                png.into_inner()
-            })
-            .collect();
-        // Cabecera: reservado, tipo icono y número de imágenes.
-        let mut ico = vec![0, 0, 1, 0, TAMANOS_ICO.len() as u8, 0];
-        let mut posicion = 6 + 16 * TAMANOS_ICO.len();
-        for (&lado, png) in TAMANOS_ICO.iter().zip(&imagenes) {
-            // En el directorio, 256 se escribe como 0.
-            let byte = (lado % 256) as u8;
-            ico.extend([byte, byte, 0, 0, 1, 0, 32, 0]);
-            ico.extend((png.len() as u32).to_le_bytes());
-            ico.extend((posicion as u32).to_le_bytes());
-            posicion += png.len();
-        }
-        ico.extend(imagenes.concat());
-        ico
-    }
-
-    /// Regenerar tras cambiar `assets/icon-tile.png`:
-    /// `cargo test generar_ico -- --ignored`
-    #[test]
-    #[ignore = "escribe assets/ascua.ico"]
-    fn generar_ico() {
-        std::fs::write(RUTA_ICO, ico()).unwrap();
-    }
-
     #[test]
     fn el_ico_versionado_trae_todos_los_tamanos() {
-        let bytes = std::fs::read(RUTA_ICO).unwrap();
-        assert_eq!(bytes[..6], [0, 0, 1, 0, 6, 0]);
-        let tamanos: Vec<u32> = (0..6)
-            .map(|i| match bytes[6 + 16 * i] {
-                0 => 256,
-                lado => u32::from(lado),
+        assert_eq!(ICO[..4], [0, 0, 1, 0]);
+        let tamanos: Vec<u32> = entradas_ico(ICO)
+            .map(|(lado, png)| {
+                let img = image::load_from_memory(png).unwrap();
+                assert_eq!((img.width(), img.height()), (lado, lado));
+                lado
             })
             .collect();
-        assert_eq!(tamanos, TAMANOS_ICO);
+        assert_eq!(tamanos, [16, 20, 24, 32, 40, 48, 64, 256]);
+    }
+
+    #[test]
+    fn el_logo_sale_al_tamano_pedido() {
+        for lado in [16, 20, 28, 48] {
+            let rgba = logo_rgba(lado).unwrap();
+            assert_eq!(rgba.len(), (lado * lado * 4) as usize);
+        }
     }
 }

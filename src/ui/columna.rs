@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use eframe::egui;
+use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::app::{Action, AscuaApp};
@@ -114,6 +115,7 @@ pub(crate) fn pintar_sitio(
             Color32::WHITE
         };
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let caja = caja.round_to_pixels(pintor.ctx().pixels_per_point());
         pintor.image(tex.id(), caja, uv, tinte);
         return;
     }

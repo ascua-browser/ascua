@@ -162,6 +162,8 @@ Requisitos: Rust estable ≥ 1.95 (edition 2024), Windows 11 con runtime WebView
 
 Para generar el instalador en local, `./scripts/pack.ps1` (requiere `vpk`). Los lanzamientos los publica `.github/workflows/release.yml` al subir un tag `vX.Y.Z` que coincida con la versión de `Cargo.toml`.
 
+El icono y los PNG de la marca salen de los SVG de `assets/brand/`; tras cambiarlos, regenerarlos con `pwsh scripts/marca.ps1` (usa Edge sin interfaz).
+
 ## Documentación
 
 El vault de diseño (visión, PRD, TRD, arquitectura, decisiones) vive en un repo/carpeta aparte: `BrowseRust/` (Obsidian). La fuente de verdad de decisiones es su `01-Vision/Decision-Log.md`.

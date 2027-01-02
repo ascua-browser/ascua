@@ -99,7 +99,14 @@ pub fn newtab_html(search_template: &str, idioma: Idioma) -> String {
     static HTML: OnceLock<String> = OnceLock::new();
     let base = HTML.get_or_init(|| {
         include_str!("../../assets/newtab.html")
-            .replace("__LOGO__", include_str!("../../assets/logo.b64").trim())
+            .replace(
+                "__LOGO__",
+                &include_str!("../../assets/brand/ascua-mark.svg").replacen(
+                    "<svg ",
+                    r#"<svg class="logo" role="img" aria-label="Ascua" "#,
+                    1,
+                ),
+            )
             .replace(
                 "__FONT__",
                 include_str!("../../assets/spacegrotesk.b64").trim(),
@@ -166,6 +173,8 @@ mod tests {
                 assert!(!html.contains("**no"));
             }
         }
+        let nueva = newtab_html("https://a.es/?q=%s", Idioma::Es);
+        assert!(nueva.contains("<svg class=\"logo\""));
         let privada = private_html("https://a.es/?q=%s", Idioma::En);
         assert!(privada.contains("<title>Private browsing</title>"));
         assert!(privada.contains("<b>doesn&#39;t save</b>"));
