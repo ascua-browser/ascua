@@ -33,7 +33,7 @@ use crate::ui::disposicion::{self, ModoColumna, UMBRAL_OCULTA, UMBRAL_PLEGADA};
 use crate::ui::palette::Paleta;
 use crate::ui::theme::{BORDE_PAGINA, FONDO};
 use crate::unica::{self, Pedido};
-use crate::update::Actualizador;
+use crate::update::{self, Actualizador};
 use crate::util::{
     adaptive_threshold, display_url, memory_load, quality_factor, refrescar_barra, url_from_input,
 };
@@ -109,6 +109,8 @@ pub(crate) struct AscuaApp {
     pub(crate) paleta: Paleta,
     /// Actualizaciones (update.rs).
     pub(crate) actualizador: Actualizador,
+    /// `ASCUA_DEBUG_UPDATE`: estado que se pinta en lugar del real.
+    pub(crate) actualizacion_fingida: Option<update::Estado>,
     /// Se pidió reiniciar para actualizar con otro Ascua abierto: hasta que
     /// se confirme o se cancele, se pregunta sobre la página.
     pub(crate) confirmar_reinicio: bool,
@@ -500,6 +502,11 @@ impl AscuaApp {
         if let Some(dir) = &self.carpeta_depuracion {
             let _ = std::fs::create_dir_all(dir);
         }
+        // Depuración: ASCUA_DEBUG_UPDATE=al-dia pinta ese estado en el menú y en
+        // Ajustes, para las capturas; el actualizador no se entera.
+        self.actualizacion_fingida = std::env::var("ASCUA_DEBUG_UPDATE")
+            .ok()
+            .and_then(|v| update::estado_de_depuracion(&v));
         self.navegador_externo = !shell::es_ascua_el_predeterminado();
 
         match self.new_motor(hwnd) {

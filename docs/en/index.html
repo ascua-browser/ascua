@@ -395,7 +395,7 @@
     <div class="wrap hero__inner">
       <img class="hero__logo" src="../assets/logo.png" alt="Ascua">
       <div class="hero__word">ASCUA</div>
-      <p class="beta"><b>Beta</b> version 0.1 · installer not signed yet</p>
+      <p class="beta"><b>Beta</b> installer not signed yet</p>
       <h1>A no-bloat browser for Windows 11</h1>
       <p class="hero__sub">A Rust UI on the WebView2 your Windows already ships with, a built-in blocker using Brave's engine, and no telemetry. Tabs you are not looking at are suspended on their own.</p>
       <div class="hero__ctas">
@@ -434,6 +434,26 @@
           <div class="stat__num"><em>Built in</em></div>
           <div class="stat__label">ad blocker · Brave's engine (adblock-rust)</div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tabs">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Tabs</span>
+        <h2>Your tabs, in a sidebar</h2>
+        <p>They sit in a sidebar you can collapse with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>. Pinned tabs stay on top, and groups, each with its own color, fold away. Every tab shows whether it is playing sound and can be muted; <kbd>Ctrl</kbd>+<kbd>M</kbd> mutes the current one. Drag and drop to reorder them, move them into a group or pin them.</p>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="../assets/en/shot-column.png"><div class="shot"><img src="../assets/en/shot-column.png" alt="Ascua sidebar with three pinned tabs on top, the Rust group collapsed, the Trip group open and muted tabs" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Pinned tabs on top, a collapsed group and muted tabs.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="../assets/en/shot-search.png"><div class="shot"><img src="../assets/en/shot-search.png" alt="Ascua tab search filtering by “ru”: the sidebar lists only the matching tabs" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Tab search with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>, by title and address.</figcaption>
+        </figure>
       </div>
     </div>
   </section>
@@ -523,8 +543,8 @@
       </div>
       <div class="gallery">
         <figure class="reveal">
-          <a href="../assets/en/shot-tabs.png"><div class="shot"><img src="../assets/en/shot-tabs.png" alt="Several grouped tabs in the Ascua title bar with the Rust website loaded" loading="lazy" width="1920" height="1200"></div></a>
-          <figcaption>Tabs in the title bar, with color groups.</figcaption>
+          <a href="../assets/en/shot-tabs.png"><div class="shot"><img src="../assets/en/shot-tabs.png" alt="Several grouped tabs in the Ascua sidebar with a Rust guide loaded" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Tabs in the sidebar, with color groups.</figcaption>
         </figure>
         <figure class="reveal">
           <a href="../assets/en/shot-palette.png"><div class="shot"><img src="../assets/en/shot-palette.png" alt="Ascua command palette searching for "rust" among open tabs" loading="lazy" width="1920" height="1200"></div></a>
@@ -571,7 +591,7 @@
           <p class="perf__note">Without tab suspension, Ascua goes up to 2103 MB, above Brave: per active tab, WebView2 is stock Chromium. The savings come from suspending what you are not looking at.</p>
         </div>
         <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
-          <img src="../assets/en/shot-newtab.png" alt="Ascua with one active tab and one suspended tab shown in italics" loading="lazy">
+          <img src="../assets/en/shot-newtab.png" alt="Ascua with one active tab and the rest suspended, dimmed" loading="lazy">
         </div>
       </div>
     </div>
@@ -635,6 +655,7 @@
               <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>New tab</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Command palette</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>Search tabs</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Downloads</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Settings</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Focus the address bar</td></tr>

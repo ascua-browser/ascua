@@ -23,7 +23,7 @@ use crate::ui::theme::{
     ICON_SHIELD, ICON_SPEED, INK, SURFACE_FIELD, TEXT_DORMANT, TEXT_SOFT, field_outline,
     peso_negrita,
 };
-use crate::update::{puede_buscar, texto_estado};
+use crate::update::{puede_buscar, texto_pintado};
 
 /// Alto de las filas con control numérico.
 const ROW_HEIGHT: f32 = 28.0;
@@ -180,6 +180,7 @@ impl AscuaApp {
         let usuario = self.carpeta_usuario.to_string_lossy().into_owned();
         let depuracion = self.carpeta_depuracion.clone();
         let estado = self.actualizador.estado();
+        let fingido = self.actualizacion_fingida.clone();
         let sin_listas = self
             .adblock
             .as_ref()
@@ -396,7 +397,7 @@ impl AscuaApp {
                             }
                             env_note(ui, fixed, ENV_NO_UPDATE);
                             ui.label(i18n::version_actual(idioma, env!("CARGO_PKG_VERSION")));
-                            ui.label(texto_estado(idioma, &estado, on));
+                            ui.label(texto_pintado(idioma, fingido.as_ref(), &estado, on));
                             ui.horizontal(|ui| {
                                 let r = boton(
                                     ui,

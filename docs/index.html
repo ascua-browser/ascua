@@ -395,7 +395,7 @@
     <div class="wrap hero__inner">
       <img class="hero__logo" src="assets/logo.png" alt="Ascua">
       <div class="hero__word">ASCUA</div>
-      <p class="beta"><b>Beta</b> versión 0.1 · instalador aún sin firmar</p>
+      <p class="beta"><b>Beta</b> instalador aún sin firmar</p>
       <h1>Un navegador sin grasa para Windows 11</h1>
       <p class="hero__sub">Interfaz en Rust sobre el WebView2 que ya trae tu Windows, bloqueador integrado con el motor de Brave y sin telemetría. Las pestañas que no miras se suspenden solas.</p>
       <div class="hero__ctas">
@@ -434,6 +434,26 @@
           <div class="stat__num"><em>Nativo</em></div>
           <div class="stat__label">bloqueador integrado · motor de Brave (adblock-rust)</div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pestanas">
+    <div class="wrap">
+      <div class="section__head reveal">
+        <span class="section__kicker">Pestañas</span>
+        <h2>Tus pestañas, en columna</h2>
+        <p>Van en una columna lateral que se pliega con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>. Las fijadas quedan arriba y los grupos, cada uno con su color, se pliegan. Cada pestaña muestra si está sonando y se puede silenciar; <kbd>Ctrl</kbd>+<kbd>M</kbd> silencia la actual. Arrastra y suelta para reordenarlas, meterlas en un grupo o fijarlas.</p>
+      </div>
+      <div class="gallery">
+        <figure class="reveal">
+          <a href="assets/shot-column.png"><div class="shot"><img src="assets/shot-column.png" alt="Columna lateral de Ascua con tres pestañas fijadas arriba, el grupo Rust plegado, el grupo Viaje abierto y pestañas silenciadas" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Fijadas arriba, un grupo plegado y pestañas silenciadas.</figcaption>
+        </figure>
+        <figure class="reveal">
+          <a href="assets/shot-search.png"><div class="shot"><img src="assets/shot-search.png" alt="Buscador de pestañas de Ascua filtrando por «ru»: la columna muestra solo las pestañas que coinciden" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Buscador de pestañas con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>, por título y dirección.</figcaption>
+        </figure>
       </div>
     </div>
   </section>
@@ -523,8 +543,8 @@
       </div>
       <div class="gallery">
         <figure class="reveal">
-          <a href="assets/shot-tabs.png"><div class="shot"><img src="assets/shot-tabs.png" alt="Varias pestañas en la barra de título de Ascua, agrupadas, con la web de Rust cargada" loading="lazy" width="1920" height="1200"></div></a>
-          <figcaption>Pestañas en la barra de título, con grupos de color.</figcaption>
+          <a href="assets/shot-tabs.png"><div class="shot"><img src="assets/shot-tabs.png" alt="Varias pestañas en la columna lateral de Ascua, agrupadas, con una guía de Rust cargada" loading="lazy" width="1920" height="1200"></div></a>
+          <figcaption>Pestañas en la columna lateral, con grupos de color.</figcaption>
         </figure>
         <figure class="reveal">
           <a href="assets/shot-palette.png"><div class="shot"><img src="assets/shot-palette.png" alt="Paleta de comandos de Ascua buscando «rust» entre las pestañas abiertas" loading="lazy" width="1920" height="1200"></div></a>
@@ -571,7 +591,7 @@
           <p class="perf__note">Sin suspender pestañas, Ascua sube a 2103 MB, por encima de Brave: por pestaña activa, WebView2 es Chromium estándar. El ahorro viene de suspender lo que no estás mirando.</p>
         </div>
         <div class="shot reveal" style="box-shadow:0 20px 50px -20px rgba(255,90,31,.3)">
-          <img src="assets/shot-newtab.png" alt="Ascua con una pestaña activa y otra suspendida, marcada en cursiva" loading="lazy">
+          <img src="assets/shot-newtab.png" alt="Ascua con una pestaña activa y las demás suspendidas, atenuadas" loading="lazy">
         </div>
       </div>
     </div>
@@ -635,6 +655,7 @@
               <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>Nueva pestaña</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Cerrar pestaña</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Paleta de comandos</td></tr>
+              <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd></td><td>Buscar pestañas</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>J</kbd></td><td>Descargas</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Ajustes</td></tr>
               <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Foco en la barra de URL</td></tr>
